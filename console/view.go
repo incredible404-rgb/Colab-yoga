@@ -573,6 +573,7 @@ func (a *App) accountChip() {
 // themeButton switches between the dark and the light theme; it shows the one in use.
 func (a *App) themeButton() {
 	c := ui.Current()
+	ui.OnCleanup(func() { switchingTheme.Set(false) }) // a window that closes drops the timer below
 	isLight := func() bool { return a.themeName == "light" }
 	label := a.follow(func() string {
 		if isLight() {
