@@ -2,8 +2,8 @@
 """
 Installer for Colab-yoga.
 
-Builds the console executable, prepares the bundled Python runtime and its packages
-(downloaded and pinned, nothing is copied from another application), lays out the install
+Builds the console with nsh (Native Shell), prepares the bundled Python runtime and its
+packages (all downloaded and pinned, nothing is copied from another application), lays out the install
 directory, manages shortcuts, and closes/restarts the console GUI.
 
 Run it with a Python 3.10+ that has pip (python.org); that Python only runs this
@@ -11,7 +11,7 @@ script and pip. The installed app runs on its own runtime\\python.exe.
 
 Usage:
   python tools/install.py                 # Full install / sync
-  python tools/install.py --check         # Prepare runtime + dev-venv, run AST/go vet/go test/unit tests, stop
+  python tools/install.py --check         # Prepare runtime + dev-venv, run AST, nsh check/test and unit tests, stop
   python tools/install.py --dry-run       # Show actions without modifying files
   python tools/install.py --no-restart    # Do not close or launch the GUI
   python tools/install.py --root <dir>    # Redirect all locations under a sandbox root
@@ -51,7 +51,14 @@ PYTHON_MACOS_ARM64_URL = (
 )
 PYTHON_MACOS_ARM64_SHA256 = "2579c9ffcbb0a745f1de3d645612c7466269eb9a23316a54ece49d50c1c9122f"
 
-
+# The console is built with this release of nsh (https://nsh.dev), pinned the same way. It brings
+# its own bundler, type checker and prebuilt runner: no other toolchain is needed.
+NSH_VERSION = "0.10.1"
+NSH_URL = f"https://github.com/longbridge/nsh/releases/download/v{NSH_VERSION}/"
+NSH_ARCHIVES = {
+    "win32": ("nsh-windows-x86_64.zip", "85f8fd4be215834b92863a0fe882bab6fd4a35873017730331e6d3f253d0b896"),
+    "darwin": ("nsh-macos-arm64.tar.gz", "cc5d47a2b914517ccf87d1077562daf8c4f1849ae2bd5a885290642f1aa50678"),
+}
 
 
 def run_ps1(script_content: str, args: list[str] | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -133,26 +140,40 @@ class InstallPaths:
         self.cache_dir = Path(cache_dir) if cache_dir else self.target_config / "cache"
 
 
-def find_go() -> str | None:
-    found = shutil.which("go")
-    if found:
-        return found
-    candidates = [Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Go" / "bin" / "go.exe"]
-    if sys.platform == "darwin":
-        candidates = [Path("/opt/homebrew/bin/go"), Path("/usr/local/bin/go")]
-    for local in candidates:
-        if local.is_file():
-            go_dir = str(local.parent)
-            if go_dir not in os.environ.get("PATH", ""):
-                os.environ["PATH"] = go_dir + os.pathsep + os.environ.get("PATH", "")
-            return str(local)
-    return None
+def nsh_version(nsh: Path) -> str:
+    try:
+        r = subprocess.run([str(nsh), "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    found = re.match(r"nsh (\S+)", r.stdout)
+    return found.group(1) if found else ""
 
 
-def go_env() -> dict[str, str]:
-    env = dict(os.environ)
-    env.setdefault("GOTOOLCHAIN", "auto")
-    return env
+def ensure_nsh(paths: InstallPaths) -> Path:
+    """The pinned nsh: one already on this machine when it is that release, else downloaded once
+    into the cache folder. Nothing is put on PATH."""
+    exe = "nsh.exe" if sys.platform == "win32" else "nsh"
+    own = paths.cache_dir / f"nsh-{NSH_VERSION}"
+    standard = Path(os.environ.get("LOCALAPPDATA", "")) / "nsh" if sys.platform == "win32" else Path.home() / ".nsh"
+    on_path = shutil.which("nsh")
+    for found in ([Path(on_path)] if on_path else []) + [standard / "bin" / exe, own / "bin" / exe]:
+        if found.is_file() and nsh_version(found) == NSH_VERSION:
+            return found
+    _runtime_spec()  # the same platforms, and the same message on any other
+    name, sha = NSH_ARCHIVES[sys.platform]
+    archive = paths.cache_dir / name
+    if not (archive.is_file() and sha256_of(archive) == sha):
+        download_verified(NSH_URL + name, sha, archive)
+    staging = own.with_name(own.name + ".new")
+    for stale in (staging, own):
+        if stale.exists():
+            _force_rmtree(stale)
+    staging.mkdir(parents=True)
+    (safe_extract if name.endswith(".zip") else safe_extract_tar)(archive, staging)
+    os.replace(staging / "nsh", own)
+    staging.rmdir()
+    archive.unlink()
+    return own / "bin" / exe
 
 
 def host_pythons(paths: InstallPaths | None = None) -> list[list[str]]:
@@ -482,24 +503,17 @@ def check_ast(repo: Path) -> bool:
     return ok
 
 
-def check_go(console_dir: Path) -> bool:
-    go = find_go()
-    if not console_dir.is_dir():
-        return True
-    if not go:
-        print("console check: skipped (Go not found)")
-        return True
-    env = go_env()
-    res_vet = subprocess.run([go, "vet", "./..."], cwd=console_dir, env=env)
-    if res_vet.returncode != 0:
-        print("console: go vet FAILED")
+def check_console(paths: InstallPaths) -> bool:
+    nsh = ensure_nsh(paths)
+    if subprocess.run([str(nsh), "check"], cwd=paths.console_src, stdin=subprocess.DEVNULL).returncode != 0:
+        print("console: nsh check FAILED")
         return False
-    print("console: go vet OK")
-    res_test = subprocess.run([go, "test", "./..."], cwd=console_dir, env=env)
-    if res_test.returncode != 0:
-        print("console: go test FAILED")
-        return False
-    print("console: go test OK")
+    for test in sorted((paths.console_src / "tests").glob("*.test.ts*")):
+        rel = test.relative_to(paths.console_src).as_posix()
+        if subprocess.run([str(nsh), "test", rel], cwd=paths.console_src, stdin=subprocess.DEVNULL).returncode != 0:
+            print(f"console: {rel} FAILED")
+            return False
+    print("console: nsh check and tests OK")
     return True
 
 
@@ -535,7 +549,7 @@ def run_tests(paths: InstallPaths) -> bool:
 def run_all_checks(paths: InstallPaths) -> bool:
     if not check_ast(paths.repo):
         return False
-    if not check_go(paths.console_src):
+    if not check_console(paths):
         return False
     if not run_tests(paths):
         return False
@@ -545,40 +559,28 @@ def run_all_checks(paths: InstallPaths) -> bool:
 # ─── Step (b): Build console ─────────────────────────────────────────────────────
 
 def build_console(paths: InstallPaths, dry_run: bool) -> Path | None:
-    if not paths.console_src.is_dir():
-        print("console: source directory not found, skipping build")
-        return None
-    go = find_go()
-    if not go:
-        print("console: skipped build (Go not found)")
-        return None
-    skip_flag = "-skip-dmg" if sys.platform == "darwin" else "-skip-installer"
+    """The packaged console: on Windows the folder that holds Colab-yoga.exe and what it loads,
+    on macOS Colab-yoga.app."""
+    target = "macos" if sys.platform == "darwin" else "windows"
     if dry_run:
-        print(f"console: [dry-run] would run 'go tool mygo build {skip_flag}'")
+        print(f"console: [dry-run] would run 'nsh package --target {target}'")
         return None
-    cmd = [go, "tool", "mygo", "build", skip_flag]
-    print(f"console: building via '{' '.join(cmd)}'...")
-    res = subprocess.run(cmd, cwd=paths.console_src, env=go_env())
-    if res.returncode != 0:
-        raise RuntimeError("console: mygo build failed")
-    if sys.platform == "darwin":
-        goarch = "arm64" if platform.machine() == "arm64" else "amd64"
-        dist_dir = paths.console_src / "dist" / f"darwin-{goarch}"
-        apps = [p for p in dist_dir.glob("*.app") if p.is_dir()]
-        if not apps:
-            raise RuntimeError(f"console: no .app found in {dist_dir}")
-        apps.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        built_app = apps[0]
-        print(f"console: successfully built {built_app.name} ({get_dir_size_mb(built_app):.1f} MB)")
-        return built_app
-    dist_dir = paths.console_src / "dist" / "windows-amd64"
-    exes = list(dist_dir.glob("*.exe"))
-    if not exes:
-        raise RuntimeError(f"console: no .exe found in {dist_dir}")
-    exes.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    built_exe = exes[0]
-    print(f"console: successfully built {built_exe.name} ({built_exe.stat().st_size / (1024*1024):.1f} MB)")
-    return built_exe
+    nsh = ensure_nsh(paths)
+    # With its linker the runner leaves out the parts this app does not use; without it the
+    # package is only larger, so a failed download does not stop the build.
+    subprocess.run([str(nsh), "component", "add", f"{target}-linker"], stdin=subprocess.DEVNULL)
+    out = paths.console_src / ".nsh" / "out"
+    built = out / ("Colab-yoga.app" if target == "macos" else "Colab-yoga")
+    if built.exists():
+        _force_rmtree(built)
+    cmd = [str(nsh), "package", "--target", target]
+    if target == "macos":
+        cmd += ["--sign", "-"]  # ad hoc: Apple silicon runs nothing unsigned
+    print(f"console: building via 'nsh package --target {target}'...")
+    if subprocess.run(cmd, cwd=paths.console_src, stdin=subprocess.DEVNULL).returncode != 0 or not built.is_dir():
+        raise RuntimeError("console: nsh package failed")
+    print(f"console: successfully built {built.name} ({get_dir_size_mb(built):.1f} MB)")
+    return built
 
 
 # ─── Step (c): Lay out install dir ───────────────────────────────────────────────
@@ -630,23 +632,27 @@ def verify_bridge(install_dir: Path, local_appdata: Path | None, write_bytecode:
     return r.stdout.strip()
 
 
-def layout_install_dir(paths: InstallPaths, built_exe: Path | None, dry_run: bool, write_bytecode: bool = True):
+def layout_install_dir(paths: InstallPaths, built: Path | None, dry_run: bool, write_bytecode: bool = True):
     print(f"install: laying out target at {paths.target_install}...")
     if not dry_run:
         paths.target_install.mkdir(parents=True, exist_ok=True)
 
-    # 1. Colab-yoga.exe / Colab-yoga.app
-    if built_exe and built_exe.is_dir():
-        if dry_run:
-            print(f"[dry-run] copytree: {built_exe} -> {paths.target_exe}")
-        else:
-            if paths.target_exe.is_symlink():
-                paths.target_exe.unlink()
-            elif paths.target_exe.exists():
-                _force_rmtree(paths.target_exe)
-            shutil.copytree(built_exe, paths.target_exe, symlinks=True)
-    elif built_exe and built_exe.is_file():
-        copy_file_if_changed(built_exe, paths.target_exe, dry_run)
+    # 1. The console: Colab-yoga.app, or Colab-yoga.exe with its nsh/ folder and libraries
+    if built:
+        parts = [(built, paths.target_exe)] if built.suffix == ".app" else [
+            (p, paths.target_install / p.name) for p in sorted(built.iterdir())]
+        for src, dst in parts:
+            if src.is_file():
+                copy_file_if_changed(src, dst, dry_run)
+                continue
+            if dry_run:
+                print(f"[dry-run] copytree: {src} -> {dst}")
+                continue
+            if dst.is_symlink():
+                dst.unlink()
+            elif dst.exists():
+                _force_rmtree(dst)
+            shutil.copytree(src, dst, symlinks=True)
     elif not app_binary_exists(paths.target_exe):
         print(f"warning: {paths.target_exe.name} not present and not built")
 
@@ -840,7 +846,7 @@ def relaunch_console(paths: InstallPaths, was_running: bool):
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Colab-yoga Installer")
-    parser.add_argument("--check", action="store_true", help="Prepare the embedded runtime and the dev-venv, run AST, go vet, go test "
+    parser.add_argument("--check", action="store_true", help="Prepare the embedded runtime and the dev-venv, run AST, nsh check, the console tests "
                         "and the bridge & server unit tests, then exit")
     parser.add_argument("--dry-run", action="store_true", help="Show actions without modifying files")
     parser.add_argument("--no-restart", action="store_true", help="Do not close or restart running GUI")
@@ -876,11 +882,11 @@ def main(argv=None) -> int:
             return 0
 
         # (b) Build console
-        built_exe = build_console(paths, args.dry_run)
+        built = build_console(paths, args.dry_run)
 
         # (c) Lay out install directory (running consoles closed first, relaunched at the end)
         quiesce()
-        layout_install_dir(paths, built_exe, args.dry_run)
+        layout_install_dir(paths, built, args.dry_run)
 
         # (d) Shortcuts
         setup_shortcuts(paths, args.dry_run)

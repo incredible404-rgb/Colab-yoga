@@ -1,0 +1,171 @@
+import { describe, expect, test } from "nsh/test";
+import { findProvider, readLlama, readMcp } from "../src/core/access";
+import { hms, maskEmail, regionOf, shortGPU, thousands } from "../src/core/format";
+import { shortError } from "../src/core/host";
+import { parseObject } from "../src/core/json";
+import { ledgerLive, measuredRate, parseLedger, pendingCU, spent } from "../src/core/ledger";
+import { fqdnIn, modelSummary, parseRunners } from "../src/core/models";
+import { packageDir, pathsFor } from "../src/core/paths";
+import { parseStatus } from "../src/core/status";
+import { newerThan, tagIn, versionNumbers } from "../src/core/update";
+import { cleanWakeLine, readWakeLine, wakeStageOf } from "../src/core/wake";
+import { parseAccount, schedule } from "../src/store";
+
+describe("paths", () => {
+  test("the install is the folder that holds the app", () => {
+    expect(packageDir("file:///C:/Users/a%20b/Colab-yoga/nsh/App.tsx")).toBe("C:/Users/a b/Colab-yoga");
+    expect(packageDir("file:///Users/me/Colab-yoga/Colab-yoga.app/Contents/Resources/nsh/App.tsx")).toBe("/Users/me/Colab-yoga");
+    expect(packageDir("http://127.0.0.1:8790/App.tsx")).toBe("");
+  });
+  test("runners are looked for in the bridge's order", () => {
+    const p = pathsFor("C:/L", "D:/app", { COLAB_YOGA_RUNNERS: "E:\\r.json", COLAB_YOGA_DIR: "F:\\cy\\" });
+    const name = "colab_kernel_runners.json";
+    expect(p.runners).toEqual(["E:/r.json", `F:/cy/${name}`, `D:/app/${name}`, `C:/L/Colab-yoga/${name}`, `C:/L/Programs/Colab-yoga/${name}`]);
+  });
+});
+
+describe("models", () => {
+  test("an entry's own name, tags and size, in the file's order", () => {
+    const c = parseRunners(JSON.stringify({
+      b: { slug: "b", alias: "b-q4", name: "Model B", tags: ["x", "y", "z"], files: [{ size: 30e9 }, { size: 20e9 }], code: 'SERVICE_FQDN = "a.b.ts.net"' },
+      bare: { alias: "bare-q8" },
+      broken: "not an entry",
+      nothing: {},
+    }));
+    expect(c.models.map((m) => [m.id, m.name, m.sizeGB])).toEqual([["b", "Model B", 50], ["bare", "bare-q8", 0], ["nothing", "nothing", 0]]);
+    expect(modelSummary(c.models[0]!)).toBe("x · y · 50 GB");
+    expect(c.tailnetURL).toBe("http://a.b.ts.net:443");
+  });
+  test("a file that is not an object is an error, not an empty library", () => {
+    expect(() => parseRunners("[]")).toThrow();
+    expect(() => parseRunners('{"a": ')).toThrow();
+  });
+  test("the service host a script names wins over any other", () => {
+    expect(fqdnIn("x = 'other.ts.net'\nSERVICE_FQDN = 'mine.tail.ts.net'")).toBe("mine.tail.ts.net");
+    expect(fqdnIn("curl http://box.tail.ts.net:443")).toBe("box.tail.ts.net");
+    expect(fqdnIn("nothing")).toBe("");
+  });
+});
+
+describe("ledger", () => {
+  const at = 1_800_000_000;
+  const ledger = (points: [number, number][], more = {}) =>
+    parseLedger({ balance: points.at(-1)?.[1] ?? 100, checked_ts: at, active: 1, official_rate: 10, session: { start_balance: 100, start_ts: at - 3600, exact: true, points, ...more } });
+  test("a rate needs three settlements", () => {
+    expect(measuredRate(ledger([[at - 600, 99], [at - 300, 98], [at, 97]]))).toBe(null);
+    expect(measuredRate(ledger([[at - 900, 99], [at - 600, 98], [at - 300, 97], [at, 96]]))).toEqual({ rate: 12, steps: 3 });
+  });
+  test("only the last 35 minutes count", () => {
+    const r = measuredRate(ledger([[at - 7200, 99], [at - 1200, 90], [at - 800, 89], [at - 400, 88], [at, 87]]))!;
+    expect(r.steps).toBe(3);
+    expect(Math.round(r.rate * 100)).toBe(900);
+  });
+  test("what is spent, pending and live", () => {
+    const l = ledger([[at - 360, 97]]);
+    expect(spent(l)).toBe(3);
+    expect(pendingCU(l, 10, at * 1000)).toBe(1);
+    expect(pendingCU(l, 6, (at + 9999) * 1000)).toBe(1); // capped at ten minutes
+    expect(ledgerLive(l, at * 1000 + 60_000)).toBe(true);
+    expect(ledgerLive(l, at * 1000 + 180_000)).toBe(false);
+    expect(ledgerLive(ledger([], { ended_ts: at }), at * 1000)).toBe(false);
+  });
+});
+
+describe("wake lines", () => {
+  test("stages come from the bridge's wording", () => {
+    expect(wakeStageOf("申请分配 G4")).toBe(0);
+    expect(wakeStageOf("成功分配！正在等待容器内核就绪")).toBe(1);
+    expect(wakeStageOf("上传 colab_yoga_server.py")).toBe(2);
+    expect(wakeStageOf("别的")).toBe(-1);
+  });
+  test("a line is shown without its prefix and emoji", () => {
+    expect(cleanWakeLine("WAKE_LOG: ✅ 成功分配 G4...")).toBe("成功分配 G4…");
+    expect(cleanWakeLine("WAKE_LOG: ⚠️ [重试] 第 2 次")).toBe("[重试] 第 2 次");
+  });
+  test("outcomes, progress, and what is for the log alone", () => {
+    expect(readWakeLine("WAKE_URL: https://x.gradio.live")).toEqual({ kind: "url", url: "https://x.gradio.live" });
+    expect(readWakeLine("WAKE_ERROR: 没有配额")).toEqual({ kind: "error", reason: "没有配额" });
+    expect(readWakeLine("Traceback (most recent call last):")).toEqual({ kind: "log", line: "Traceback (most recent call last):", shown: null });
+  });
+});
+
+describe("status", () => {
+  test("missing and wrongly typed fields read as empty", () => {
+    const s = parseStatus({ gpu_name: 7, vram_total_gb: "96", console_lines: ["a", 1], llm_server: { online: true, slots_busy: 2 } });
+    expect([s.gpu_name, s.vram_total_gb, s.console_lines.length, s.llm_server?.slotsBusy]).toEqual(["", 0, 1, 2]);
+    expect(parseStatus({}).llm_server).toBe(null);
+  });
+  test("an older server without `configured` forwards when it ever tried", () => {
+    const forwards = (mcp_bridge: Record<string, unknown>) => parseStatus({ llm_server: { mcp_bridge } }).llm_server!.mcp!.forwards;
+    expect(forwards({ configured: false, error: "x" })).toBe(false);
+    expect(forwards({ error: "x" })).toBe(true);
+    expect(forwards({ reachable: false })).toBe(true);
+    expect(forwards({})).toBe(false);
+  });
+});
+
+describe("access", () => {
+  const ok = (body: unknown) => ({ status: 200, body: JSON.stringify(body) });
+  test("llama-server is up when /health answers, whatever the rest says", () => {
+    expect(readLlama(ok({}), ok({ data: [{ id: "a", meta: { n_ctx: 4096 } }] }), ok([{ is_processing: true }, {}]))).toEqual(
+      { ok: true, alias: "a", ctx: 4096, slotsTotal: 2, slotsBusy: 1, error: "" });
+    expect(readLlama(ok({}), { error: "超时" }, { status: 501, body: "" }).ok).toBe(true);
+    expect(readLlama({ status: 503, body: "" }, ok({}), ok([])).error).toBe("HTTP 503");
+  });
+  test("only the local MCP's own name counts", () => {
+    expect(readMcp(ok({ ok: true, server: "local_mcp" })).up).toBe(true);
+    expect(readMcp(ok({ ok: true, name: "LOCAL_MCP" })).up).toBe(true);
+    expect(readMcp(ok({ ok: false, server: "local_mcp" })).up).toBe(false);
+    expect(readMcp(ok({ server: "grafana" })).error).toContain("grafana");
+    expect(readMcp({ status: 200, body: "<html>" }).error).toContain("没报出服务名");
+    expect(readMcp({ status: 404, body: "" }).error).toContain("404");
+  });
+  test("the Magpie provider is found by its address and its key is not kept", () => {
+    const file = JSON.stringify({ providers: [{ id: "x", url: "https://x" }, { id: "colab", name: "C", chat: "http://a.ts.net:443/v1", key: "secret", models: ["m"], off: true }] });
+    const p = findProvider(file, "http://a.ts.net:443");
+    expect(p).toEqual({ providerId: "colab", providerName: "C", off: true, models: ["m"] });
+    expect(findProvider(file, "")).toBe(null);
+  });
+});
+
+describe("update", () => {
+  test("only plain releases are compared", () => {
+    expect(newerThan("v0.7.1", "0.7.0")).toBe(true);
+    expect(newerThan("v0.10.0", "0.9.9")).toBe(true);
+    expect(newerThan("v0.7.0", "0.7.0")).toBe(false);
+    expect(newerThan("v0.6.9", "0.7.0")).toBe(false);
+    expect(newerThan("v1.0.0-beta.1", "0.7.0")).toBe(false);
+    expect(newerThan("v1.0.0", "")).toBe(false);
+    expect(versionNumbers("1.2")).toBe(null);
+  });
+  test("the tag is where GitHub's redirect goes", () => {
+    expect(tagIn("https://github.com/o/r/releases/tag/v0.5.3")).toBe("v0.5.3");
+    expect(tagIn("https://github.com/o/r/releases")).toBe("");
+  });
+});
+
+describe("account and schedule", () => {
+  test("an API error is not an empty ledger", () => {
+    expect(parseAccount({ ok: false, error: "quota" })).toEqual({ error: "quota" });
+    expect(parseAccount({ ok: true, logged_in: true, paid_balance: 5, active_assignments: 1, sessions: [{ endpoint: "e", accelerator: "G4" }] }))
+      .toMatchObject({ known: true, loggedIn: true, balance: 5, active: 1, endpoint: "e", accel: "G4" });
+  });
+  test("the tray alone polls every 30 s and probes nothing", () => {
+    const due = Array.from({ length: 96 }, (_, i) => schedule(i + 1, true, true, 1));
+    expect([due.filter((d) => d.status).length, due.filter((d) => d.account).length, due.filter((d) => d.access).length]).toEqual([8, 3, 0]);
+    expect(schedule(1, false, true, 1)).toEqual({ status: true, account: false, access: false });
+    expect(schedule(4, false, false, 1).access).toBe(true);
+    expect(schedule(4, false, false, 0).access).toBe(false);
+  });
+});
+
+test("numbers, names and errors as they are shown", () => {
+  expect([thousands(1234567.891), thousands(-1234.5), thousands(12)]).toEqual(["1,234,567.89", "-1,234.50", "12.00"]);
+  expect(hms(3725)).toBe("01:02:05");
+  expect([maskEmail("someone@x.com"), maskEmail("me@x.com")]).toEqual(["som…@x.com", "me@x.com"]);
+  expect([regionOf("gpu-g4-s-asso1c0-3i88"), regionOf("gpu-g4-s-zzz9a-1"), regionOf("")]).toEqual(["新加坡 asso1", "zzz9", ""]);
+  expect(shortGPU("NVIDIA RTX PRO 6000 Blackwell Server Edition")).toBe("RTX PRO 6000");
+  expect(shortError(new Error("Network request failed: io: … (os error 10061)"))).toBe("拒绝连接");
+  expect(shortError(new Error("timeout"))).toBe("超时");
+  expect(() => parseObject("[]")).toThrow();
+});

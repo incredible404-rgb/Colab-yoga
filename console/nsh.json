@@ -1,0 +1,41 @@
+{
+  "name": "Colab-yoga",
+  "id": "app.colab-yoga",
+  "version": "0.7.0",
+  "build": 1,
+  "icon": "resources/icon.png",
+  "theme": "theme.json",
+  "singleInstance": true,
+  "application": { "quitMode": "explicit" },
+  "locales": ["zh-CN"],
+  "window": {
+    "title": "Colab-yoga",
+    "defaultSize": { "width": 1360, "height": 860 },
+    "minSize": { "width": 1000, "height": 640 },
+    "defaultMode": "maximized",
+    "restoreBounds": true
+  },
+  "tailwind": {
+    "fontSize": { "note": [12, 1.5], "body": [13, 1.55], "lead": [14, 1.5], "head": [18, 1.35], "title": [22, 1.3], "display": [34, 1.2], "figure": [38, 1.15] },
+    "ease": { "settle": [0.22, 1, 0.36, 1], "standard": [0.2, 0, 0, 1] }
+  },
+  "capabilities": {
+    "process": {
+      "execute": ["cmd", "/bin/sh", "magpie", "explorer", "/usr/bin/open"],
+      "env": [
+        "LOCALAPPDATA", "USER", "LOGNAME", "SystemDrive",
+        "COLAB_YOGA_RUNNERS", "COLAB_YOGA_DIR", "COLAB_LOCAL_MCP_SCRIPT", "COLAB_LOCAL_MCP_AUTO",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"
+      ]
+    },
+    "fs": { "read": ["/"], "write": ["/"] },
+    "network": { "hosts": ["*"] },
+    "openUrl": { "schemes": ["http", "https"] },
+    "windows": { "kinds": ["normal"], "max": 1 },
+    "application": true,
+    "homeDir": true,
+    "clipboard": true,
+    "notifications": true
+  }
+}

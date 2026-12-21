@@ -5,6 +5,8 @@ Builds the release package: a zip that runs from wherever it is unpacked, no ins
   Colab-yoga-<version>-windows-amd64.zip
     Colab-yoga/
       Colab-yoga.exe
+      nsh/                  the console's code and assets, which the exe loads
+      dxcompiler.dll        Direct3D's shader compiler, with its licenses
       runtime/            CPython embeddable (pinned and hash-checked by install.py)
       site-packages/      the bridge's pinned packages (bridge/requirements.txt)
       bridge/colab_yoga_bridge.py
@@ -17,8 +19,8 @@ temporary sandbox), then zipped. It never carries anything personal: runner scri
 keeper state, tokens or compiled .pyc files. The zip is audited for that before it is kept.
 
 Usage:
-  python tools/package.py --out <dir>             # build the exe, stage, zip, audit
-  python tools/package.py --out <dir> --exe <f>   # use an already built Colab-yoga.exe
+  python tools/package.py --out <dir>                # build the console, stage, zip, audit
+  python tools/package.py --out <dir> --console <d>  # use an already packaged console
   python tools/package.py --out <dir> --embed-zip <f>
 """
 from __future__ import annotations
@@ -73,9 +75,9 @@ PEM_RE = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----\s*
 README = """\
 Colab-yoga {version} (Windows x64, no installer)
 
-Run Colab-yoga.exe. Everything it needs is in this folder: the exe, runtime\\ (Python),
-site-packages\\, bridge\\ and server\\. Move or copy the whole folder anywhere; do not
-move the exe out of it.
+Run Colab-yoga.exe. Everything it needs is in this folder: the exe with nsh\\ and
+dxcompiler.dll, runtime\\ (Python), site-packages\\, bridge\\ and server\\. Move or copy the
+whole folder anywhere; do not move the exe out of it.
 
 - Settings and state are kept in %LOCALAPPDATA%\\Colab-yoga (not in this folder).
 - First time: the window opens on a sign-in page; sign in with your Google account there.
@@ -153,7 +155,7 @@ License / 许可: Apache License 2.0 (LICENSE, NOTICE)
 
 
 def console_version(repo: Path) -> str:
-    return json.loads((repo / "console" / "mygo.json").read_text(encoding="utf-8"))["version"]
+    return json.loads((repo / "console" / "nsh.json").read_text(encoding="utf-8"))["version"]
 
 
 def forbidden(rel: str) -> str | None:
@@ -166,11 +168,11 @@ def forbidden(rel: str) -> str | None:
     return None
 
 
-def stage(paths: install.InstallPaths, exe: Path, embed_zip: str | None, version: str) -> Path:
+def stage(paths: install.InstallPaths, built: Path, embed_zip: str | None, version: str) -> Path:
     """Lay out the package in the sandbox install dir and return it."""
     install.ensure_runtime(paths, False, embed_zip)
     install.ensure_site_packages(paths, False)
-    install.layout_install_dir(paths, exe, False, write_bytecode=False)
+    install.layout_install_dir(paths, built, False, write_bytecode=False)
     target = paths.target_install
     readme_tpl = README_MACOS if sys.platform == "darwin" else README
     readme_nl = "\n" if sys.platform == "darwin" else "\r\n"
@@ -257,7 +259,8 @@ def audit(zip_path: Path) -> list[str]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build the Colab-yoga release zip")
     parser.add_argument("--out", required=True, help="Output directory (outside the repo)")
-    parser.add_argument("--exe", default=None, help="Use this Colab-yoga.exe instead of building one")
+    parser.add_argument("--console", default=None,
+                        help="Use this packaged console (the folder with Colab-yoga.exe, or Colab-yoga.app) instead of building one")
     parser.add_argument("--embed-zip", default=None, help="Local copy of the pinned CPython embeddable zip")
     args = parser.parse_args(argv)
 
@@ -270,14 +273,10 @@ def main(argv=None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="colab-yoga-pkg-") as tmp:
         paths = install.InstallPaths(tmp, cache_dir=out / ".cache")
-        if args.exe:
-            exe = Path(args.exe).resolve()
-        else:
-            exe = install.build_console(paths, False)
-        if not exe or not install.app_binary_exists(exe):
-            want = "Colab-yoga.app" if sys.platform == "darwin" else "Colab-yoga.exe"
-            raise SystemExit(f"no {want} to package (Go missing? pass --exe)")
-        staged = stage(paths, exe, args.embed_zip, version)
+        built = Path(args.console).resolve() if args.console else install.build_console(paths, False)
+        if not built.is_dir():
+            raise SystemExit(f"no packaged console at {built}")
+        staged = stage(paths, built, args.embed_zip, version)
         plat_tag = f"darwin-{platform.machine()}" if sys.platform == "darwin" else "windows-amd64"
         zip_path = out / f"Colab-yoga-{version}-{plat_tag}.zip"
         if zip_path.exists():

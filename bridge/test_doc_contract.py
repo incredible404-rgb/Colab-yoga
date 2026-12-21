@@ -2,7 +2,7 @@
 
 Enforces the prose invariants from docs/architecture.md and docs/integration.md:
 - skills/colab-yoga/references/api.md stays in sync with server/colab_yoga_server.py
-  routes and console/backend.go Status JSON fields.
+  routes and the fields console/src/core/status.ts reads.
 - All relative Markdown links in tracked docs resolve to existing files.
 """
 from __future__ import annotations
@@ -29,12 +29,12 @@ class DocContractTests(unittest.TestCase):
         )
 
     def test_api_doc_covers_console_status_fields(self) -> None:
-        backend_go = (REPO / "console" / "backend.go").read_text(encoding="utf-8")
+        status_ts = (REPO / "console" / "src" / "core" / "status.ts").read_text(encoding="utf-8")
         api_doc = (REPO / "skills" / "colab-yoga" / "references" / "api.md").read_text(encoding="utf-8")
-        m = re.search(r"type Status struct \{(.*?)\n\}", backend_go, re.S)
-        self.assertIsNotNone(m, "type Status struct not found in console/backend.go")
-        fields = re.findall(r'json:"([a-zA-Z0-9_]+)', m.group(1))
-        self.assertTrue(fields, "no JSON fields parsed from Status struct")
+        m = re.search(r"interface StatusFields \{(.*?)\n\}", status_ts, re.S)
+        self.assertIsNotNone(m, "interface StatusFields not found in console/src/core/status.ts")
+        fields = re.findall(r"^  ([a-z0-9_]+):", m.group(1), re.M)
+        self.assertTrue(fields, "no fields parsed from StatusFields")
         missing = [f for f in fields if f"`{f}`" not in api_doc and f'"{f}"' not in api_doc]
         self.assertEqual(missing, [], f"Status fields missing from api.md: {missing}")
 

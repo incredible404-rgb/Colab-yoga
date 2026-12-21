@@ -6,8 +6,7 @@ colab_kernel_runners.json
 *credentials*.json
 
 # Build output and caches
-console/dist/
-console/build/
+console/.nsh/
 __pycache__/
 *.py[cod]
 .venv/
