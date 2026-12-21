@@ -748,7 +748,7 @@ class EnsureKeeperTests(unittest.TestCase):
             self.assertTrue(kw["creationflags"] & 0x00000008)  # DETACHED_PROCESS
             self.assertTrue(kw["creationflags"] & 0x08000000)  # CREATE_NO_WINDOW
 
-    def test_spawn_retries_without_breakaway_then_reports_failure(self) -> None:
+    def test_a_spawn_windows_refuses_outright_is_reported_as_a_failure(self) -> None:
         if sys.platform != "win32":
             self.skipTest("Windows creation flags")
         flags_seen = []
@@ -759,9 +759,10 @@ class EnsureKeeperTests(unittest.TestCase):
 
         cb.subprocess.Popen = popen
         self.assertFalse(cb.spawn_keeper())
-        self.assertEqual(len(flags_seen), 2)
+        # Never again without CREATE_BREAKAWAY_FROM_JOB: a keeper left in the job ends with it.
+        # What happens in a job that refuses breakaway is in test_win_detached.py.
+        self.assertEqual(len(flags_seen), 1)
         self.assertTrue(flags_seen[0] & 0x01000000)
-        self.assertFalse(flags_seen[1] & 0x01000000)
 
 
 class LocalMcpTests(unittest.TestCase):

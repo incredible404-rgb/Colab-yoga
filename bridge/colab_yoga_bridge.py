@@ -16,6 +16,9 @@ Supports subcommands:
   - discover_url : Read the running server's tunnel URL and control token from the VM without
                    redeploying
   - keeper       : Detached heartbeat daemon that keeps the Colab runtime alive while active
+  - keeper_start : Make sure a keeper is running; prints whether one was, started or failed
+  - mcp_start    : Start the local MCP server by hand; wakes no GPU
+  - probe        : GET URLs without a proxy, for the console's access checks
 """
 import errno
 import os
@@ -28,6 +31,7 @@ import json
 import time
 import threading
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
 import requests
@@ -65,6 +69,11 @@ from colab_cli.client import (
     ColabRequestError,
 )
 from colab_cli.state import SessionState
+
+if sys.platform == "win32":
+    # The bundled embeddable Python does not put a script's own folder on sys.path.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import win_detached
 
 
 class _Lazy:
@@ -1553,9 +1562,9 @@ def _keeper_python() -> str:
 
 
 def spawn_keeper() -> bool:
-    """Start `keeper` as a detached process that outlives this one, the way the console's
-    SpawnKeeper does: <app>/runtime/pythonw.exe -s -X utf8 <bridge> keeper, own process group,
-    no window, outside this process's job when Windows allows."""
+    """Start `keeper` as a detached process that outlives this one and whatever started it:
+    <app>/runtime/pythonw.exe -s -X utf8 <bridge> keeper, own process group, no window, and on
+    Windows outside this process's job (win_detached), which the console ends with the bridge."""
     bridge = os.path.abspath(__file__)
     install_dir = os.path.dirname(os.path.dirname(bridge))
     py = _keeper_python()
@@ -1563,18 +1572,11 @@ def spawn_keeper() -> bool:
     # reads them); a host Python used for a dev run may have its packages only there.
     bundled = os.path.abspath(py).startswith(os.path.join(install_dir, "runtime") + os.sep)
     cmd = [py] + (["-s"] if bundled else []) + ["-X", "utf8", bridge, "keeper"]
+    if sys.platform == "win32":
+        return win_detached.spawn(cmd, cwd=install_dir, extra_env={"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     kwargs = dict(cwd=install_dir, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.DEVNULL, close_fds=True)
-    if sys.platform == "win32":
-        base = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
-        for flags in (base | 0x01000000, base):  # CREATE_BREAKAWAY_FROM_JOB is refused inside some jobs
-            try:
-                subprocess.Popen(cmd, creationflags=flags, **kwargs)
-                return True
-            except OSError:
-                continue
-        return False
     try:
         subprocess.Popen(cmd, start_new_session=True, **kwargs)
         return True
@@ -1588,6 +1590,13 @@ def ensure_keeper() -> str:
     if keeper_status().get("alive"):
         return "running"
     return "started" if spawn_keeper() else "failed"
+
+
+def cmd_keeper_start() -> dict:
+    """The console's way to have a keeper: it cannot start one itself, as whatever it starts ends
+    with it. state is running (one was alive), started or failed."""
+    state_ = ensure_keeper()
+    return {"ok": state_ != "failed", "state": state_}
 
 
 def stop_keeper() -> None:
@@ -1680,13 +1689,19 @@ def _local_mcp_python() -> str:
 
 
 def run_local_mcp(action: str):
-    """Run the helper's `start`, `status` or `stop` and return its last JSON line. ok is false
-    on a non-zero exit, a timeout, or unreadable output. None when no helper is found. Output
-    goes to a temp file, not a pipe: a process the helper starts may inherit a pipe and keep it
-    open, which would stall the read past the timeout."""
+    """The helper's `start`, `status` or `stop` (_run_helper). None when no helper is found."""
     script = local_mcp_script_path()
     if script is None:
         return None
+    if action == "start" and sys.platform == "win32" and win_detached.job_holds_children():
+        return _start_helper_outside_job(script)
+    return _run_helper(script, action)
+
+
+def _run_helper(script: str, action: str) -> dict:
+    """Run the helper and return its last JSON line. ok is false on a non-zero exit, a timeout,
+    or unreadable output. Output goes to a temp file, not a pipe: a process the helper starts may
+    inherit a pipe and keep it open, which would stall the read past the timeout."""
     cmd = [_local_mcp_python(), "-X", "utf8", script, action]
     kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
     with tempfile.TemporaryFile() as out:
@@ -1711,6 +1726,38 @@ def run_local_mcp(action: str):
         result["error"] = (f"helper reported failure (exit {done.returncode})" if lines
                            else f"helper printed no status line (exit {done.returncode})")
     return result
+
+
+def _start_helper_outside_job(script: str) -> dict:
+    """The server the helper starts would end with this process's job, so the helper runs from a
+    copy of this bridge outside it (mcp_relay), which leaves its answer in a file: a process
+    started that way inherits no pipe of ours."""
+    fd, path = tempfile.mkstemp(prefix="colab-yoga-mcp-", suffix=".json")
+    os.close(fd)
+    os.remove(path)
+    cmd = [_local_mcp_python(), "-X", "utf8", os.path.abspath(__file__), "mcp_relay", script, path]
+    if not win_detached.spawn(cmd, cwd=_install_dir()):
+        return {"ok": False, "error": "Windows refused to start the helper outside this process's job"}
+    deadline = time.monotonic() + LOCAL_MCP_TIMEOUT_S + 3
+    try:
+        while time.monotonic() < deadline:
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except (FileNotFoundError, PermissionError):  # not there yet, or being moved into place
+                time.sleep(0.1)
+        return {"ok": False, "error": "helper did not finish (TimeoutExpired)"}
+    finally:
+        if os.path.isfile(path):
+            os.remove(path)
+
+
+def cmd_mcp_relay(script: str, result_file: str) -> None:
+    result = _run_helper(script, "start")
+    part = result_file + ".part"
+    with open(part, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False)
+    os.replace(part, result_file)  # whole or not there: the caller polls for it
 
 
 def ensure_local_mcp() -> dict:
@@ -1766,6 +1813,26 @@ def cmd_mcp_start() -> dict:
     return {"ok": True, "state": mcp["state"], "error": ""}
 
 
+PROBE_TIMEOUT_S = 4
+
+
+def cmd_probe(urls: list) -> dict:
+    """GET each URL directly, never through a proxy: tailnet and loopback addresses are not
+    reachable through one. The console probes them itself and asks here only when the environment
+    names a proxy, which its own HTTP client cannot be told to pass by."""
+    def get(url):
+        with requests.Session() as http:
+            http.trust_env = False
+            try:
+                r = http.get(url, timeout=PROBE_TIMEOUT_S)
+            except requests.RequestException as e:
+                return {"error": f"{type(e).__name__}: {e}"}
+            return {"status": r.status_code, "body": r.text}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {"ok": True, "results": list(pool.map(get, urls))}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Colab-yoga Bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1795,7 +1862,13 @@ def main(argv=None):
     sub.add_parser("stop_all")
     sub.add_parser("discover_url")
     sub.add_parser("keeper")
+    sub.add_parser("keeper_start")
     sub.add_parser("mcp_start")
+    p_relay = sub.add_parser("mcp_relay")  # internal: run_local_mcp's start, outside the caller's job
+    p_relay.add_argument("script", type=str)
+    p_relay.add_argument("result_file", type=str)
+    p_probe = sub.add_parser("probe")
+    p_probe.add_argument("urls", nargs="+", type=str)
 
     args = parser.parse_args(argv)
     if args.cmd == "auth_status":
@@ -1816,6 +1889,12 @@ def main(argv=None):
         cmd_discover_url()
     elif args.cmd == "keeper":
         cmd_keeper()
+    elif args.cmd == "keeper_start":
+        print(json.dumps(cmd_keeper_start()), flush=True)
+    elif args.cmd == "mcp_relay":
+        cmd_mcp_relay(args.script, args.result_file)
+    elif args.cmd == "probe":
+        print(json.dumps(cmd_probe(args.urls), ensure_ascii=False), flush=True)
     elif args.cmd == "mcp_start":
         print(json.dumps(cmd_mcp_start(), ensure_ascii=False), flush=True)
 
