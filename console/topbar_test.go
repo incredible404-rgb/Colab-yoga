@@ -214,7 +214,7 @@ func TestWakeButtonPicksTheGPU(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.gpu != "T4" || str(a.set.Load(), "wakeGPUChoiceV2", "") != "T4" || !hasTextPart(tt, "唤醒 T4") {
+	if a.gpu != "T4" || str(a.set.Load(), "wakeGPUChoiceV2", "") != "T4" || !tt.HasExactText("唤醒 T4") {
 		t.Errorf("gpu %q, saved %q, texts %q", a.gpu, str(a.set.Load(), "wakeGPUChoiceV2", ""), tt.Texts())
 	}
 	if a.waking {

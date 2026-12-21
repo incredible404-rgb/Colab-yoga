@@ -1,0 +1,109 @@
+package main
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+// TestAWindowFollowsTheState: a window that was open through every change says what one
+// opened now says. The state is plain fields, so nothing else tells of a binding that reads
+// them without follow and stays at what they were.
+func TestAWindowFollowsTheState(t *testing.T) {
+	states := []struct {
+		name  string
+		setup func(a *App)
+	}{
+		{"online", func(*App) {}},
+		{"another account, GPU and region", func(a *App) {
+			a.gpu, a.acct.Email, a.acct.Accel, a.acct.Endpoint = "H100", "other@example.com", "H100", "gpu-h100-s-euw4a2-27wx9foccsg7v"
+		}},
+		{"another model", func(a *App) {
+			a.status.LLM.Alias, a.status.LLM.ModelID, a.status.LLM.SlotsBusy, a.status.LLM.NCtx = "Qwen", "qwen38-huihui-v2", 1, 65536
+		}},
+		{"new numbers", func(a *App) {
+			a.status.VRAMUsed, a.status.RAMUsed, a.status.DiskUsed, a.status.VRAMTotal = 11.1, 22.2, 33.3, 48
+			a.status.Uptime, a.status.IdleRemaining, a.acct.Balance, a.acct.Burn = 99, 200, 12.5, 3.25
+			a.keeper = Keeper{}
+		}},
+		{"loading", stateLoading},
+		{"no model", stateNoModel},
+		{"idle", stateIdle},
+		{"another GPU to wake", func(a *App) { stateIdle(a); a.gpu = "T4" }},
+		{"waking", stateWaking},
+		{"redeploying", func(a *App) { stateWaking(a); a.redeploying, a.wakeStage, a.wakeLine = true, 1, "连接内核" }},
+		{"wake failed", stateWakeFailed},
+		{"lost", stateLost},
+		{"finding the address", func(a *App) { stateLost(a); a.discovering, a.serverURL = true, "https://x.invalid" }},
+		{"address dead", func(a *App) { stateLost(a); a.serverURL, a.failures = "https://x.invalid", 7 }},
+		{"releasing", func(a *App) { a.releasing = true }},
+		{"account unknown", func(a *App) { stateIdle(a); a.acct = Account{} }},
+		{"signed out, connected", func(a *App) { a.acct.LoggedIn = false }},
+		{"signing in", func(a *App) { stateIdle(a); a.acct.LoggedIn, a.authBusy = false, true }},
+		{"code awaited", func(a *App) { a.binding = true }},
+		{"local MCP starting", func(a *App) { stateIdle(a); a.mcpStarting = true }},
+		{"local MCP failed", func(a *App) { stateIdle(a); a.mcpStartErr = "端口 3426 被其他程序占用" }},
+		{"no address, no Magpie", func(a *App) { a.tsURL.Set(""); a.access.Magpie = MagpieProbe{} }},
+		{"no library", func(a *App) { stateNoModel(a); a.catalog = nil }},
+		{"library open", func(a *App) {
+			stateNoModel(a)
+			a.lastModel, a.pickID = "gemma4-31b", "gemma4-31b"
+			a.pickOpen.Set(true)
+		}},
+		{"never released, an update, logs", func(a *App) {
+			a.idleMin, a.status.IdleTimeoutMin, a.updateTag, a.logsOpen, a.logs = 0, 0, "v9.9.9", true, []string{"one", "two", "one"}
+		}},
+		{"a newer balance from the ledger", func(a *App) {
+			a.ledger = Ledger{Balance: 2700, CheckedAt: a.now(), Active: 1, OfficialRate: 10.05, PollEvery: 15 * time.Second}
+		}},
+	}
+	for _, page := range []string{"dashboard", "connection"} {
+		live := fakeApp(t)
+		live.page = page
+		open := show(t, live, 1440, 900)
+		// There and back, so that each state is come to from both of its neighbors.
+		for k := range 2 * len(states) {
+			st := states[min(k, 2*len(states)-1-k)]
+			fresh := fakeApp(t)
+			fresh.page, fresh.now = page, live.now
+			st.setup(fresh)
+			takeState(live, fresh)
+			open.Frame()
+			open.Advance(3 * time.Second)
+			anew := show(t, fresh, 1440, 900)
+			anew.Advance(3 * time.Second)
+			if got, want := open.Texts(), anew.Texts(); !slices.Equal(got, want) {
+				t.Errorf("%s, %s: the window that was open says\n%q\none opened now\n%q", page, st.name, got, want)
+			}
+		}
+	}
+}
+
+// takeState gives to what the view shows of from, keeping the signals that a window of to
+// already follows.
+func takeState(to, from *App) {
+	to.catalog, to.gpu, to.idleMin, to.lastModel, to.pickID = from.catalog, from.gpu, from.idleMin, from.lastModel, from.pickID
+	to.serverURL, to.connected, to.failures, to.status, to.statusAt = from.serverURL, from.connected, from.failures, from.status, from.statusAt
+	to.acct, to.acctAt, to.ledger, to.access, to.keeper = from.acct, from.acctAt, from.ledger, from.access, from.keeper
+	to.hist, to.histAt = from.hist, from.histAt
+	to.logs, to.serverLog, to.logsOpen, to.logsAlert = from.logs, from.serverLog, from.logsOpen, from.logsAlert
+	to.waking, to.wakeAt, to.redeploying = from.waking, from.wakeAt, from.redeploying
+	to.wakeStage, to.wakeLine, to.wakeErr = from.wakeStage, from.wakeLine, from.wakeErr
+	to.mcpStarting, to.mcpStartErr, to.switching, to.switchAt = from.mcpStarting, from.mcpStartErr, from.switching, from.switchAt
+	to.discovering, to.releasing, to.binding, to.authBusy = from.discovering, from.releasing, from.binding, from.authBusy
+	to.updateTag = from.updateTag
+	to.tsURL.Set(from.tsURL.Peek())
+	to.mcpRoot.Set(from.mcpRoot.Peek())
+	to.pickOpen.Set(from.pickOpen.Peek())
+}
+
+func TestClosingAWindowEndsTheThemeSwitch(t *testing.T) {
+	tt := show(t, fakeApp(t), 1024, 640)
+	if err := tt.Click("切换到浅色"); err != nil || !switchingTheme.Peek() {
+		t.Fatalf("no switch under way: %v", err)
+	}
+	tt.Close()
+	if switchingTheme.Peek() {
+		t.Error("the next window would ease every hover on the theme's curve")
+	}
+}
