@@ -10,8 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // fixtureRunner is one entry of a runners file: slug, the alias llama-server reports,
@@ -152,17 +150,17 @@ func TestTailnetHostFromTheRunners(t *testing.T) {
 
 func TestAccessAddressFromRunnersFillsOnlyAnEmptyOne(t *testing.T) {
 	a := fakeApp(t)
-	if a.tsURL != "http://qwen.example.ts.net:443" { // fakeApp sets its own after newApp
-		t.Fatalf("setup: %q", a.tsURL)
+	if a.tsURL.Peek() != "http://qwen.example.ts.net:443" { // fakeApp sets its own after newApp
+		t.Fatalf("setup: %q", a.tsURL.Peek())
 	}
 	b := newApp(a.paths)
-	if b.tsURL != "http://qwen.fixture.ts.net:443" {
-		t.Errorf("a new console takes the host the runners name: %q", b.tsURL)
+	if b.tsURL.Peek() != "http://qwen.fixture.ts.net:443" {
+		t.Errorf("a new console takes the host the runners name: %q", b.tsURL.Peek())
 	}
 	_ = b.set.Set(map[string]any{"accessTailscaleURL": "http://typed.by.user.ts.net:443"})
 	c := newApp(a.paths)
-	if c.tsURL != "http://typed.by.user.ts.net:443" {
-		t.Errorf("what the user typed wins: %q", c.tsURL)
+	if c.tsURL.Peek() != "http://typed.by.user.ts.net:443" {
+		t.Errorf("what the user typed wins: %q", c.tsURL.Peek())
 	}
 }
 
@@ -212,7 +210,7 @@ func TestServedModelTrustsTheAliasOverAnIdTheServerGuessed(t *testing.T) {
 func TestUnknownModelRunningIsShownByAlias(t *testing.T) {
 	a := fakeApp(t)
 	a.status.LLM.Alias, a.status.LLM.ModelID = "Totally-Other-Model", ""
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if !hasTextPart(tt, "Totally-Other-Model") {
 		t.Errorf("the running model's alias should be the headline; texts %q", tt.Texts())
 	}
@@ -230,7 +228,7 @@ func TestUnknownModelRunningIsShownByAlias(t *testing.T) {
 func TestCustomModelAppearsInRailAndSwitchMenu(t *testing.T) {
 	a := fakeApp(t)
 	a.catalog = append(a.catalog, Model{ID: "my-70b", Name: "My-70B-Instruct-Q5_K_M", Alias: "My-70B-Instruct-Q5_K_M", SizeGB: 41.5})
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if !hasTextPart(tt, "My-70B-Instruct-Q5_K_M") {
 		t.Fatalf("the user's own model should be in the list; texts %q", tt.Texts())
 	}
@@ -252,7 +250,7 @@ func TestNoRunnersShowsTheExportHintAndNoModels(t *testing.T) {
 	a := fakeApp(t)
 	a.catalog = nil
 	a.status.LLM.Online = false
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if !hasTextPart(tt, "colab-gpu-llm-service") || !hasTextPart(tt, "colab_kernel.py --all") || !hasTextPart(tt, `%LOCALAPPDATA%\Colab-yoga\colab_kernel_runners.json`) {
 		t.Errorf("the empty list should say where the runners come from; texts %q", tt.Texts())
 	}
@@ -260,8 +258,8 @@ func TestNoRunnersShowsTheExportHintAndNoModels(t *testing.T) {
 		t.Error("no model names may be invented when there is no runners file")
 	}
 	fresh := newApp(Paths{ConfigDir: t.TempDir(), Settings: filepath.Join(t.TempDir(), "s.json")})
-	if len(fresh.catalog) != 0 || fresh.tsURL != "" {
-		t.Errorf("an install without runners starts empty: %+v %q", fresh.catalog, fresh.tsURL)
+	if len(fresh.catalog) != 0 || fresh.tsURL.Peek() != "" {
+		t.Errorf("an install without runners starts empty: %+v %q", fresh.catalog, fresh.tsURL.Peek())
 	}
 }
 

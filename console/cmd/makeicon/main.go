@@ -16,26 +16,26 @@ import (
 	"os"
 	"path/filepath"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 var (
-	ivory = ui.Hex("#F0EEE6")
-	edge  = ui.Hex("#E3DACC")
-	clay  = ui.Hex("#D97757")
-	slate = ui.Hex("#262624")
+	ivory = s.Hex("#F0EEE6")
+	edge  = s.Hex("#E3DACC")
+	clay  = s.Hex("#D97757")
+	slate = s.Hex("#262624")
 )
 
 // draw paints the icon into r, scaled from a 1024 design grid.
 func draw(p *ui.Painter, r ui.Rect) {
-	s := r.W / 1024
-	at := func(v float32) float32 { return v * s }
+	at := func(v float32) float32 { return v * r.W / 1024 }
 	inset := at(56)
 	tile := ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - 2*inset, H: r.H - 2*inset}
 	radius := tile.W * 0.235
 	// Tile with a hairline edge so it holds on light and dark taskbars alike.
 	p.Fill(tile, ivory, radius)
-	p.Stroke(tile, edge, radius, at(10))
+	p.Border(tile, edge, at(10), radius)
 
 	cy := r.Y + r.H/2
 	ring := at(186)  // radius of each loop
@@ -71,21 +71,23 @@ func arc(cx, cy, r, a0, a1 float32) *ui.Path {
 }
 
 func render(size int) *image.RGBA {
-	view := func(c *ui.Context) {
-		t := *c.Theme()
-		t.Background = ui.Transparent // the root paints the theme's background
+	view := func() {
+		c := ui.Current()
+		t := *ui.LightTheme()
+		t.Background = s.Transparent // the root paints the theme's background
 		c.SetTheme(&t)
-		ui.Box(c).Fill().Draw(draw)
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(draw)
 	}
 	return ui.Render(view, size, size, 1)
 }
 
 func renderSocial() *image.RGBA {
-	view := func(c *ui.Context) {
-		t := *c.Theme()
-		t.Background = ui.Hex("#1F1E1D")
+	view := func() {
+		c := ui.Current()
+		t := *ui.LightTheme()
+		t.Background = s.Hex("#1F1E1D")
 		c.SetTheme(&t)
-		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			const side = 520
 			draw(p, ui.Rect{X: r.X + (r.W-side)/2, Y: r.Y + (r.H-side)/2, W: side, H: side})
 		})

@@ -2,29 +2,33 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 )
 
-func (a *App) dashboard(c *ui.Context, p Palette) {
-	pageHeader(c, p, "仪表盘", a.dashboardSubtitle())
+func (a *App) dashboard() {
+	a.pageHeader("仪表盘", a.dashboardSubtitle)
 	// Two cards side by side, wrapping under each other when the window is narrow. The
 	// model card comes first: a wake and a model load show their progress in it, and in a
 	// small window the second card is below the fold.
-	ui.Row(c).Wrap().Gap(20).AlignItems(ui.Stretch).Children(func() {
-		a.modelCard(c, p).Basis(420).Grow(1).Shrink(1).MinWidth(340)
-		a.billCard(c, p).Basis(420).Grow(1).Shrink(1).MinWidth(340)
+	half := s.Of(s.Basis(420), s.Grow(1), s.Shrink(1), s.MinWidth(340))
+	ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Stretch)).Children(func() {
+		a.modelCard().Style(half)
+		a.billCard().Style(half)
 	})
 	// Charts of nothing say nothing: the hardware card shows once a server reports.
-	if a.connected && a.status != nil {
-		a.hardwareCard(c, p)
-	}
-	a.accessCard(c, p)
+	ui.Show(a.follow(a.reporting), a.hardwareCard)
+	a.accessCard()
 }
+
+// reporting: a server is connected and has said how it is.
+func (a *App) reporting() bool { return a.connected && a.status != nil }
 
 func (a *App) dashboardSubtitle() string {
 	st := a.status
@@ -120,296 +124,405 @@ func agoText(d time.Duration) string {
 	return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
 }
 
-func (a *App) billCard(c *ui.Context, p Palette) ui.Element {
-	st := a.status
-	now := a.now()
-	burn, measured, steps := a.burnRate(now)
-	official := a.officialRate()
-	led := a.ledger
-	live := a.ledgerLive(now)
-	billing := a.connected || a.acct.Active > 0
-	return card(c, p, 2, "算力账单", "余额与扣费以 Colab 官方账本的实际扣减为准", func() {
-		if billing && burn > 0 {
-			pill(c, "计费中", p.Accent)
-		} else {
-			pill(c, "未计费", p.Muted)
-		}
-	}, func() {
-		bal := "—"
-		var sub []string
-		if a.acct.Known && a.acct.LoggedIn {
-			bal = thousands(a.balance()) + " CU"
-			if burn > 0 {
-				sub = append(sub, fmt.Sprintf("按当前速率约可用 %.0f 小时", a.balance()/burn))
+func (a *App) billCard() ui.Element {
+	return card(2, "算力账单", "余额与扣费以 Colab 官方账本的实际扣减为准", func() {
+		a.pill(func() (string, s.Color) {
+			if burn, _, _ := a.burnRate(a.now()); (a.connected || a.acct.Active > 0) && burn > 0 {
+				return "计费中", pal.Accent
 			}
-			if live {
-				if last := led.LastSettle(); !last.IsZero() {
-					sub = append(sub, "上次结算 "+agoText(now.Sub(last)))
-				} else {
-					sub = append(sub, "官方账本约每 5 分钟结算一次")
-				}
-			}
-		}
-		metricRoll(c, p, "账户余额", bal, strings.Join(sub, " · "), 38, p.Text, numericDown).
-			Tooltip("Colab 官方账本余额。账本约每 5 分钟结算一次，结算之间余额不动")
-		ui.Row(c).Wrap().GapX(36).GapY(14).AlignItems(ui.Start).Children(func() {
-			rateTip := "Colab 官方报价。账本结算满 3 次（开机约 20 分钟）后改用余额实际扣减算出的速率"
-			rateSub := ""
-			if measured {
-				rateTip = fmt.Sprintf("按官方账本最近 %d 次结算的实际扣减算出；Colab 官方报价 %.2f CU/h", steps, official)
-				rateSub = "账本实测"
-			} else if burn > 0 {
-				rateSub = "官方报价"
-			}
-			metricRoll(c, p, "扣费速率", fmt.Sprintf("%.2f CU/h", burn), rateSub, 20, map[bool]ui.Color{true: p.Accent, false: p.Text}[burn > 0], numeric).Tooltip(rateTip)
-			if st != nil && a.connected {
-				metricRoll(c, p, "本次运行", hms(a.uptimeAt(now)), "", 20, p.Text, numeric).Tooltip("从这台 GPU 分配给你（开始计费）算起")
-			} else {
-				metric(c, p, "本次运行", "—", "", 20, p.Text3)
-			}
-			pending := ""
-			if cu := a.pendingCU(now); cu >= 0.01 {
-				pending = fmt.Sprintf(" · 约 %.2f 待结算", cu)
-			}
-			switch {
-			case live && led.Session.Exact:
-				metricRoll(c, p, "本次已花", fmt.Sprintf("%.2f CU", led.Spent()), "账本实扣"+pending, 20, p.Text, numeric).
-					Tooltip(fmt.Sprintf("开机前余额 %s − 当前余额。账本约每 5 分钟结算；「待结算」是上次结算以来按当前速率估的、还没扣的部分；释放时最后这段实测没有被扣", thousands(led.Session.StartBalance)))
-			case live:
-				metricRoll(c, p, "本次已花", fmt.Sprintf("≥ %.2f CU", led.Spent()), "自 "+led.Session.StartAt.Format("15:04")+" 起实扣"+pending, 20, p.Text, numeric).
-					Tooltip("没记录到开机前的余额，只算从这之后官方账本的实际扣减；「待结算」是还没扣的估计")
-			case st != nil && a.connected:
-				metricRoll(c, p, "本次已花", fmt.Sprintf("≈ %.1f CU", a.uptimeAt(now)/3600*official), "估算", 20, p.Text, numeric).
-					Tooltip("运行时长 × 官方报价。后台保活记下账本后改为实扣")
-			default:
-				metric(c, p, "本次已花", "—", "", 20, p.Text3)
-			}
+			return "未计费", pal.Muted
 		})
-		a.idleBlock(c, p)
-		ui.Row(c).Gap(8).Children(func() {
-			col, text := p.Muted, "没有实例时不需要保活"
-			if a.keeper.Alive {
-				col, text = p.Success, "后台保活运行中：关掉这个窗口也不影响 GPU"
-			} else if a.connected {
-				col, text = p.Warning, "后台保活没在跑，几十秒内会自动启动"
+	}, func() {
+		a.metric("账户余额", 38, a.balanceReading)
+		ui.Row().Style(s.Wrap(true), s.GapX(36), s.GapY(14), s.Align(s.Start)).Children(func() {
+			a.metric("扣费速率", 20, a.rateReading)
+			a.metric("本次运行", 20, func() reading {
+				if !a.reporting() {
+					return reading{value: "—", col: pal.Text3}
+				}
+				return reading{value: hms(a.uptimeAt(a.now())), col: pal.Text, tip: "从这台 GPU 分配给你（开始计费）算起"}
+			})
+			a.metric("本次已花", 20, a.spentReading)
+		})
+		a.idleBlock()
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			keeper := func() (s.Color, string) {
+				switch {
+				case a.keeper.Alive:
+					return pal.Success, "后台保活运行中：关掉这个窗口也不影响 GPU"
+				case a.connected:
+					return pal.Warning, "后台保活没在跑，几十秒内会自动启动"
+				}
+				return pal.Muted, "没有实例时不需要保活"
 			}
-			dot(c, col, 7)
-			ui.Text(c, text).FontSize(13).TextColor(p.Text2).ContentTransition(crossfade)
+			a.dot(func() s.Color { col, _ := keeper(); return col }, 7)
+			words(a.follow(func() string { _, text := keeper(); return text }), 13, pal.Text2).ContentTransition(crossfade)
 		})
 	})
 }
 
-func (a *App) idleBlock(c *ui.Context, p Palette) {
-	st := a.status
-	ui.Column(c).Gap(8).Padding(14).Radius(12).Background(p.Raised).Children(func() {
-		ui.Row(c).Gap(10).Children(func() {
-			var text string
-			switch {
-			case st == nil || !a.connected:
-				text = fmt.Sprintf("连上后闲置 %d 分钟自动释放", a.idleMin)
-				if a.idleMin <= 0 {
-					text = "自动释放已关闭，用完记得手动释放"
-				}
-			case st.IdleTimeoutMin <= 0:
-				text = "自动释放已关闭，用完记得手动释放"
-			default:
-				rem := int(a.idleRemainingAt(a.now()))
-				text = fmt.Sprintf("闲置 %d 分 %02d 秒后自动释放（网页 / Magpie / MCP 的对话都算在用）", rem/60, rem%60)
-			}
-			ui.Text(c, text).FontSize(13).FontFeatures("tnum").TextColor(p.Text2).Grow(1).Shrink(1).ContentTransition(numericDown)
+func (a *App) balanceReading() reading {
+	r := reading{value: "—", col: pal.Text, tip: "Colab 官方账本余额。账本约每 5 分钟结算一次，结算之间余额不动"}
+	if !a.acct.Known || !a.acct.LoggedIn {
+		return r
+	}
+	now := a.now()
+	r.value = thousands(a.balance()) + " CU"
+	var sub []string
+	if burn, _, _ := a.burnRate(now); burn > 0 {
+		sub = append(sub, fmt.Sprintf("按当前速率约可用 %.0f 小时", a.balance()/burn))
+	}
+	if a.ledgerLive(now) {
+		if last := a.ledger.LastSettle(); !last.IsZero() {
+			sub = append(sub, "上次结算 "+agoText(now.Sub(last)))
+		} else {
+			sub = append(sub, "官方账本约每 5 分钟结算一次")
+		}
+	}
+	r.sub = strings.Join(sub, " · ")
+	return r
+}
+
+func (a *App) rateReading() reading {
+	burn, measured, steps := a.burnRate(a.now())
+	r := reading{value: fmt.Sprintf("%.2f CU/h", burn), col: pal.Text,
+		tip: "Colab 官方报价。账本结算满 3 次（开机约 20 分钟）后改用余额实际扣减算出的速率"}
+	if burn > 0 {
+		r.col, r.sub = pal.Accent, "官方报价"
+	}
+	if measured {
+		r.sub = "账本实测"
+		r.tip = fmt.Sprintf("按官方账本最近 %d 次结算的实际扣减算出；Colab 官方报价 %.2f CU/h", steps, a.officialRate())
+	}
+	return r
+}
+
+func (a *App) spentReading() reading {
+	now, led := a.now(), a.ledger
+	pending := ""
+	if cu := a.pendingCU(now); cu >= 0.01 {
+		pending = fmt.Sprintf(" · 约 %.2f 待结算", cu)
+	}
+	switch live := a.ledgerLive(now); {
+	case live && led.Session.Exact:
+		return reading{value: fmt.Sprintf("%.2f CU", led.Spent()), sub: "账本实扣" + pending, col: pal.Text,
+			tip: fmt.Sprintf("开机前余额 %s − 当前余额。账本约每 5 分钟结算；「待结算」是上次结算以来按当前速率估的、还没扣的部分；释放时最后这段实测没有被扣", thousands(led.Session.StartBalance))}
+	case live:
+		return reading{value: fmt.Sprintf("≥ %.2f CU", led.Spent()), sub: "自 " + led.Session.StartAt.Format("15:04") + " 起实扣" + pending, col: pal.Text,
+			tip: "没记录到开机前的余额，只算从这之后官方账本的实际扣减；「待结算」是还没扣的估计"}
+	case a.reporting():
+		return reading{value: fmt.Sprintf("≈ %.1f CU", a.uptimeAt(now)/3600*a.officialRate()), sub: "估算", col: pal.Text,
+			tip: "运行时长 × 官方报价。后台保活记下账本后改为实扣"}
+	}
+	return reading{value: "—", col: pal.Text3}
+}
+
+func (a *App) idleBlock() {
+	text := func() string {
+		st := a.status
+		switch {
+		case !a.reporting() && a.idleMin > 0:
+			return fmt.Sprintf("连上后闲置 %d 分钟自动释放", a.idleMin)
+		case !a.reporting() || st.IdleTimeoutMin <= 0:
+			return "自动释放已关闭，用完记得手动释放"
+		}
+		rem := int(a.idleRemainingAt(a.now()))
+		return fmt.Sprintf("闲置 %d 分 %02d 秒后自动释放（网页 / Magpie / MCP 的对话都算在用）", rem/60, rem%60)
+	}
+	frac := func() float64 {
+		if !a.reporting() || a.status.IdleTimeoutMin <= 0 {
+			return 0
+		}
+		return a.idleRemainingAt(a.now()) / (a.status.IdleTimeoutMin * 60)
+	}
+	ui.Column().Style(s.Gap(8), s.Padding(14), s.Radius(12), s.Background(pal.Raised), themeMotion).Children(func() {
+		ui.Row().Style(s.Gap(10)).Children(func() {
+			words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"), s.Grow(1), s.Shrink(1)).ContentTransition(numeric)
 		})
-		frac := 0.0
-		if st != nil && a.connected && st.IdleTimeoutMin > 0 {
-			frac = a.idleRemainingAt(a.now()) / (st.IdleTimeoutMin * 60)
-		}
-		col := p.Accent
-		if frac < 0.2 {
-			col = p.Danger
-		}
-		gauge(c, p, "idle", frac, col, "距离自动释放")
+		a.gauge(frac, func() s.Color {
+			if frac() < 0.2 {
+				return pal.Danger
+			}
+			return pal.Accent
+		}, "距离自动释放")
 	})
 }
 
 // ─── Current model ────────────────────────────────────────────────────────────
 
-func (a *App) modelCard(c *ui.Context, p Palette) ui.Element {
-	id, alias, online := a.servedModel()
-	st := a.status
-	loading := a.loadingModel()
-	failed := a.wakeErr != "" && !a.waking && !a.connected
-	busy := 0
-	if st != nil && st.LLM != nil && a.connected {
-		busy = st.LLM.SlotsBusy
-	} else {
-		busy = a.access.Llama.SlotsBusy
+// wakeFailed: the last wake failed and nothing has come up or been tried since.
+func (a *App) wakeFailed() bool { return a.wakeErr != "" && !a.waking && !a.connected }
+
+// modelState is the badge of the model card.
+func (a *App) modelState() (string, s.Color) {
+	_, _, online := a.servedModel()
+	busy := a.access.Llama.SlotsBusy
+	if a.reporting() && a.status.LLM != nil {
+		busy = a.status.LLM.SlotsBusy
 	}
-	return card(c, p, 1, "当前模型", "云端 :8081 正在为网页、Magpie 和 MCP 服务的模型", func() {
-		switch {
-		case a.waking:
-			pill(c, "唤醒中", p.Warning)
-		case loading:
-			pill(c, "加载中", p.Warning)
-		case online && busy > 0:
-			pill(c, "推理中", p.Info)
-		case online:
-			pill(c, "运行中", p.Success)
-		case failed:
-			pill(c, "唤醒失败", p.Danger)
-		case a.connected:
-			pill(c, "未加载", p.Muted)
-		default:
-			pill(c, "未连接", p.Muted)
+	switch {
+	case a.waking:
+		return "唤醒中", pal.Warning
+	case a.loadingModel():
+		return "加载中", pal.Warning
+	case online && busy > 0:
+		return "推理中", pal.Info
+	case online:
+		return "运行中", pal.Success
+	case a.wakeFailed():
+		return "唤醒失败", pal.Danger
+	case a.connected:
+		return "未加载", pal.Muted
+	}
+	return "未连接", pal.Muted
+}
+
+// headline is what the model card says first, and under it what that state needs: a line
+// pointing at the next step in the top bar, or the time the job in flight has run.
+type headline struct {
+	text, hint, timer string
+	size              float32
+	col               s.Color
+	model             bool // text names the model that serves
+}
+
+func (a *App) modelHeadline() headline {
+	id, alias, online := a.servedModel()
+	h := headline{text: "还没有实例", size: 22, col: pal.Text2, hint: "点顶栏的「唤醒 " + a.gpu + "」申请一台，几分钟后在这里加载模型。"}
+	switch m := a.modelByID(id); {
+	case a.waking:
+		h.text, h.col, h.hint, h.timer = a.wakeTitle(), pal.Text, "", a.wakeElapsed()
+	case a.loadingModel():
+		h.text, h.col, h.hint = "正在装载模型", pal.Text, "" // a load some other client began names no model
+		if a.switching != "" {
+			h.text = "正在装载 " + a.modelName(a.switching)
+			if !a.switchAt.IsZero() {
+				h.timer = mmss(a.now().Sub(a.switchAt).Seconds())
+			}
 		}
-	}, func() {
+	case online && m != nil:
+		h.text, h.size, h.col, h.hint, h.model = m.Name, 26, pal.Text, "", true
+	case online:
+		h.text, h.col, h.hint, h.model = alias, pal.Text, "", true
+	case a.wakeFailed():
+		h.text, h.col, h.hint = "唤醒失败", pal.Text, ""
+	case a.connected:
+		h.text, h.hint = "实例已就绪，还没有模型", "点顶栏的「加载模型」，默认选中上次用的那个，再点一次就开始。"
+	case a.acct.Active > 0:
+		h.text, h.hint = "实例在计费，服务端没连上", "正在自动找回服务地址；找不回就点顶栏的「重新部署」，会复用这台机器。"
+	}
+	return h
+}
+
+func (a *App) modelCard() ui.Element {
+	return card(1, "当前模型", "云端 :8081 正在为网页、Magpie 和 MCP 服务的模型", func() { a.pill(a.modelState) }, func() {
+		// One headline that morphs letter by letter as the state changes (Magic Move).
+		h := ui.NewMemo(a.follow(a.modelHeadline))
+		ui.Row().Style(s.Gap(12), s.Align(s.End)).Children(func() {
+			// A model's name morphs into the next model's. A state's line only crossfades,
+			// which is over well within the second a finished job has to come to rest.
+			ui.DynamicOn(func() bool { return h.Get().model }, func(model bool) {
+				change := crossfade
+				if model {
+					change = morph
+				}
+				text := func() string { return h.Get().text }
+				ui.Text(text).Style(s.Font(fontSerif), s.FontSize(func() float32 { return h.Get().size }),
+					s.TextColor(func() s.Color { return h.Get().col }), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60), colorMotion).
+					Tooltip(text).ContentTransition(change)
+			})
+			ui.Show(func() bool { return h.Get().timer != "" }, func() {
+				words(func() string { return h.Get().timer }, 13, pal.Text3, digits, s.NoWrap(true)).ContentTransition(numeric)
+			})
+		})
+		ui.Show(func() bool { return h.Get().hint != "" }, func() {
+			words(func() string { return h.Get().hint }, 13, pal.Text3, s.Pretty(true), liveMotion).ContentTransition(crossfade)
+		})
+		a.jobRows()
+		a.servedRows()
+	})
+}
+
+// jobRows are the model card's rows of a job: the stages of a wake or a load, the latest
+// line of it, and why a wake failed.
+func (a *App) jobRows() {
+	ui.Show(a.follow(func() bool { return a.waking || a.wakeFailed() }), func() {
+		a.stageTrack(wakeStages, func() int { return a.wakeStage }, a.wakeFailed)
+		// A line of progress is cut to one line; a reason is there to be read whole.
+		line := a.follow(func() string {
+			switch {
+			case a.wakeFailed():
+				return a.wakeErr
+			case a.wakeLine == "":
+				return "正在启动唤醒脚本…"
+			}
+			return a.wakeLine
+		})
+		words(line, 13, func() s.Color {
+			a.rev.Get()
+			if a.wakeFailed() {
+				return pal.Danger
+			}
+			return pal.Text2
+		}, s.SingleLine(a.follow(func() bool { return !a.wakeFailed() })), s.Pretty(true), liveMotion).
+			Tooltip(line).ContentTransition(crossfade)
+	})
+	ui.Show(a.follow(a.wakeFailed), func() {
+		ui.Row().Style(s.Gap(8), liveMotion).Children(func() {
+			a.button("查看日志", button{do: func() { a.logsOpen, a.logsAlert = true, false }}, s.Padding(4, 12))
+			a.button("知道了", button{look: is(ghost), do: func() { a.wakeErr = "" }}, s.Padding(4, 12))
+		})
+	})
+	ui.Show(a.follow(func() bool { return a.loadingModel() && !a.waking && !a.wakeFailed() }), func() {
+		a.stageTrack(loadStages, func() int {
+			if a.reporting() && a.status.IsLoading && !a.status.IsDownloading {
+				return 1
+			}
+			return 0
+		}, is(false))
+	})
+}
+
+// modelFacts are the chips under a model that serves: what the library says of it.
+type modelFacts struct {
+	id    string
+	chips []string
+}
+
+// servedRows are the model card's rows of what serves: the model, the machine it is on, how
+// busy it is, and what can be done to it.
+func (a *App) servedRows() {
+	serving := func() (id, alias string, online bool) {
+		id, alias, online = a.servedModel()
+		if a.loadingModel() {
+			return "", "", false
+		}
+		return id, alias, online
+	}
+	alias := a.follow(func() string { _, alias, _ := serving(); return alias })
+	ui.Show(func() bool { return alias() != "" }, func() {
+		words(alias, 12, pal.Text3, s.Font(fontMono), s.SingleLine(true), liveMotion).Tooltip(alias).ContentTransition(morph)
+	})
+	ui.For(a.follow(func() []modelFacts {
+		id, _, _ := serving()
 		m := a.modelByID(id)
-		// One headline that morphs letter by letter as the state changes (Magic Move). Under
-		// it is what that state needs: a line pointing at the next step in the top bar, the
-		// stages of the job in flight, or the model being served.
-		head, size, col := "还没有实例", float32(22), p.Text2
-		hint, timer := "点顶栏的「唤醒 "+a.gpu+"」申请一台，几分钟后在这里加载模型。", ""
-		switch {
-		case a.waking:
-			head, col, hint, timer = a.wakeTitle(), p.Text, "", a.wakeElapsed()
-		case loading:
-			head, col, hint = "正在装载模型", p.Text, "" // a load some other client began names no model
-			if a.switching != "" {
-				head = "正在装载 " + a.modelName(a.switching)
-			}
-			if a.switching != "" && !a.switchAt.IsZero() {
-				timer = mmss(a.now().Sub(a.switchAt).Seconds())
-			}
-		case online && m != nil:
-			head, size, col, hint = m.Name, 26, p.Text, ""
-		case online:
-			head, col, hint = alias, p.Text, ""
-		case failed:
-			head, col, hint = "唤醒失败", p.Text, ""
-		case a.connected:
-			head, hint = "实例已就绪，还没有模型", "点顶栏的「加载模型」，默认选中上次用的那个，再点一次就开始。"
-		case a.acct.Active > 0:
-			head, hint = "实例在计费，服务端没连上", "正在自动找回服务地址；找不回就点顶栏的「重新部署」，会复用这台机器。"
+		if m == nil {
+			return nil
 		}
-		// A model's name morphs into the next model's. A state's line only crossfades, which
-		// is over well within the second a finished job has to come to rest.
-		key, change := "headline", crossfade
-		if online && !a.waking && !loading {
-			key, change = "model-name", morph
+		f := modelFacts{id: m.ID, chips: append([]string(nil), m.Tags...)}
+		if m.SizeGB > 0 {
+			f.chips = append(f.chips, fmt.Sprintf("%.1f GB", m.SizeGB))
 		}
-		ui.Row(c.Key("head")).Gap(12).AlignItems(ui.End).Children(func() {
-			h := ui.Text(c.Key(key), head).Font(fontSerif).FontSize(size).SingleLine().Grow(1).Shrink(1).MinWidth(60).
-				Tooltip(head).ContentTransition(change)
-			h.TextColor(h.AnimateColor("c", col, fadeColor))
-			if timer != "" {
-				ui.Text(c.Key("timer"), timer).Font(fontMono).FontFeatures("tnum").FontSize(13).TextColor(p.Text3).NoWrap().
-					ContentTransition(numeric)
+		if n := a.ctxTokens(); n > 0 {
+			f.chips = append(f.chips, fmt.Sprintf("%dK 上下文", n/1024))
+		}
+		return []modelFacts{f}
+	}), func(f modelFacts) string { return f.id }, func(f modelFacts) {
+		ui.Row().Style(s.Wrap(true), s.Gap(6), liveMotion).Children(func() {
+			for _, text := range f.chips {
+				chip(text)
 			}
 		})
-		if hint != "" {
-			ui.Text(c.Key("hint"), hint).FontSize(13).TextColor(p.Text3).Pretty().ContentTransition(crossfade).Transition(liveMotion)
-		}
-		switch {
-		case a.waking:
-			stageTrack(c, p, "wake-track", wakeStages, a.wakeStage, false)
-			line := a.wakeLine
-			if line == "" {
-				line = "正在启动唤醒脚本…"
+	})
+	ui.Show(a.follow(func() bool { return a.loadingModel() && a.status != nil }), func() {
+		message := a.follow(func() string {
+			if a.status == nil {
+				return ""
 			}
-			ui.Text(c.Key("wake-line"), line).FontSize(13).TextColor(p.Text2).SingleLine().Tooltip(line).
-				ContentTransition(crossfade).Transition(liveMotion)
-		case failed:
-			stageTrack(c, p, "wake-track", wakeStages, a.wakeStage, true)
-			ui.Text(c.Key("wake-line"), a.wakeErr).FontSize(13).TextColor(p.Danger).Pretty().ContentTransition(crossfade).Transition(liveMotion)
-			ui.Row(c.Key("wake-failed")).Gap(8).Transition(liveMotion).Children(func() {
-				outlineButton(c.Key("see-logs"), p, "查看日志").Padding(4, 12).OnClick(func() { a.logsOpen, a.logsAlert = true, false })
-				ghostButton(c.Key("dismiss"), p, "知道了").Padding(4, 12).OnClick(func() { a.wakeErr = "" })
-			})
-		case loading:
-			stage := 0
-			if st != nil && a.connected && st.IsLoading && !st.IsDownloading {
-				stage = 1
+			return a.status.TaskMessage
+		})
+		ui.Column().Style(s.Gap(6), liveMotion).Children(func() {
+			a.gauge(func() float64 {
+				if a.status == nil || a.status.TaskProgress <= 0 {
+					return -1 // nothing to measure yet: sweep instead of sitting at zero
+				}
+				return a.status.TaskProgress
+			}, is(pal.Accent), "装载进度")
+			words(message, 12, pal.Text3, s.FontFeatures("tnum"), s.SingleLine(true)).Tooltip(message).ContentTransition(numeric)
+		})
+	})
+	ui.Show(a.follow(func() bool { return a.reporting() && a.status.VRAMTotal > 0 }), func() {
+		vram := func() (used, total float64) {
+			if a.status == nil {
+				return 0, 0
 			}
-			stageTrack(c, p, "load-track", loadStages, stage, false)
+			return a.status.VRAMUsed, a.status.VRAMTotal
 		}
-		if alias != "" && !loading {
-			ui.Text(c.Key("alias"), alias).Font(fontMono).FontSize(12).TextColor(p.Text3).SingleLine().Tooltip(alias).
-				ContentTransition(morph).Transition(liveMotion)
-		}
-		if m != nil && !loading {
-			ui.Row(c.Key("chips-" + m.ID)).Wrap().Gap(6).Transition(liveMotion).Children(func() {
-				for _, tag := range m.Tags {
-					chip(c, p, tag)
-				}
-				if m.SizeGB > 0 {
-					chip(c, p, fmt.Sprintf("%.1f GB", m.SizeGB))
-				}
-				if n := a.ctxTokens(); n > 0 {
-					chip(c, p, fmt.Sprintf("%dK 上下文", n/1024))
-				}
+		ui.Column().Style(s.Gap(6), liveMotion).Children(func() {
+			ui.Row().Children(func() {
+				words("显存", 12, pal.Text3, s.Grow(1))
+				words(a.follow(func() string {
+					used, total := vram()
+					return fmt.Sprintf("%.1f / %.1f GB", used, total)
+				}), 12, pal.Text, digits).ContentTransition(numeric)
 			})
-		}
-		if loading && st != nil {
-			ui.Column(c.Key("load")).Gap(6).Transition(liveMotion).Children(func() {
-				prog := clamp01(st.TaskProgress)
-				if prog <= 0 {
-					prog = -1 // nothing to measure yet: sweep instead of sitting at zero
+			a.gauge(func() float64 {
+				used, total := vram()
+				if total <= 0 {
+					return 0
 				}
-				gauge(c, p, "load", prog, p.Accent, "装载进度")
-				ui.Text(c, st.TaskMessage).FontSize(12).FontFeatures("tnum").TextColor(p.Text3).SingleLine().Tooltip(st.TaskMessage).
-					ContentTransition(numeric)
-			})
-		}
-		if st != nil && a.connected && st.VRAMTotal > 0 {
-			ui.Column(c.Key("vram")).Gap(6).Transition(liveMotion).Children(func() {
-				ui.Row(c).Children(func() {
-					ui.Text(c, "显存").FontSize(12).TextColor(p.Text3).Grow(1)
-					ui.Text(c, fmt.Sprintf("%.1f / %.1f GB", st.VRAMUsed, st.VRAMTotal)).Font(fontMono).FontFeatures("tnum").FontSize(12).
-						ContentTransition(numeric)
-				})
-				gauge(c, p, "vram", st.VRAMUsed/st.VRAMTotal, p.ChartRAM, "显存占用")
-			})
-		}
-		// With no server and no model answering there is nothing to count: no row of dashes.
-		if st != nil && a.connected || a.access.Llama.OK {
-			ui.Row(c.Key("metrics")).Wrap().GapX(32).GapY(12).Transition(liveMotion).Children(func() {
-				slots, last := "—", "—"
-				if st != nil && st.LLM != nil && st.LLM.Online && a.connected {
-					slots = fmt.Sprintf("%d / %d 忙", st.LLM.SlotsBusy, st.LLM.SlotsTotal)
-					last = ago(st.LLM.LastActiveAge)
+				return used / total
+			}, is(pal.ChartRAM), "显存占用")
+		})
+	})
+	// With no server and no model answering there is nothing to count: no row of dashes.
+	ui.Show(a.follow(func() bool { return a.reporting() || a.access.Llama.OK }), func() {
+		ui.Row().Style(s.Wrap(true), s.GapX(32), s.GapY(12), liveMotion).Children(func() {
+			llm := func() *LLMServer {
+				if a.reporting() && a.status.LLM != nil && a.status.LLM.Online {
+					return a.status.LLM
+				}
+				return nil
+			}
+			a.metric("推理槽位", 16, func() reading {
+				r := reading{value: "—", col: pal.Text}
+				if l := llm(); l != nil {
+					r.value = fmt.Sprintf("%d / %d 忙", l.SlotsBusy, l.SlotsTotal)
 				} else if a.access.Llama.OK {
-					slots = fmt.Sprintf("%d / %d 忙", a.access.Llama.SlotsBusy, a.access.Llama.SlotsTotal)
+					r.value = fmt.Sprintf("%d / %d 忙", a.access.Llama.SlotsBusy, a.access.Llama.SlotsTotal)
 				}
-				metricRoll(c, p, "推理槽位", slots, "", 16, p.Text, numeric)
-				metric(c, p, "最近一次推理", last, "", 16, p.Text)
-				mcpText, mcpCol := a.mcpSummary(p)
-				metric(c, p, "本机 MCP", mcpText, "", 16, mcpCol)
+				return r
 			})
-		}
-		// Loading the first model and opening the chat are steps of the top bar; what is
-		// left here is what is done to a model that runs.
-		if online && !loading {
-			ui.Row(c.Key("actions")).Gap(8).Wrap().Transition(liveMotion).Children(func() {
-				off := ""
-				switch {
-				case !a.connected:
-					off = "云端服务端没连上"
-				case len(a.catalog) == 0:
-					off = "模型库是空的"
+			a.metric("最近一次推理", 16, func() reading {
+				if l := llm(); l != nil {
+					return reading{value: ago(l.LastActiveAge), col: pal.Text}
 				}
-				change := outlineButton(c.Key("switch-menu"), p, "切换模型 ▾")
-				if off == "" {
-					change.Menu(a.modelMenu(id, online))
-				} else {
-					act(change, p, off, nil)
+				return reading{value: "—", col: pal.Text}
+			})
+			a.metric("本机 MCP", 16, func() reading {
+				text, col := a.mcpSummary(pal)
+				return reading{value: text, col: col}
+			})
+		})
+	})
+	// Loading the first model and opening the chat are steps of the top bar; what is
+	// left here is what is done to a model that runs.
+	ui.Show(a.follow(func() bool { _, _, online := serving(); return online }), func() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true), liveMotion).Children(func() {
+			ui.DynamicOn(a.follow(func() bool { return a.connected && len(a.catalog) > 0 }), func(can bool) {
+				const label = "切换模型 ▾"
+				if can {
+					a.button(label, button{do: func() {}}).Menu(a.modelMenu)
+					return
 				}
-				off = ""
+				a.button(label, button{off: func() string {
+					if !a.connected {
+						return "云端服务端没连上"
+					}
+					return "模型库是空的"
+				}})
+			})
+			unload := a.button("卸载", button{look: is(danger), off: func() string {
 				if !a.connected {
-					off = "云端服务端没连上"
+					return "云端服务端没连上"
 				}
-				unload := act(dangerButton(c.Key("unload"), p, "卸载"), p, off, func() { a.askUnload = true })
-				confirmHere(c, p, unload, &a.askUnload, "卸载 "+a.modelName(id)+"？",
-					"释放显存，网页对话会断开；GPU 仍在计费，不用了请点「释放」。", "确认卸载", true, func() { a.unload(id) })
-			})
-		}
+				return ""
+			}, do: func() { a.askUnload.Set(true) }})
+			served := func() string { id, _, _ := a.servedModel(); return id }
+			a.confirmHere(unload, a.askUnload, question{title: func() string { return "卸载 " + a.modelName(served()) + "？" },
+				cost: is("释放显存，网页对话会断开；GPU 仍在计费，不用了请点「释放」。"), yes: is("确认卸载"), danger: true,
+				do: func() { a.unload(served()) }})
+		})
 	})
 }
 
@@ -441,7 +554,7 @@ func (a *App) mcpQuiet() bool {
 // mcpLocalOnly is the summary while the local MCP runs but no tunnel forwards to it.
 const mcpLocalOnly = "本机已就绪 · 云端未转发"
 
-func (a *App) mcpSummary(p Palette) (string, ui.Color) {
+func (a *App) mcpSummary(p Palette) (string, s.Color) {
 	if a.access.At.IsZero() {
 		return "检查中", p.Text3
 	}
@@ -471,58 +584,56 @@ func (a *App) mcpSummary(p Palette) (string, ui.Color) {
 	return "检查中", p.Text3
 }
 
-func chip(c *ui.Context, p Palette, text string) {
-	ui.Box(c.Key(text)).Padding(3, 10).Radius(999).Border(1, p.BorderStrong).Children(func() {
-		ui.Text(c, text).FontSize(12).TextColor(p.Text2).NoWrap()
+func chip(text string) {
+	ui.Box().Style(s.Padding(3, 10), s.Radius(999), s.BorderWidth(1), s.BorderColor(pal.BorderStrong), themeMotion).Children(func() {
+		words(text, 12, pal.Text2, s.NoWrap(true))
 	})
 }
 
 // ─── Hardware ─────────────────────────────────────────────────────────────────
 
-func (a *App) hardwareCard(c *ui.Context, p Palette) {
-	card(c, p, 3, "硬件", "近 2 分钟走势，每 2.5 秒一个点", nil, func() {
-		ui.Row(c).Wrap().Gap(14).AlignItems(ui.Stretch).Children(func() {
-			st := a.status
-			on := st != nil && a.connected
-			val := func(used, total float64) string {
-				if !on || total <= 0 {
-					return "—"
-				}
-				return fmt.Sprintf("%.1f / %.0f GB", used, total)
-			}
-			var vu, vt, ru, rt, du, dt float64
-			if on {
-				vu, vt, ru, rt, du, dt = st.VRAMUsed, st.VRAMTotal, st.RAMUsed, st.RAMTotal, st.DiskUsed, st.DiskTotal
-			}
-			a.sparkTile(c, p, "GPU 显存", val(vu, vt), a.hist[0], p.ChartVRAM)
-			a.sparkTile(c, p, "系统内存", val(ru, rt), a.hist[1], p.ChartRAM)
-			a.sparkTile(c, p, "实例磁盘", val(du, dt), a.hist[2], p.ChartDisk)
+func (a *App) hardwareCard() {
+	card(3, "硬件", "近 2 分钟走势，每 2.5 秒一个点", nil, func() {
+		ui.Row().Style(s.Wrap(true), s.Gap(14), s.Align(s.Stretch)).Children(func() {
+			a.sparkTile("GPU 显存", 0, pal.ChartVRAM, func(st *Status) (used, total float64) { return st.VRAMUsed, st.VRAMTotal })
+			a.sparkTile("系统内存", 1, pal.ChartRAM, func(st *Status) (used, total float64) { return st.RAMUsed, st.RAMTotal })
+			a.sparkTile("实例磁盘", 2, pal.ChartDisk, func(st *Status) (used, total float64) { return st.DiskUsed, st.DiskTotal })
 		})
 	})
 }
 
-func (a *App) sparkTile(c *ui.Context, p Palette, label, value string, hist []float64, col ui.Color) {
-	tile := ui.Column(c.Key(label)).Basis(240).Grow(1).Shrink(1).MinWidth(200).Padding(14, 16).Gap(10).Radius(12).
-		Background(p.Raised)
-	hoverLift(tile, p)
+// sparkTile shows one of the server's meters: what is used of it, and its course (hist[n]).
+func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (used, total float64)) {
+	tile := ui.Column().Style(s.Basis(240), s.Grow(1), s.Shrink(1), s.MinWidth(200), s.Padding(14, 16), s.Gap(10), s.Radius(12),
+		s.Background(pal.Raised))
+	hoverLift(tile)
 	tile.Children(func() {
-		ui.Row(c).Children(func() {
-			ui.Text(c, label).FontSize(13).TextColor(p.Text2).Grow(1)
-			ui.Text(c, value).Font(fontMono).FontFeatures("tnum").FontSize(12).NoWrap().ContentTransition(numeric)
+		ui.Row().Children(func() {
+			words(label, 13, pal.Text2, s.Grow(1))
+			words(a.follow(func() string {
+				if a.reporting() {
+					if used, total := read(a.status); total > 0 {
+						return fmt.Sprintf("%.1f / %.0f GB", used, total)
+					}
+				}
+				return "—"
+			}), 12, pal.Text, digits, s.NoWrap(true)).ContentTransition(numeric)
 		})
-		samples := append([]float64(nil), hist...)
-		at := a.histAt
-		ui.Box(c).Height(64).FillWidth().Draw(func(pt *ui.Painter, r ui.Rect) {
-			pt.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1, p.BorderStrong)
+		plot := ui.Box().Style(s.Height(64), s.Width(s.Fill))
+		a.redrawOn(plot, func() time.Time { return a.histAt })
+		line, axis := steady(plot, color), steady(plot, pal.BorderStrong)
+		plot.Draw(func(pt *ui.Painter, r ui.Rect) {
+			samples, col := a.hist[n], line()
+			pt.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1, axis())
 			if len(samples) < 2 {
 				return
 			}
 			// Each new sample slides in from the right edge rather than the line jumping
 			// a step every 2.5 s, as a live chart scrolls; then a ring ripples from the
-			// newest point. Computed from the clock, repainted without running the view,
+			// newest point. Computed from the clock, repainted without running a binding,
 			// and only for the first 900 ms after a sample: still in between.
 			k := float32(1)
-			if dt := pt.Now().Sub(at); dt >= 0 && dt < sparkSlide {
+			if dt := pt.Now().Sub(a.histAt); dt >= 0 && dt < sparkSlide {
 				k = float32(dt) / float32(sparkSlide)
 				pt.AnimationFrame()
 			}
@@ -545,7 +656,7 @@ func (a *App) sparkTile(c *ui.Context, p Palette, label, value string, hist []fl
 			if hx > r.X+r.W+1 {
 				return
 			}
-			if k < 1 && !pt.Preferences().ReduceMotion {
+			if k < 1 && !pt.ReduceMotion() {
 				e := ui.EaseOut(k)
 				rr := 3 + 9*e
 				pt.Fill(ui.Rect{X: hx - rr, Y: hy - rr, W: 2 * rr, H: 2 * rr}, col.Alpha(0.35*(1-e)), rr)
@@ -577,12 +688,11 @@ type action struct {
 type manualStart struct {
 	label string
 	busy  bool
-	run   func()
 }
 
 // mcpManual is the MCP card's fallback. It starts the local server with or without a GPU.
 func (a *App) mcpManual() *manualStart {
-	m := &manualStart{label: "启动", busy: a.mcpStarting, run: a.startMCP}
+	m := &manualStart{label: "启动", busy: a.mcpStarting}
 	switch {
 	case a.mcpStarting:
 		m.label = "启动中"
@@ -592,21 +702,33 @@ func (a *App) mcpManual() *manualStart {
 	return m
 }
 
-func (a *App) accessCard(c *ui.Context, p Palette) {
-	card(c, p, 4, "接入", "对话在这些入口里进行；绿灯 = 从这台电脑实测可用", func() {
-		ghostButton(c.Key("edit-urls"), p, "修改地址").OnClick(func() { a.page = "connection" })
+func (a *App) accessCard() {
+	card(4, "接入", "对话在这些入口里进行；绿灯 = 从这台电脑实测可用", func() {
+		a.button("修改地址", button{look: is(ghost), do: func() { a.page = "connection" }})
 	}, func() {
-		ui.Row(c).Wrap().Gap(12).AlignItems(ui.Stretch).Children(func() {
-			for _, w := range a.waysIn() {
-				a.wayRow(c, p, w)
+		ways := ui.NewMemoFunc(a.follow(a.waysIn), func(x, y []wayIn) bool { return slices.EqualFunc(x, y, wayIn.same) })
+		ui.Row().Style(s.Wrap(true), s.Gap(12), s.Align(s.Stretch)).Children(func() {
+			for i := range ways.Peek() {
+				a.wayRow(i, func() wayIn { return ways.Get()[i] })
 			}
 		})
 	})
 }
 
+// same: w reads as v does. What their buttons do is not compared: a click asks for it anew.
+func (w wayIn) same(v wayIn) bool {
+	label := func(m *manualStart) string {
+		if m == nil {
+			return ""
+		}
+		return m.label
+	}
+	return w.title == v.title && w.value == v.value && w.note == v.note && w.state == v.state && label(w.manual) == label(v.manual)
+}
+
 func (a *App) waysIn() []wayIn {
 	acc := a.access
-	ts := a.tsURL
+	ts := a.tsURL.Get()
 	api := ""
 	if ts != "" {
 		api = ts + "/v1"
@@ -668,7 +790,7 @@ func (a *App) waysIn() []wayIn {
 	}
 
 	mcpText, _ := a.mcpSummary(darkPalette)
-	mcp := wayIn{title: "MCP 桥", value: a.mcpRoot, actions: []action{{"打开文件夹", func() { a.openFolder(a.mcpRoot) }}}}
+	mcp := wayIn{title: "MCP 桥", value: a.mcpRoot.Get(), actions: []action{{"打开文件夹", func() { a.openFolder(a.mcpRoot.Peek()) }}}}
 	switch {
 	case checking:
 		mcp.state, mcp.note = "idle", "检测中…"
@@ -699,35 +821,56 @@ func (a *App) waysIn() []wayIn {
 	return []wayIn{web, mag, apiW, mcp}
 }
 
-func (a *App) wayRow(c *ui.Context, p Palette, w wayIn) {
-	col := map[string]ui.Color{"ok": p.Success, "warn": p.Warning, "down": p.Danger, "idle": p.Muted}[w.state]
-	row := ui.Column(c.Key(w.title)).Basis(440).Grow(1).Shrink(1).MinWidth(320).Padding(14, 16).Gap(8).Radius(12).
-		Background(p.Raised)
-	hoverLift(row, p)
+// wayRow shows the i-th way in, which there are always as many of, as w reads it.
+func (a *App) wayRow(i int, w func() wayIn) {
+	small := s.Of(s.Padding(4, 12), s.FontSize(12))
+	row := ui.Column().Style(s.Basis(440), s.Grow(1), s.Shrink(1), s.MinWidth(320), s.Padding(14, 16), s.Gap(8), s.Radius(12),
+		s.Background(pal.Raised))
+	hoverLift(row)
 	row.Children(func() {
-		ui.Row(c).Gap(10).Children(func() {
-			dot(c, col, 8)
-			title := ui.Text(c, w.title).FontSize(14).FontWeight(650).NoWrap()
-			if w.state == "ok" {
-				title.Tooltip(w.note)
-			}
-			ui.Text(c, w.value).Font(fontMono).FontSize(12).TextColor(p.Text3).SingleLine().
-				Grow(1).Shrink(1).MinWidth(40).Tooltip(w.value)
-			for _, act := range w.actions {
-				outlineButton(c.Key(w.title+act.label), p, act.label).Padding(4, 12).FontSize(12).OnClick(act.run)
-			}
-			if m := w.manual; m != nil {
-				if m.busy {
-					busyButton(c.Key(w.title+"manual"), p, m.label).Padding(4, 12).FontSize(12)
-				} else {
-					outlineButton(c.Key(w.title+"manual"), p, m.label).Padding(4, 12).FontSize(12).OnClick(m.run)
+		ui.Row().Style(s.Gap(10)).Children(func() {
+			a.dot(func() s.Color {
+				switch w().state {
+				case "ok":
+					return pal.Success
+				case "warn":
+					return pal.Warning
+				case "down":
+					return pal.Danger
 				}
+				return pal.Muted
+			}, 8)
+			first := ui.Untrack(w) // its title and its buttons never change
+			words(first.title, 14, pal.Text, s.FontWeight(650), s.NoWrap(true)).Tooltip(func() string {
+				if w().state == "ok" {
+					return w().note
+				}
+				return ""
+			})
+			value := func() string { return w().value }
+			words(value, 12, pal.Text3, s.Font(fontMono), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(value)
+			for j, act := range first.actions {
+				a.button(act.label, button{do: func() { a.waysIn()[i].actions[j].run() }}, small)
 			}
+			ui.DynamicOn(func() manualStart {
+				if m := w().manual; m != nil {
+					return *m
+				}
+				return manualStart{}
+			}, func(m manualStart) {
+				switch {
+				case m.label == "":
+				case m.busy:
+					a.busyButton(is(m.label), small)
+				default:
+					a.button(m.label, button{do: a.startMCP}, small)
+				}
+			})
 		})
 		// A way in that works needs no sentence: its note waits under the pointer.
-		if w.state != "ok" {
-			ui.Text(c.Key("note"), w.note).FontSize(12).TextColor(p.Text3).Pretty().ContentTransition(crossfade).Transition(rowMotion)
-		}
+		ui.Show(func() bool { return w().state != "ok" }, func() {
+			words(func() string { return w().note }, 12, pal.Text3, s.Pretty(true), rowMotion).ContentTransition(crossfade)
+		})
 	})
 }
 

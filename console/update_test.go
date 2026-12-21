@@ -6,8 +6,6 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestNewerThanComparesPlainVersionsOnly(t *testing.T) {
@@ -114,7 +112,7 @@ func TestUpdateCheckOffAsksNothingAndShowsNothing(t *testing.T) {
 
 func TestTheUpdateRowOpensTheReleasePage(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1024, 640)
 	tt.Frame()
 	if err := tt.Click("新版本 0.9.0，查看更新说明"); err == nil {
 		t.Fatal("no row while the build is current")

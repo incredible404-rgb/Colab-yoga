@@ -27,7 +27,7 @@ func TestReadmeFrames(t *testing.T) {
 	base := time.Now()
 	var passed time.Duration
 	a.now = func() time.Time { return base.Add(passed) }
-	tt := ui.NewTesterWith(a.view, 1080, 675, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1080, 675)
 	frame := 0
 	// play shows d of the animation while the console's own clock runs speed times as fast.
 	play := func(d time.Duration, speed float64) {
@@ -48,7 +48,7 @@ func TestReadmeFrames(t *testing.T) {
 	}
 
 	play(900*time.Millisecond, 1)
-	tt.Scroll(800, 550, 0, 700)
+	tt.Scroll(ui.Point{X: 800, Y: 550}, 0, 700)
 	play(600*time.Millisecond, 1)
 	if err := tt.Click("启动"); err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestReadmeFrames(t *testing.T) {
 	a.access.MCPUp = true
 	a.finishMCPStart(mcpStart{OK: true, State: "started"})
 	play(700*time.Millisecond, 1)
-	tt.Scroll(800, 350, 0, -1200)
+	tt.Scroll(ui.Point{X: 800, Y: 350}, 0, -1200)
 	play(600*time.Millisecond, 1)
 	if err := tt.Click("唤醒 G4"); err != nil {
 		t.Fatal(err)

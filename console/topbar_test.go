@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -57,9 +58,9 @@ func stateKeepWarning(a *App) {
 // inkButtons counts the filled (ink) buttons in the top bar by looking at the frame: runs
 // of the ink color at least a button's padding wide, on a line through the buttons above
 // their labels. The two halves of the split wake button, a hairline apart, count as one.
-func inkButtons(t *testing.T, tt *ui.Tester, p Palette) int {
+func inkButtons(t *testing.T, tt *window, p Palette) int {
 	t.Helper()
-	r, ok := tt.Find("日志") // the label's box: the buttons' padding is the 7 DIPs above it
+	r, ok := tt.Find("日志") // a button of the bar: its padding is the 7 DIPs from its top
 	if !ok || r.Y < 8 || r.Y > 60 {
 		t.Fatalf("no top bar to measure: %+v", r)
 	}
@@ -68,7 +69,7 @@ func inkButtons(t *testing.T, tt *ui.Tester, p Palette) int {
 	near := func(a, b uint8) bool { d := int(a) - int(b); return d > -4 && d < 4 }
 	best := 0
 	for _, dy := range []float32{3, 4, 5} {
-		y := int(r.Y - dy)
+		y := int(r.Y + dy)
 		count, run, gap := 0, 0, 99
 		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
 			c := img.RGBAAt(x, y)
@@ -120,8 +121,8 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 			[]string{"唤醒 G4", "加载模型", "已加载"}, 0, "", nil, []string{"打开网页对话"}, true},
 		{"model online", nil, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
 			[]string{"唤醒 G4", "选择 GPU 型号", "加载模型", "重新部署"}, 1, "打开网页对话",
-			func(a *App) bool { return len(a.opened) == 1 && a.opened[0] == a.tsURL }, nil, true},
-		{"online, no address to open", func(a *App) { a.tsURL = "" }, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
+			func(a *App) bool { return len(a.opened) == 1 && a.opened[0] == a.tsURL.Peek() }, nil, true},
+		{"online, no address to open", func(a *App) { a.tsURL.Set("") }, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
 			[]string{"唤醒 G4", "加载模型"}, 0, "", nil, []string{"打开网页对话"}, true},
 		{"account not read yet", func(a *App) { stateIdle(a); a.acct = Account{} }, []string{"唤醒 G4", "正在查询 Colab 账号…", "加载模型", "释放"},
 			[]string{"重新部署", "已唤醒", "已加载"}, 0, "", nil, []string{"唤醒 G4", "加载模型", "打开网页对话", "续时", "释放"}, false},
@@ -134,7 +135,7 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 			if s.setup != nil {
 				s.setup(a)
 			}
-			tt := ui.NewTesterWith(a.view, width, 640, ui.TesterOptions{Dark: true})
+			tt := show(t, a, width, 640)
 			tt.Advance(2 * time.Second)
 			for _, want := range s.shown {
 				if !hasTextPart(tt, want) {
@@ -178,8 +179,8 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 					t.Errorf("%s @%d: %q should still be there to hover: %v", s.name, width, label, err)
 				}
 			}
-			if a.askRelease || len(a.opened) > 0 || (a.waking && s.name != "waking") {
-				t.Errorf("%s @%d: a grayed-out button did something: release=%v opened=%q waking=%v", s.name, width, a.askRelease, a.opened, a.waking)
+			if a.askRelease.Peek() || len(a.opened) > 0 || (a.waking && s.name != "waking") {
+				t.Errorf("%s @%d: a grayed-out button did something: release=%v opened=%q waking=%v", s.name, width, a.askRelease.Peek(), a.opened, a.waking)
 			}
 			if s.next != "" {
 				if err := tt.Click(s.next); err != nil {
@@ -191,8 +192,8 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 			}
 			if s.releaseReady {
 				tt.Frame()
-				if err := tt.Click("释放"); err != nil || !a.askRelease {
-					t.Errorf("%s @%d: release must be available and ask first: err=%v ask=%v", s.name, width, err, a.askRelease)
+				if err := tt.Click("释放"); err != nil || !a.askRelease.Peek() {
+					t.Errorf("%s @%d: release must be available and ask first: err=%v ask=%v", s.name, width, err, a.askRelease.Peek())
 				}
 			}
 		}
@@ -202,7 +203,7 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 func TestWakeButtonPicksTheGPU(t *testing.T) {
 	a := fakeApp(t)
 	stateIdle(a)
-	tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1024, 640)
 	if err := tt.Click("选择 GPU 型号"); err != nil {
 		t.Fatal(err)
 	}
@@ -226,19 +227,19 @@ func TestWakeButtonPicksTheGPU(t *testing.T) {
 // the second click loads it. Another model is one click more, and a click elsewhere
 // backs out with nothing loaded.
 func TestLoadButtonOffersTheLastModelFirst(t *testing.T) {
-	open := func() (*App, *ui.Tester) {
+	open := func() (*App, *window) {
 		a := fakeApp(t)
 		stateNoModel(a)
 		a.lastModel = "gemma4-31b"
-		tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+		tt := show(t, a, 1024, 640)
 		tt.Advance(2 * time.Second)
 		if err := tt.Click("加载模型"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
 		tt.Advance(time.Second)
-		if !a.pickOpen || a.pickID != "gemma4-31b" || a.switching != "" {
-			t.Fatalf("the first click must only open the library on the last model: open=%v pick=%q switching=%q", a.pickOpen, a.pickID, a.switching)
+		if !a.pickOpen.Peek() || a.pickID != "gemma4-31b" || a.switching != "" {
+			t.Fatalf("the first click must only open the library on the last model: open=%v pick=%q switching=%q", a.pickOpen.Peek(), a.pickID, a.switching)
 		}
 		return a, tt
 	}
@@ -261,10 +262,10 @@ func TestLoadButtonOffersTheLastModelFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.switching != "gemma4-31b" || a.pickOpen {
-		t.Errorf("the second click must load the last model: switching=%q open=%v", a.switching, a.pickOpen)
+	if a.switching != "gemma4-31b" || a.pickOpen.Peek() {
+		t.Errorf("the second click must load the last model: switching=%q open=%v", a.switching, a.pickOpen.Peek())
 	}
-	if a.askSwitch {
+	if a.askSwitch.Peek() {
 		t.Error("a first load interrupts nothing and asks nothing")
 	}
 
@@ -273,30 +274,30 @@ func TestLoadButtonOffersTheLastModelFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.pickID != "qwen38-huihui-v2" || !a.pickOpen || a.switching != "" {
-		t.Fatalf("choosing another model only chooses: pick=%q open=%v switching=%q", a.pickID, a.pickOpen, a.switching)
+	if a.pickID != "qwen38-huihui-v2" || !a.pickOpen.Peek() || a.switching != "" {
+		t.Fatalf("choosing another model only chooses: pick=%q open=%v switching=%q", a.pickID, a.pickOpen.Peek(), a.switching)
 	}
 	if err := tt.Click("加载所选"); err != nil {
 		t.Fatalf("%v; texts %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if a.switching != "qwen38-huihui-v2" || a.pickOpen {
-		t.Errorf("the button must load the model chosen: switching=%q open=%v", a.switching, a.pickOpen)
+	if a.switching != "qwen38-huihui-v2" || a.pickOpen.Peek() {
+		t.Errorf("the button must load the model chosen: switching=%q open=%v", a.switching, a.pickOpen.Peek())
 	}
 
 	a, tt = open()
-	tt.ClickAt(700, 520) // somewhere on the page
+	tt.ClickAt(ui.Point{X: 700, Y: 520}) // somewhere on the page
 	tt.Frame()
 	tt.Advance(time.Second)
-	if _, ok := tt.Find("加载模型"); a.pickOpen || a.switching != "" || !ok {
-		t.Errorf("a click elsewhere must back out: open=%v switching=%q, button back=%v", a.pickOpen, a.switching, ok)
+	if _, ok := tt.Find("加载模型"); a.pickOpen.Peek() || a.switching != "" || !ok {
+		t.Errorf("a click elsewhere must back out: open=%v switching=%q, button back=%v", a.pickOpen.Peek(), a.switching, ok)
 	}
 
 	// No model remembered, or one the library no longer lists: the first of the library.
 	a = fakeApp(t)
 	stateNoModel(a)
 	a.lastModel = "gone-model"
-	tt = ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+	tt = show(t, a, 1024, 640)
 	if err := tt.Click("加载模型"); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +363,7 @@ func TestWakeStagesFollowTheBridge(t *testing.T) {
 func TestWakeShowsItsStagesAndWhereItFailed(t *testing.T) {
 	a := fakeApp(t)
 	stateWaking(a)
-	tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1024, 640)
 	tt.Advance(2 * time.Second)
 	for _, want := range append([]string{"正在唤醒 G4", "唤醒中", "01:18", "正在上传 Colab-yoga 服务端代码 (colab_yoga_server.py)…"}, wakeStages...) {
 		if !hasTextPart(tt, want) {
@@ -377,7 +378,7 @@ func TestWakeShowsItsStagesAndWhereItFailed(t *testing.T) {
 			t.Errorf("failed wake lacks %q; texts %q", want, tt.Texts())
 		}
 	}
-	if tt.FramePending() {
+	if tt.moving() {
 		t.Error("a failed wake is at rest: nothing pulses")
 	}
 	if err := tt.Click("知道了"); err != nil {
@@ -391,7 +392,7 @@ func TestWakeShowsItsStagesAndWhereItFailed(t *testing.T) {
 
 func TestKeepButtonCountsDownTheLastFiveMinutes(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1024, 640)
 	if hasTextPart(tt, "续时 ") {
 		t.Errorf("26 minutes left is no warning; texts %q", tt.Texts())
 	}
@@ -408,7 +409,7 @@ func TestKeepButtonCountsDownTheLastFiveMinutes(t *testing.T) {
 func TestClearingTheLogCanBeUndone(t *testing.T) {
 	a := fakeApp(t)
 	a.logs, a.logsOpen = []string{"12:00:00 one", "12:00:01 two"}, true
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	tt.Advance(2 * time.Second)
 	if err := tt.Click("清空"); err != nil {
 		t.Fatal(err)
@@ -437,7 +438,7 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 	if text, col := a.mcpSummary(darkPalette); col == darkPalette.Danger {
 		t.Errorf("no instance: MCP shows red %q", text)
 	}
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if hasTextPart(tt, "硬件") || hasTextPart(tt, "推理槽位") {
 		t.Errorf("no instance: empty charts and dashes still show; texts %q", tt.Texts())
 	}
@@ -455,7 +456,7 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 
 func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if hasTextPart(tt, "浏览器直接打开 llama-server 网页界面") {
 		t.Error("a way in that works should keep its note for the tooltip")
 	}
@@ -470,7 +471,7 @@ func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 func TestSignedOutWithAServerKeepsTheConsole(t *testing.T) {
 	a := fakeApp(t)
 	a.acct.LoggedIn = false
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	// A server still answers: releasing and keeping it alive must stay in reach.
 	for _, want := range []string{"仪表盘", "释放", "续时", "登录 Google 账号"} {
 		if _, ok := tt.Find(want); !ok {
@@ -484,7 +485,7 @@ func TestSignedOutWithAServerKeepsTheConsole(t *testing.T) {
 
 func TestThemeButtonSwitchesBothWays(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if err := tt.Click("切换到浅色"); err != nil || a.themeName != "light" {
 		t.Fatalf("to light: err=%v theme=%q", err, a.themeName)
 	}
@@ -501,10 +502,11 @@ func TestThemeButtonSwitchesBothWays(t *testing.T) {
 // line is whole before a server is connected, and once one is it still opens with its state.
 func TestNarrowWindowKeepsWhatMatters(t *testing.T) {
 	natural := func(text string) float32 {
-		tt := ui.NewTesterWith(func(c *ui.Context) {
-			applyTheme(c, darkPalette)
-			ui.Row(c).Children(func() { ui.Text(c, text).NoWrap() })
-		}, 1200, 80, ui.TesterOptions{Dark: true})
+		tt := ui.NewTester(func() {
+			ui.Current().SetTheme(consoleTheme("dark"))
+			ui.Row().Children(func() { words(text, 14, pal.Text2, s.NoWrap(true)) })
+		}, 1200, 80)
+		defer tt.Close()
 		r, _ := tt.Find(text)
 		return r.W
 	}
@@ -512,7 +514,7 @@ func TestNarrowWindowKeepsWhatMatters(t *testing.T) {
 		a := fakeApp(t)
 		setup(a)
 		_, text, _ := a.runtimeLine(darkPalette)
-		tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+		tt := show(t, a, 1024, 640)
 		tt.Advance(2 * time.Second)
 		r, ok := tt.Find(text)
 		if want := natural(text); !ok || want < 40 || r.W < want-0.5 {
@@ -525,7 +527,7 @@ func TestNarrowWindowKeepsWhatMatters(t *testing.T) {
 			setup(a)
 		}
 		_, text, _ := a.runtimeLine(darkPalette)
-		tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+		tt := show(t, a, 1024, 640)
 		r, ok := tt.Find(text)
 		state := "在线"
 		if name == "lost" {
@@ -545,14 +547,14 @@ func TestAccountStaysInReach(t *testing.T) {
 		id := fmt.Sprintf("extra-%02d", i)
 		a.catalog = append(a.catalog, Model{ID: id, Name: "Extra-Model-" + id, Alias: id})
 	}
-	tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1024, 640)
 	tt.Advance(2 * time.Second)
 	for _, label := range []string{"账号", "切换到浅色"} {
 		if r, ok := tt.Find(label); !ok || r.W <= 0 || r.Y < 60 || r.Y+r.H > 640 {
 			t.Errorf("%q must stay in view under a long library: %+v (found %v)", label, r, ok)
 		}
 	}
-	a.askLogout = true
+	a.askLogout.Set(true)
 	tt.Frame()
 	tt.Advance(time.Second)
 	for _, label := range []string{"退出 Google 账号？", "确认退出", "取消"} {
@@ -560,8 +562,8 @@ func TestAccountStaysInReach(t *testing.T) {
 			t.Errorf("the sign-out question must open inside the window: %q at %+v (found %v)", label, r, ok)
 		}
 	}
-	if err := tt.Click("取消"); err != nil || a.askLogout {
-		t.Errorf("cancel must close the question: err=%v ask=%v", err, a.askLogout)
+	if err := tt.Click("取消"); err != nil || a.askLogout.Peek() {
+		t.Errorf("cancel must close the question: err=%v ask=%v", err, a.askLogout.Peek())
 	}
 }
 
@@ -571,26 +573,27 @@ func TestAccountStaysInReach(t *testing.T) {
 func TestGrayedButtonsStayGrayUnderThePointer(t *testing.T) {
 	for _, s := range []struct {
 		name, label string
+		pad         float32 // from the left of what is found to the padding: a button is found whole, the wake button by its label
 		setup       func(a *App)
 	}{
-		{"the next step with no address to open (ink)", "打开网页对话", func(a *App) { a.tsURL = "" }},
-		{"wake before the account is read (ink)", "唤醒 G4", func(a *App) { stateIdle(a); a.acct = Account{} }},
-		{"release with nothing to release (danger)", "释放", stateIdle},
-		{"keep alive with nothing connected (outline)", "续时", stateIdle},
+		{"the next step with no address to open (ink)", "打开网页对话", 8, func(a *App) { a.tsURL.Set("") }},
+		{"wake before the account is read (ink)", "唤醒 G4", -8, func(a *App) { stateIdle(a); a.acct = Account{} }},
+		{"release with nothing to release (danger)", "释放", 8, stateIdle},
+		{"keep alive with nothing connected (outline)", "续时", 8, stateIdle},
 	} {
 		a := fakeApp(t)
 		s.setup(a)
-		tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+		tt := show(t, a, 1024, 640)
 		tt.Advance(2 * time.Second)
 		r, ok := tt.Find(s.label)
 		if !ok {
 			t.Fatalf("%s: no %q", s.name, s.label)
 		}
-		x, y := r.X-8, r.Y+r.H/2 // in the button's padding, left of its label
+		x, y := r.X+s.pad, r.Y+r.H/2 // in the button's padding, left of its label
 		bar := darkPalette.Panel
 		for _, hovered := range []bool{false, true} {
 			if hovered {
-				tt.Move(x, y)
+				tt.MoveTo(ui.Point{X: x, Y: y})
 				tt.Frame()
 				tt.Advance(400 * time.Millisecond) // a hover's color has eased in by now
 			}
@@ -607,7 +610,7 @@ func TestGrayedButtonsStayGrayUnderThePointer(t *testing.T) {
 func TestWakeButtonIsOnePiece(t *testing.T) {
 	a := fakeApp(t)
 	stateIdle(a)
-	tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1024, 640)
 	tt.Advance(2 * time.Second)
 	label, ok1 := tt.Find("唤醒 G4")
 	arrow, ok2 := tt.Find("选择 GPU 型号")
@@ -645,7 +648,7 @@ func TestSignInCanBePassedBy(t *testing.T) {
 	a := fakeApp(t)
 	stateIdle(a)
 	a.acct.LoggedIn = false
-	tt := ui.NewTesterWith(a.view, 1024, 640, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1024, 640)
 	tt.Advance(time.Second)
 	if _, ok := tt.Find("仪表盘"); ok {
 		t.Fatal("unbound and unconnected, the window opens on the sign-in page")
@@ -687,7 +690,7 @@ func TestSignInCanBePassedBy(t *testing.T) {
 // the software one, which cannot show that, so this holds the cause off instead.
 func TestArrivalDoesNotFade(t *testing.T) {
 	a := fakeApp(t)
-	ref := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	ref := show(t, a, 1440, 900)
 	ref.Advance(3 * time.Second)
 	title, ok := ref.Find("当前模型")
 	if !ok {
@@ -698,7 +701,7 @@ func TestArrivalDoesNotFade(t *testing.T) {
 	if c := ref.Image().RGBAAt(x, y); c.R != card.R || c.G != card.G || c.B != card.B {
 		t.Fatalf("the probe is not on the card's face at rest: #%02X%02X%02X", c.R, c.G, c.B)
 	}
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	for ms := 0; ms <= 900; ms += 8 {
 		if c := tt.Image().RGBAAt(x, y); c.R != card.R || c.G != card.G || c.B != card.B {
 			t.Fatalf("%d ms after the window opened the card's face is #%02X%02X%02X, not the card's color: it is fading in", ms, c.R, c.G, c.B)

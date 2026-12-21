@@ -2,58 +2,55 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // view is the whole window: a top bar that never scrolls (status and the session's
 // steps), a left rail (pages, model library, account), the page, and a log
 // drawer. Until a Google account is bound it is the sign-in page alone.
-func (a *App) view(c *ui.Context) {
-	root := ui.Column(c).Fill()
-	// Switching themes crossfades every color of the palette rather than flashing.
-	light := float32(0)
-	if a.themeName == "light" {
-		light = 1
+func (a *App) view() {
+	c := ui.Current()
+	// Switching themes crossfades every color of the palette rather than flashing: each
+	// element's Transition eases it (themeMotion, colorMotion), and tone what Draw paints.
+	ui.Watch(a.follow(func() string { return a.themeName }), func(name, _ string) { c.SetTheme(consoleTheme(name)) })
+	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
+	a.dialogs()
+	ui.Column().Style(s.Size(s.Fill), s.Background(pal.Bg), themeMotion).Children(func() {
+		ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
+	})
+}
+
+// showToast shows the message waiting for a window, once.
+func (a *App) showToast(c *ui.Context) {
+	msg, undo := a.toast, a.toastUndo
+	a.toast, a.toastUndo = "", nil
+	switch {
+	case msg == "":
+	case undo != nil:
+		c.ToastAction(msg, "撤销", a.on(undo))
+	default:
+		c.Toast(msg)
 	}
-	p := blendPalette(root.AnimateTo("theme", light, fadeTheme))
-	if !root.Settled("theme") {
-		// The blend alone carries every color: the elements' own color easings would
-		// trail it by their duration and make the switch feel twice as long.
-		c.DisableAnimations()
-	}
-	applyTheme(c, p)
-	a.dialogs(c)
-	if a.toast != "" {
-		if a.toastUndo != nil {
-			c.ToastAction(a.toast, "撤销", a.toastUndo)
-		} else {
-			c.Toast(a.toast)
-		}
-		a.toast, a.toastUndo = "", nil
-	}
-	root.Background(p.Bg).Children(func() {
-		if a.signingIn() {
-			a.signInPage(c, p)
-			return
-		}
-		a.topBar(c, p)
-		body := ui.Row(c).Grow(1).AlignItems(ui.Stretch)
+}
+
+func (a *App) console() {
+	a.topBar()
+	ui.Row().Style(s.Grow(1), s.Align(s.Stretch)).Children(func() {
+		ui.Split(a.navWidth, a.nav, a.pages).Style(s.Grow(1))
 		// The drawer's width rides a spring and the split beside it takes the rest, so the
 		// page narrows in step as the log slides in from the right edge.
-		open := float32(0)
-		if a.logsOpen {
-			open = 1
-		}
-		drawer := body.AnimateTo("drawer", open, springEnter)
-		body.Children(func() {
-			ui.Split(c, &a.navWidth, func() { a.nav(c, p) }, func() { a.page_(c, p) }).Grow(1)
-			if drawer > 0.002 {
-				a.logPanel(c, p, drawer)
+		drawer := ui.AnimateTo(a.follow(func() float32 {
+			if a.logsOpen {
+				return 1
 			}
-		})
+			return 0
+		}), springEnter)
+		ui.Show(func() bool { return drawer.Get() > 0.002 }, func() { a.logPanel(drawer) })
 	})
 }
 
@@ -73,48 +70,52 @@ func (a *App) busy() bool {
 
 // ─── Top bar ──────────────────────────────────────────────────────────────────
 
+// barStyle is the bar across the top, of the console and of the sign-in page.
+var barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
+	s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
+
 // The buttons follow a session from left to right: wake, load a model, chat, keep alive,
 // release. At any time the one filled button is the step that comes next; a step that is
 // done keeps its place, dimmed and ticked; what cannot be used now is gray and says why
 // under the pointer. Money is not here: the bill card and the tray's tooltip show it.
-func (a *App) topBar(c *ui.Context, p Palette) {
-	ui.Row(c).Height(60).PaddingX(22).Gap(14).Background(p.Panel).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
-		ui.Text(c, "Colab-yoga").Font(fontSerif).FontSize(22).NoWrap()
-		ui.Box(c).Width(1).Height(22).Background(p.BorderStrong)
-		col, text, tip := a.runtimeLine(p)
-		statusDot(c, col, 9, a.busy())
-		ui.Text(c, text).SingleLine().Grow(1).Shrink(1).MinWidth(60).TextColor(p.Text2).Tooltip(tip).
-			ContentTransition(morph)
-		if a.waking {
-			ui.Text(c.Key("wake-clock"), a.wakeElapsed()).Font(fontMono).FontFeatures("tnum").FontSize(13).NoWrap().
-				TextColor(p.Text3).ContentTransition(numeric)
-		}
-		a.wakeSlot(c, p)
-		a.loadSlot(c, p)
-		a.chatSlot(c, p)
-		a.keepButton(c, p)
-		off := ""
-		switch {
-		case a.releasing:
-			off = "正在释放实例…"
-		case !a.connected && a.acct.Active == 0 && !a.waking:
-			off = "没有实例可释放"
-		}
-		act(dangerButton(c.Key("release"), p, "释放"), p, off, func() { a.askRelease = true })
-		logs := ghostButton(c, p, "日志").OnClick(func() {
+func (a *App) topBar() {
+	ui.Row().Style(barStyle).Children(func() {
+		title("Colab-yoga", 22, s.NoWrap(true))
+		ui.Box().Style(s.Width(1), s.Height(22), s.Background(pal.BorderStrong), themeMotion)
+		a.statusDot(func() s.Color { col, _, _ := a.runtimeLine(pal); return col }, 9, a.busy)
+		words(a.follow(func() string { _, text, _ := a.runtimeLine(pal); return text }), 14, pal.Text2,
+			s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60)).
+			Tooltip(a.follow(func() string { _, _, tip := a.runtimeLine(pal); return tip })).ContentTransition(morph)
+		ui.Show(a.follow(func() bool { return a.waking }), func() {
+			words(a.follow(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true)).ContentTransition(numeric)
+		})
+		a.wakeSlot()
+		a.loadSlot()
+		a.chatSlot()
+		a.keepButton()
+		a.button("释放", button{look: is(danger), do: func() { a.askRelease.Set(true) }, off: func() string {
+			switch {
+			case a.releasing:
+				return "正在释放实例…"
+			case !a.connected && a.acct.Active == 0 && !a.waking:
+				return "没有实例可释放"
+			}
+			return ""
+		}})
+		a.button("日志", button{look: is(ghost), do: func() {
 			a.logsOpen = !a.logsOpen
 			a.logsAlert = false
+		}}).Children(func() {
+			ui.Show(a.follow(func() bool { return a.logsAlert }), func() {
+				a.dot(is(pal.Danger), 7).Style(s.Position(s.Absolute), s.Top(4), s.Right(4), popIn)
+			})
 		})
-		if a.logsAlert {
-			logs.Children(func() { dot(c, p.Danger, 7).Absolute().Top(4).Right(4).Transition(popIn) })
-		}
 	})
 }
 
 // runtimeLine summarizes the runtime in one line for the top bar, with the longer text
 // its tooltip shows.
-func (a *App) runtimeLine(p Palette) (col ui.Color, text, tip string) {
+func (a *App) runtimeLine(p Palette) (col s.Color, text, tip string) {
 	region := ""
 	if code, name := regionOf(a.acct.Endpoint); code != "" {
 		region = " · " + strings.TrimSpace(name+" "+code)
@@ -179,74 +180,96 @@ func (a *App) wakeOff() string {
 // remembered GPU (its arrow picks another), the wake in flight, or a redeploy when a
 // runtime bills without its server. With a server connected the step is done: it keeps
 // its place, dimmed and ticked.
-func (a *App) wakeSlot(c *ui.Context, p Palette) {
-	ui.Row(c.Key("wake-slot")).MinWidth(104).Children(func() {
-		off := a.wakeOff()
-		switch {
-		case a.waking:
-			label := "唤醒中…"
-			if a.redeploying {
-				label = "部署中…"
+func (a *App) wakeSlot() {
+	const (
+		waking = iota
+		done
+		redeploy
+		wake
+	)
+	ui.Row().Style(s.MinWidth(104)).Children(func() {
+		ui.DynamicOn(a.follow(func() int {
+			switch {
+			case a.waking:
+				return waking
+			case a.connected:
+				return done
+			case a.acct.Active > 0:
+				return redeploy
 			}
-			busyButton(c.Key("waking"), p, label).Grow(1)
-		case a.connected:
-			doneStep(c.Key("woken"), p, "已唤醒").Grow(1).
-				Tooltip("实例在运行。要重启服务端，去「连接」页点「重新部署服务端」")
-		case a.acct.Active > 0:
-			act(warnButton(c.Key("redeploy"), p, "重新部署").Grow(1).
-				Tooltip("实例在计费但服务端没连上：复用这台机器重启服务端，:8081 上的模型不受影响"), p, off, a.wake)
-		default:
-			// Filled only as the next step: a model already answering on the tailnet makes
-			// the chat the next step and this a plain button.
-			_, _, online := a.servedModel()
-			splitButton(c.Key("wake"), p, "唤醒 "+a.gpu, "选择 GPU 型号", "选择唤醒时申请的 GPU 型号", !online, off, a.wake, func(m *ui.Menu) {
-				for _, g := range gpuChoices {
-					if m.Item(g).Radio(g == a.gpu).Chosen() {
-						a.setGPU(g)
+			return wake
+		}), func(step int) {
+			switch step {
+			case waking:
+				a.busyButton(func() string {
+					if a.redeploying {
+						return "部署中…"
 					}
-				}
-			}).Grow(1)
-		}
+					return "唤醒中…"
+				}, s.Grow(1))
+			case done:
+				doneStep("已唤醒", s.Grow(1)).
+					Tooltip("实例在运行。要重启服务端，去「连接」页点「重新部署服务端」")
+			case redeploy:
+				a.button("重新部署", button{look: is(warn), off: a.wakeOff, do: a.wake,
+					tip: is("实例在计费但服务端没连上：复用这台机器重启服务端，:8081 上的模型不受影响")}, s.Grow(1))
+			case wake:
+				a.wakeButton()
+			}
+		})
 	})
 }
 
 // loadSlot holds the second step: choose a model and load it (loadPicker), then the load
 // in flight. Once a model serves the step is done and keeps its place, as the wake does.
-func (a *App) loadSlot(c *ui.Context, p Palette) {
-	const w = 116
-	id, alias, online := a.servedModel()
-	picking := a.connected && !online && !a.loadingModel() && len(a.catalog) > 0
-	if !picking {
-		a.pickOpen = false // the library does not spring open again when the step comes back
-	}
-	switch {
-	case a.loadingModel():
-		label := "装载中…"
-		if st := a.status; st != nil && a.connected && st.TaskProgress > 0 {
-			label = fmt.Sprintf("装载中 %.0f%%", clamp01(st.TaskProgress)*100)
-		}
-		busyButton(c.Key("loading"), p, label).MinWidth(w)
-	case online:
-		name := alias
-		if m := a.modelByID(id); m != nil {
-			name = m.Name
-		}
-		doneStep(c.Key("loaded"), p, "已加载").MinWidth(w).
-			Tooltip("正在运行 " + name + "。换模型用左栏，或「当前模型」卡的「切换模型」")
-	case picking:
-		a.loadPicker(c, p, w)
-	case a.connected:
-		act(inkButton(c.Key("load"), p, "加载模型").MinWidth(w), p, "模型库是空的："+noModelsHint, nil)
-	default:
-		off := "先唤醒实例"
+func (a *App) loadSlot() {
+	const (
+		loading = iota
+		done
+		load
+	)
+	wide := s.MinWidth(116)
+	ui.DynamicOn(a.follow(func() int {
+		_, _, online := a.servedModel()
 		switch {
-		case a.waking:
-			off = "唤醒完成后可用"
-		case a.acct.Active > 0:
-			off = "云端服务端没连上：找回地址或重新部署后可用"
+		case a.loadingModel():
+			return loading
+		case online:
+			return done
 		}
-		act(outlineButton(c.Key("load"), p, "加载模型").MinWidth(w), p, off, nil)
-	}
+		return load
+	}), func(step int) {
+		switch step {
+		case loading:
+			a.busyButton(func() string {
+				if st := a.status; st != nil && a.connected && st.TaskProgress > 0 {
+					return fmt.Sprintf("装载中 %.0f%%", clamp01(st.TaskProgress)*100)
+				}
+				return "装载中…"
+			}, wide)
+		case done:
+			doneStep("已加载", wide).Tooltip(a.follow(func() string {
+				id, name, _ := a.servedModel()
+				if m := a.modelByID(id); m != nil {
+					name = m.Name
+				}
+				return "正在运行 " + name + "。换模型用左栏，或「当前模型」卡的「切换模型」"
+			}))
+		case load:
+			a.loadPicker(wide)
+		}
+	})
+	ui.Watch(a.follow(a.canPick), func(can, _ bool) {
+		if !can {
+			a.pickOpen.Set(false) // the library does not spring open again when the step comes back
+		}
+	})
+}
+
+// canPick: a server is connected, nothing serves on it and there is a library to choose from.
+func (a *App) canPick() bool {
+	_, _, online := a.servedModel()
+	return a.connected && !online && !a.loadingModel() && len(a.catalog) > 0
 }
 
 // loadPicker is the load button with nothing loaded yet. A first model is chosen every
@@ -255,70 +278,87 @@ func (a *App) loadSlot(c *ui.Context, p Palette) {
 // same spot load what ran before. Choosing another model in the library is one click
 // more, and a click elsewhere backs out. Nothing runs yet for a load to interrupt, so
 // there is no dialog.
-func (a *App) loadPicker(c *ui.Context, p Palette, w float32) {
-	if a.pickOpen && a.modelByID(a.pickID) == nil {
-		a.pickID = a.defaultPick() // the library changed under the open list
-	}
-	label := "加载模型"
-	if a.pickOpen {
-		label = "加载所选"
-		if a.pickID == a.lastModel {
-			label = "加载上次使用"
+func (a *App) loadPicker(attrs ...s.Attr) {
+	ui.Watch(a.follow(func() bool { return a.pickOpen.Get() && a.modelByID(a.pickID) == nil }), func(gone, _ bool) {
+		if gone {
+			a.pickID = a.defaultPick() // the library changed under the open list
+			a.changed()
 		}
-	}
-	b := inkButton(c.Key("load"), p, label).MinWidth(w).OnClick(func() {
-		if !a.pickOpen {
-			a.pickID, a.pickOpen = a.defaultPick(), true
-			return
-		}
-		a.pickOpen = false
-		a.switchTo(a.pickID)
 	})
-	if !a.pickOpen {
-		b.Tooltip("选择要加载的模型，默认是上次用的那个")
-	}
-	ui.Popover(c, b, &a.pickOpen, func() {
-		ui.Column(c).Width(400).Padding(8).Gap(2).Children(func() {
-			for i := range a.catalog {
-				a.pickRow(c, p, &a.catalog[i])
+	b := a.button(a.follow(func() string {
+		switch {
+		case !a.pickOpen.Get():
+			return "加载模型"
+		case a.pickID == a.lastModel:
+			return "加载上次使用"
+		}
+		return "加载所选"
+	}), button{
+		look: func() look {
+			if a.connected {
+				return ink
 			}
-			ui.Text(c, "再点一次顶栏的按钮开始加载；下载并装载要几分钟。").FontSize(12).TextColor(p.Text3).Pretty().
-				Margin(6, 10, 4, 10)
+			return outline
+		},
+		off: func() string {
+			switch {
+			case a.canPick():
+				return ""
+			case a.connected:
+				return "模型库是空的：" + noModelsHint
+			case a.waking:
+				return "唤醒完成后可用"
+			case a.acct.Active > 0:
+				return "云端服务端没连上：找回地址或重新部署后可用"
+			}
+			return "先唤醒实例"
+		},
+		tip: func() string {
+			if a.pickOpen.Get() {
+				return ""
+			}
+			return "选择要加载的模型，默认是上次用的那个"
+		},
+		do: func() {
+			if !a.pickOpen.Peek() {
+				a.pickID = a.defaultPick()
+				a.pickOpen.Set(true)
+				return
+			}
+			a.pickOpen.Set(false)
+			a.switchTo(a.pickID)
+		},
+	}, attrs...)
+	ui.Popover(b, a.pickOpen, func(ui.Element) {
+		ui.Column().Style(s.Width(400), s.Padding(8), s.Gap(2)).Children(func() {
+			ui.For(a.follow(a.models), modelID, a.pickRow)
+			words("再点一次顶栏的按钮开始加载；下载并装载要几分钟。", 12, pal.Text3, s.Pretty(true), s.Margin(6, 10, 4, 10))
 		})
 	})
 }
 
+func (a *App) models() []Model { return a.catalog }
+
+func modelID(m Model) string { return m.ID }
+
 // pickRow is a model in the load button's library: a radio row that chooses it.
-func (a *App) pickRow(c *ui.Context, p Palette, m *Model) {
-	on := m.ID == a.pickID
-	row := ui.Row(c.Key("pick-"+m.ID)).Padding(8, 10).Radius(8).Gap(10).AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("选择 " + m.Name)
-	bg := p.Raised.Alpha(0)
-	switch {
-	case on:
-		bg = p.Raised
-	case row.Hovered():
-		bg = p.Raised.Alpha(0.55)
-	}
-	id := m.ID
-	row.Background(bg).Transition(colorMotion).OnClick(func() { a.pickID = id }).Children(func() {
-		ring := p.BorderStrong
-		if on {
-			ring = p.Accent
-		}
-		ui.Box(c).Size(14, 14).Radius(7).Border(1.5, ring).Justify(ui.Center).AlignItems(ui.Center).
-			Transition(colorMotion).Children(func() {
-			if on {
-				ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(p.Accent).Transition(popIn)
-			}
+func (a *App) pickRow(m Model) {
+	on := a.follow(func() bool { return m.ID == a.pickID })
+	ui.Row().Style(s.Padding(8, 10), s.Radius(8), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
+		s.When(on, s.Background(pal.Raised), s.Hover(s.Background(pal.Raised))), colorMotion).
+		Role(ui.RoleButton).Label("选择 " + m.Name).OnClick(a.on(func() { a.pickID = m.ID })).Children(func() {
+		ui.Box().Style(s.Size(14), s.Radius(7), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
+			s.When(on, s.BorderColor(pal.Accent)), s.Justify(s.Center), s.Align(s.Center), colorMotion).Children(func() {
+			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(3), s.Background(pal.Accent), popIn) })
 		})
-		ui.Text(c, m.Name).FontSize(13).FontWeight(map[bool]int{true: 650, false: 500}[on]).SingleLine().
-			Grow(1).Shrink(1).MinWidth(40).Tooltip(m.Name)
-		if m.ID == a.lastModel {
-			ui.Text(c, "上次使用").FontSize(12).TextColor(p.Accent).NoWrap()
-		}
+		words(m.Name, 13, pal.Text, s.FontWeight(500), s.When(on, s.FontWeight(650)), s.SingleLine(true),
+			s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
+		ui.Show(a.follow(func() bool { return m.ID == a.lastModel }), func() {
+			words("上次使用", 12, pal.Accent, s.NoWrap(true))
+		})
 		if m.SizeGB > 0 {
-			ui.Text(c, fmt.Sprintf("%.0f GB", m.SizeGB)).Font(fontMono).FontFeatures("tnum").FontSize(12).TextColor(p.Text3).NoWrap()
+			words(fmt.Sprintf("%.0f GB", m.SizeGB), 12, pal.Text3, digits, s.NoWrap(true))
 		}
 	})
 }
@@ -336,193 +376,230 @@ func (a *App) defaultPick() string {
 }
 
 // chatSlot holds the third step: open the chat with the model that serves.
-func (a *App) chatSlot(c *ui.Context, p Palette) {
-	_, _, online := a.servedModel()
-	off := "先唤醒实例并加载模型"
-	switch {
-	case online && a.tsURL == "":
-		off = "没配置 Tailscale 地址：去「连接」页填写"
-	case online:
-		off = ""
-	case a.loadingModel():
-		off = "模型装载完成后可用"
-	case a.connected:
-		off = "先加载模型"
-	case a.waking:
-		off = "唤醒完成并加载模型后可用"
-	case a.acct.Active > 0:
-		off = "云端服务端没连上：找回地址或重新部署后可用"
-	}
-	button := outlineButton
-	if online {
-		button = inkButton
-	}
-	act(button(c.Key("web"), p, "打开网页对话"), p, off, a.openWeb)
+func (a *App) chatSlot() {
+	online := func() bool { _, _, on := a.servedModel(); return on }
+	a.button("打开网页对话", button{
+		look: func() look {
+			if online() {
+				return ink
+			}
+			return outline
+		},
+		off: func() string {
+			switch {
+			case online() && a.tsURL.Get() == "":
+				return "没配置 Tailscale 地址：去「连接」页填写"
+			case online():
+				return ""
+			case a.loadingModel():
+				return "模型装载完成后可用"
+			case a.connected:
+				return "先加载模型"
+			case a.waking:
+				return "唤醒完成并加载模型后可用"
+			case a.acct.Active > 0:
+				return "云端服务端没连上：找回地址或重新部署后可用"
+			}
+			return "先唤醒实例并加载模型"
+		},
+		do: a.openWeb,
+	})
 }
 
 // modelMenu lists the model library; choosing a model asks before it replaces what runs.
-func (a *App) modelMenu(cur string, online bool) func(*ui.Menu) {
-	return func(menu *ui.Menu) {
-		for i := range a.catalog {
-			mm := &a.catalog[i]
-			serving := online && mm.ID == cur
-			if menu.Item(modelLabel(mm)).Checked(serving).Chosen() && !serving {
-				a.switchTarget, a.askSwitch = mm.ID, true
+func (a *App) modelMenu(menu *ui.Menu) {
+	cur, _, online := a.servedModel()
+	for _, m := range a.catalog {
+		serving := online && m.ID == cur
+		menu.Item(modelLabel(&m)).Checked(serving).OnClick(a.on(func() {
+			if !serving {
+				a.switchTarget = m.ID
+				a.askSwitch.Set(true)
 			}
-		}
+		}))
 	}
 }
 
 // keepButton resets the idle countdown. In the last five minutes before the automatic
 // release it turns to the warning color and counts down itself.
-func (a *App) keepButton(c *ui.Context, p Palette) {
+func (a *App) keepButton() {
 	const keepWidth = 90 // room for the countdown, so the bar does not shift when it starts
-	label, urgent := "续时", false
-	if st := a.status; st != nil && a.connected && st.IdleTimeoutMin > 0 && st.IdleRemaining >= 0 {
-		if rem := int(a.idleRemainingAt(a.now())); rem <= 300 {
-			label, urgent = fmt.Sprintf("续时 %d:%02d", rem/60, rem%60), true
+	// left is what remains of the countdown once it is urgent, in seconds; -1 before.
+	left := func() int {
+		if st := a.status; st != nil && a.connected && st.IdleTimeoutMin > 0 && st.IdleRemaining >= 0 {
+			if rem := int(a.idleRemainingAt(a.now())); rem <= 300 {
+				return rem
+			}
 		}
+		return -1
 	}
-	off := ""
-	if !a.connected {
-		off = "没有连上的实例，不需要续时"
-	}
-	if urgent {
-		act(warnButton(c.Key("touch"), p, label).MinWidth(keepWidth).Label("续时").Tooltip("快被自动释放了：点一下重置闲置倒计时"), p, off, a.touch)
-		return
-	}
-	act(outlineButton(c.Key("touch"), p, label).MinWidth(keepWidth).Tooltip("重置闲置自动释放倒计时"), p, off, a.touch)
+	a.button(a.follow(func() string {
+		if rem := left(); rem >= 0 {
+			return fmt.Sprintf("续时 %d:%02d", rem/60, rem%60)
+		}
+		return "续时"
+	}), button{
+		look: func() look {
+			if left() >= 0 {
+				return warn
+			}
+			return outline
+		},
+		off: func() string {
+			if !a.connected {
+				return "没有连上的实例，不需要续时"
+			}
+			return ""
+		},
+		tip: func() string {
+			if left() >= 0 {
+				return "快被自动释放了：点一下重置闲置倒计时"
+			}
+			return "重置闲置自动释放倒计时"
+		},
+		do: a.touch,
+	}, s.MinWidth(keepWidth)).Label("续时")
 }
 
 // ─── Left rail ────────────────────────────────────────────────────────────────
 
 // nav is the left rail: the pages and the model library scroll, and the account stays at
 // its foot however long the library is.
-func (a *App) nav(c *ui.Context, p Palette) {
-	ui.Column(c).Fill().Background(p.Panel).Children(func() {
-		a.navList(c, p)
-		ui.Column(c).Padding(10, 14, 12, 14).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(p.Border).Children(func() {
-			a.updateRow(c, p)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-				a.accountChip(c, p)
-				a.themeButton(c, p)
+func (a *App) nav() {
+	ui.Column().Style(s.Size(s.Fill), s.Background(pal.Panel), themeMotion).Children(func() {
+		a.navList()
+		ui.Column().Style(s.Padding(10, 14, 12, 14), s.Gap(8), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
+			ui.Show(a.follow(func() bool { return a.updateTag != "" }), a.updateRow)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				a.accountChip()
+				a.themeButton()
 			})
 		})
 	})
 }
 
-func (a *App) navList(c *ui.Context, p Palette) {
-	ui.Scroll(c).Grow(1).Padding(16, 14).Gap(4).Children(func() {
-		a.navItem(c, p, "dashboard", "仪表盘", "算力 · 模型 · 接入")
-		a.navItem(c, p, "connection", "连接", "实例 · 服务地址 · 自动释放")
+func (a *App) navList() {
+	ui.ScrollView().Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
+		a.navRow("dashboard", "仪表盘", "算力 · 模型 · 接入")
+		a.navRow("connection", "连接", "实例 · 服务地址 · 自动释放")
 
-		ui.Row(c).Margin(18, 4, 6, 4).Children(func() {
-			ui.Text(c, "模型").Font(fontSerif).FontSize(18).Grow(1)
-			if st := a.status; st != nil && st.VRAMTotal > 0 && a.connected {
-				ui.Text(c, fmt.Sprintf("显存 %.0f GB", st.VRAMTotal)).FontSize(12).TextColor(p.Text3)
-			}
+		ui.Row().Style(s.Margin(18, 4, 6, 4)).Children(func() {
+			title("模型", 18, s.Grow(1))
+			ui.Show(a.follow(func() bool { return a.connected && a.status != nil && a.status.VRAMTotal > 0 }), func() {
+				words(a.follow(func() string {
+					if a.status == nil {
+						return ""
+					}
+					return fmt.Sprintf("显存 %.0f GB", a.status.VRAMTotal)
+				}), 12, pal.Text3)
+			})
 		})
-		served, _, online := a.servedModel()
-		for i := range a.catalog {
-			a.modelRow(c, p, &a.catalog[i], online && served != "" && served == a.catalog[i].ID, online, i)
-		}
-		if len(a.catalog) == 0 {
-			ui.Text(c.Key("no-models"), noModelsHint).FontSize(12).TextColor(p.Text3).Margin(0, 4, 6, 4)
-		}
+		ui.For(a.follow(a.models), modelID, a.modelRow)
+		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
+			words(noModelsHint, 12, pal.Text3, s.Margin(0, 4, 6, 4))
+		})
 	})
 }
 
+// quietRow is a row at the foot of the rail: an outline that fills in under the pointer.
+var quietRow = s.Of(s.Padding(8, 10), s.Radius(10), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+	s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
+	s.Hover(s.Background(pal.Raised.Alpha(0.55)), s.BorderColor(pal.BorderStrong)), colorMotion)
+
 // updateRow announces a release newer than this build, above the account: one quiet row
 // that opens the release page. It is not there at all when the build is current.
-func (a *App) updateRow(c *ui.Context, p Palette) {
-	if a.updateTag == "" {
-		return
-	}
-	row := ui.ButtonBase(c.Key("update")).FillWidth().Padding(8, 10).Radius(10).
-		Cursor(ui.CursorPointer).Label("新版本 " + strings.TrimPrefix(a.updateTag, "v") + "，查看更新说明").
-		Tooltip("在浏览器里打开发布页；下载和替换由你自己完成")
-	bg, border := ui.Transparent, p.Border
-	if row.Hovered() {
-		bg, border = p.Raised.Alpha(0.55), p.BorderStrong
-	}
-	row.Background(bg).Border(1, border).Transition(colorMotion).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-			dot(c, p.Accent, 8)
-			ui.Text(c, "新版本 "+strings.TrimPrefix(a.updateTag, "v")).FontSize(13).TextColor(p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(30)
-			ui.Text(c, "查看").FontSize(12).TextColor(p.Text3).SingleLine()
+func (a *App) updateRow() {
+	version := func() string { return "新版本 " + strings.TrimPrefix(a.updateTag, "v") }
+	ui.ButtonBase().Style(quietRow, s.Width(s.Fill)).
+		Label(a.follow(func() string { return version() + "，查看更新说明" })).
+		Tooltip("在浏览器里打开发布页；下载和替换由你自己完成").OnClick(a.openUpdate).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+			a.dot(is(pal.Accent), 8)
+			words(a.follow(version), 13, pal.Text, s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(30))
+			words("查看", 12, pal.Text3, s.SingleLine(true))
 		})
 	})
-	if row.Clicked() {
-		a.openUpdate()
-	}
 }
 
 // accountChip is who is signed in. Binding is done once, so the account takes one quiet
 // row at the foot of the rail; its menu holds what is done to it once in a while.
-func (a *App) accountChip(c *ui.Context, p Palette) {
-	switch {
-	case !a.acct.Known:
-		ui.Text(c.Key("acct-wait"), "正在查询账号…").FontSize(12).TextColor(p.Text3).SingleLine().Grow(1).Shrink(1).MinWidth(40)
-	case !a.acct.LoggedIn:
-		off := ""
-		if a.authBusy {
-			off = "正在生成授权链接"
+func (a *App) accountChip() {
+	const (
+		asking = iota
+		signedOut
+		signedIn
+	)
+	ui.DynamicOn(a.follow(func() int {
+		switch {
+		case !a.acct.Known:
+			return asking
+		case !a.acct.LoggedIn:
+			return signedOut
 		}
-		act(outlineButton(c.Key("acct-signin"), p, "登录 Google 账号").Grow(1), p, off, a.startBinding)
-	default:
-		chip := ui.ButtonBase(c.Key("account")).Grow(1).Shrink(1).MinWidth(60).Padding(8, 10).Radius(10).
-			Cursor(ui.CursorPointer).TextColor(p.Text2).Label("账号").Tooltip("账号：换号、刷新余额、退出")
-		bg, border := ui.Transparent, p.Border
-		if chip.Hovered() {
-			bg, border = p.Raised.Alpha(0.55), p.BorderStrong
-		}
-		chip.Background(bg).Border(1, border).Transition(colorMotion).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-				dot(c, p.Success, 8)
-				ui.Text(c, maskEmail(a.acct.Email)).FontSize(13).TextColor(p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(30)
-				ui.Icon(c, iconMore).Size(16, 16)
+		return signedIn
+	}), func(state int) {
+		switch state {
+		case asking:
+			words("正在查询账号…", 12, pal.Text3, s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
+		case signedOut:
+			a.button("登录 Google 账号", button{off: func() string {
+				if a.authBusy {
+					return "正在生成授权链接"
+				}
+				return ""
+			}, do: a.startBinding}, s.Grow(1))
+		case signedIn:
+			chip := ui.ButtonBase().Style(quietRow, s.Grow(1), s.Shrink(1), s.MinWidth(60), s.TextColor(pal.Text2)).
+				Label("账号").Tooltip("账号：换号、刷新余额、退出").Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					a.dot(is(pal.Success), 8)
+					words(a.follow(func() string { return maskEmail(a.acct.Email) }), 13, pal.Text,
+						s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(30))
+					ui.Icon(iconMore).Style(s.Size(16))
+				})
+			}).Menu(func(m *ui.Menu) {
+				m.Item("换号").Disabled(a.authBusy).OnClick(a.on(a.startBinding))
+				m.Item("刷新余额").OnClick(func() { a.once("acct", a.refreshAccount) })
+				m.Separator()
+				m.Item("退出账号").Danger().OnClick(func() { a.askLogout.Set(true) })
 			})
-		})
-		chip.Menu(func(m *ui.Menu) {
-			if m.Item("换号").Disabled(a.authBusy).Chosen() {
-				a.startBinding()
-			}
-			if m.Item("刷新余额").Chosen() {
-				a.once("acct", a.refreshAccount)
-			}
-			m.Separator()
-			if m.Item("退出账号").Danger().Chosen() {
-				a.askLogout = true
-			}
-		})
-		confirmHere(c, p, chip, &a.askLogout, "退出 Google 账号？",
-			"退出后查不到账本、也不能唤醒或释放实例；已在运行的实例会继续计费。", "确认退出", true, a.logout)
-	}
+			a.confirmHere(chip, a.askLogout, question{title: is("退出 Google 账号？"),
+				cost: is("退出后查不到账本、也不能唤醒或释放实例；已在运行的实例会继续计费。"),
+				yes:  is("确认退出"), danger: true, do: a.logout})
+		}
+	})
 }
 
 // themeButton switches between the dark and the light theme; it shows the one in use.
-func (a *App) themeButton(c *ui.Context, p Palette) {
-	icon, to, label := iconMoon, "light", "切换到浅色"
-	if a.themeName == "light" {
-		icon, to, label = iconSun, "dark", "切换到深色"
-	}
-	b := ui.ButtonBase(c.Key("theme")).Size(34, 34).Radius(8).Justify(ui.Center).AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).TextColor(p.Text2).Label(label).Tooltip(label)
-	bg := ui.Transparent
-	if b.Hovered() {
-		bg = p.Raised
-	}
-	press := ui.Pose{}
-	if b.Pressed() {
-		press.Scale = 0.92
-	}
-	b.Background(bg).Transition(colorMotion).AnimatePose(press, springLift).
-		Children(func() { ui.Icon(c, icon).Size(16, 16) }).
-		OnClick(func() { a.setTheme(to) })
-}
-
-func (a *App) navItem(c *ui.Context, p Palette, page, title, sub string) {
-	a.navRow(c, p, title, sub, a.page == page).OnClick(func() { a.page = page })
+func (a *App) themeButton() {
+	c := ui.Current()
+	isLight := func() bool { return a.themeName == "light" }
+	label := a.follow(func() string {
+		if isLight() {
+			return "切换到深色"
+		}
+		return "切换到浅色"
+	})
+	b := ui.ButtonBase().Style(s.Size(34), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised)), colorMotion).
+		Label(label).Tooltip(label).OnClick(a.on(func() {
+		switchingTheme.Set(true)
+		ui.Flush() // the colors take the theme's curve before the theme changes
+		c.After(fadeTheme.Duration, func() { switchingTheme.Set(false) })
+		if isLight() {
+			a.setTheme("dark")
+		} else {
+			a.setTheme("light")
+		}
+	})).Children(func() {
+		ui.Icon(a.follow(func() *ui.SVG {
+			if isLight() {
+				return iconSun
+			}
+			return iconMoon
+		})).Style(s.Size(16))
+	})
+	press(b, b, 0.92, nil)
 }
 
 // navHighlight is the identity of the active page's highlight: one element that, as the
@@ -530,155 +607,175 @@ func (a *App) navItem(c *ui.Context, p Palette, page, title, sub string) {
 // transition, as motion.dev's layoutId), rather than one fading out as another fades in.
 type navHighlight struct{}
 
-func (a *App) navRow(c *ui.Context, p Palette, title, sub string, active bool) ui.Element {
-	row := ui.Box(c.Key(title)).Padding(10, 12).Radius(10).Gap(2).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(title)
-	if !active && row.Hovered() {
-		row.Background(p.Raised.Alpha(0.55))
-	} else {
-		row.Background(p.Raised.Alpha(0))
-	}
-	press := ui.Pose{}
-	if row.Pressed() {
-		press.Scale = 0.98
-	}
-	row.Transition(colorMotion).AnimatePose(press, springLift)
-	return row.Children(func() {
-		if active {
-			ui.Box(c.Key("highlight")).Absolute().Fill().ZIndex(-1).IgnoreInput(true).Radius(10).Background(p.Raised).
-				Transition(ui.ElementTransition{Match: navHighlight{}, Animation: &springPop}).Children(func() {
-				ui.Box(c).Absolute().Left(0).Top(9).Bottom(9).Width(3).Radius(2).Background(p.Accent)
+var navGlide = ui.Animate(&ui.Transition{Match: navHighlight{}, Animation: springPop, Position: true, Size: true, Colors: true})
+
+func (a *App) navRow(page, name, sub string) {
+	active := a.follow(func() bool { return a.page == page })
+	row := ui.Box().Style(s.Padding(10, 12), s.Radius(10), s.Gap(2), s.Cursor(s.CursorPointer),
+		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
+		s.When(active, s.Hover(s.Background(pal.Raised.Alpha(0)))), colorMotion).
+		Role(ui.RoleButton).Label(name).OnClick(a.on(func() { a.page = page })).Children(func() {
+		ui.Show(active, func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Size(s.Fill), s.ZIndex(-1), s.Radius(10), s.Background(pal.Raised), navGlide).
+				IgnoreInput(true).Children(func() {
+				ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(9), s.Bottom(9), s.Width(3), s.Radius(2),
+					s.Background(pal.Accent), themeMotion)
 			})
-		}
-		t := ui.Text(c, title).FontSize(14).FontWeight(map[bool]int{true: 650, false: 500}[active])
-		t.TextColor(t.AnimateColor("c", map[bool]ui.Color{true: p.Text, false: p.Text2}[active], fadeColor))
-		ui.Text(c, sub).FontSize(12).TextColor(p.Text3).SingleLine()
+		})
+		words(name, 14, pal.Text2, s.FontWeight(500), s.When(active, s.FontWeight(650), s.TextColor(pal.Text)), colorMotion)
+		words(sub, 12, pal.Text3, s.SingleLine(true))
 	})
+	press(row, row, 0.98, nil)
 }
 
-// modelRow is a model of the library. anyOnline says some model is being served, which
-// makes loading this one a switch.
-func (a *App) modelRow(c *ui.Context, p Palette, m *Model, running, anyOnline bool, i int) {
-	box := ui.Column(c.Key(m.ID)).Padding(10, 12).Radius(10).Gap(3).Background(p.Card)
-	border := p.Border
-	switch {
-	case running:
-		border = p.Success
-	case a.switching == m.ID:
-		border = p.Warning.Alpha(0.7)
-	case box.Hovered():
-		border = p.BorderStrong
+// modelRow is a model of the library. While some model is being served, loading this one
+// is a switch.
+func (a *App) modelRow(m Model) {
+	running := func() bool {
+		served, _, online := a.servedModel()
+		return online && served == m.ID
 	}
-	box.Border(1.5, border).Transition(colorMotion)
-	arrive(c, box, time.Duration(i+2)*stagger, true)
+	loading := func() bool { return a.switching == m.ID }
+	i := slices.IndexFunc(a.catalog, func(x Model) bool { return x.ID == m.ID })
+	box := ui.Column().Style(s.Padding(10, 12), s.Radius(10), s.Gap(3), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
+		s.BorderWidth(1.5), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
+		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
+		s.When(a.follow(running), s.BorderColor(pal.Success), s.Hover(s.BorderColor(pal.Success))), colorMotion)
+	arrive(box, time.Duration(i+2)*stagger, true)
 	box.Children(func() {
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Text(c, m.Name).FontSize(13).FontWeight(600).SingleLine().Grow(1).Shrink(1).MinWidth(40).Tooltip(m.Name)
-			switch {
-			case running:
-				pill(c, "运行中", p.Success)
-			case a.switching == m.ID:
-				pill(c, "加载中", p.Warning)
-			default:
-				verb, label := "加载", "加载 "+m.Name
-				if anyOnline {
-					verb, label = "切换", "切换到 "+m.Name
-				}
-				off := ""
-				switch {
-				case !a.connected:
-					off = "先唤醒实例"
-				case a.loadingModel():
-					off = "另一个模型正在装载"
-				}
-				ask := ui.Local(box, "ask", func() bool { return false })
-				b := act(outlineButton(c.Key("switch-"+m.ID), p, verb).Padding(3, 10).FontSize(12).Label(label), p, off,
-					func() { *ask = true })
-				confirmHere(c, p, b, ask, label+"？", a.switchCost(), "确认"+verb, false, func() { a.switchTo(m.ID) })
-			}
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			words(m.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
+			ui.Show(a.follow(func() bool { return running() || loading() }), func() {
+				a.pill(func() (string, s.Color) {
+					if running() {
+						return "运行中", pal.Success
+					}
+					return "加载中", pal.Warning
+				})
+			}, func() { a.modelLoad(m) })
 		})
 		tags := m.Tags
 		if len(tags) > 2 {
 			tags = tags[:2]
 		}
 		if line := modelSummary(tags, m.SizeGB); line != "" {
-			ui.Text(c, line).FontSize(12).TextColor(p.Text3).SingleLine().Tooltip(line)
+			words(line, 12, pal.Text3, s.SingleLine(true)).Tooltip(line)
 		}
-		if a.switching == m.ID {
-			// A shimmer along the row's foot while its model downloads and loads.
-			ui.Box(c.Key("loading")).Height(2).FillWidth().Margin(4, 0, 0, 0).Transition(rowMotion).
-				Draw(func(pt *ui.Painter, r ui.Rect) { sweep(pt, r, p.Warning, 1) })
-		}
+		// A shimmer along the row's foot while its model downloads and loads.
+		ui.Show(a.follow(loading), func() {
+			band(1, s.Height(2), s.Width(s.Fill), s.Margin(4, 0, 0, 0), rowMotion)
+		})
 	})
-	box.Margin(0, 0, 6, 0)
+}
+
+// modelLoad is the button of a model that does not run, and the question it asks.
+func (a *App) modelLoad(m Model) {
+	verb := func() string {
+		if _, _, online := a.servedModel(); online {
+			return "切换"
+		}
+		return "加载"
+	}
+	label := func() string {
+		if verb() == "切换" {
+			return "切换到 " + m.Name
+		}
+		return "加载 " + m.Name
+	}
+	ask := ui.NewSignal(false)
+	b := a.button(a.follow(verb), button{off: func() string {
+		switch {
+		case !a.connected:
+			return "先唤醒实例"
+		case a.loadingModel():
+			return "另一个模型正在装载"
+		}
+		return ""
+	}, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(label))
+	a.confirmHere(b, ask, question{title: func() string { return label() + "？" }, cost: a.switchCost,
+		yes: func() string { return "确认" + verb() }, do: func() { a.switchTo(m.ID) }})
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
-func (a *App) page_(c *ui.Context, p Palette) {
-	ui.Scroll(c).Fill().Children(func() {
-		// Keyed by page: the page left lifts and fades out over the next, whose header and
-		// cards rise in one after another (arrive).
-		ui.Column(c.Key("page-"+a.page)).FillWidth().MaxWidth(1240).Margin(0, ui.Auto).Padding(28, 32, 36, 32).Gap(22).
-			Transition(pageMotion).Children(func() {
-			switch a.page {
-			case "connection":
-				a.connectionPage(c, p)
-			default:
-				a.dashboard(c, p)
-			}
+func (a *App) pages() {
+	ui.ScrollView().Style(s.Size(s.Fill)).Children(func() {
+		// Made anew for each page: the page left lifts and fades out over the next, whose
+		// header and cards rise in one after another (arrive).
+		ui.DynamicOn(a.follow(func() string { return a.page }), func(page string) {
+			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(1240), s.Margin(0, s.AutoMargin), s.Padding(28, 32, 36, 32),
+				s.Gap(22), pageMotion).Children(func() {
+				if page == "connection" {
+					a.connectionPage()
+				} else {
+					a.dashboard()
+				}
+			})
 		})
 	})
 }
 
 // pageHeader is a page's title and subtitle, the first to arrive when the page shows.
-func pageHeader(c *ui.Context, p Palette, title, sub string) {
-	h := ui.Column(c.Key("header")).Gap(6)
-	arrive(c, h, 0, false)
+func (a *App) pageHeader(name string, sub func() string) {
+	h := ui.Column().Style(s.Gap(6))
+	arrive(h, 0, false)
 	h.Children(func() {
-		ui.Text(c, title).Font(fontSerif).FontSize(34).Balance()
-		if sub != "" {
-			ui.Text(c.Key("sub"), sub).FontSize(14).FontFeatures("tnum").TextColor(p.Text3).Pretty().ContentTransition(numeric)
-		}
+		title(name, 34, s.Balance(true))
+		ui.Show(a.follow(func() bool { return sub() != "" }), func() {
+			words(a.follow(sub), 14, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true)).ContentTransition(numeric)
+		})
 	})
 }
 
 // ─── Log drawer ───────────────────────────────────────────────────────────────
 
-func (a *App) logPanel(c *ui.Context, p Palette, shown float32) {
+func (a *App) logPanel(shown *ui.Animated) {
 	const w = 400
-	ui.Box(c.Key("logs")).Width(w*max(shown, 0)).ClipX().Background(p.Panel).
-		BorderWidth(0, 0, 0, 1).BorderColor(p.Border).Children(func() {
-		a.logBody(c, p).Absolute().Top(0).Bottom(0).Right(0).Width(w).Opacity(min(1, shown*1.4))
+	ui.Box().Style(s.Width(func() float32 { return w * max(shown.Get(), 0) }), s.Overflow(s.ClipX), s.NoShrink(true),
+		s.Background(pal.Panel), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.Border), themeMotion).Children(func() {
+		a.logBody().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Width(w),
+			ui.LiveOpacity(func() float32 { return min(1, shown.Get()*1.4) }))
 	})
 }
 
-func (a *App) logBody(c *ui.Context, p Palette) ui.Element {
-	return ui.Column(c).Padding(16).Gap(10).Children(func() {
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Text(c, "运行日志").Font(fontSerif).FontSize(18).Grow(1)
-			ghostButton(c, p, "复制").OnClick(func() {
+func (a *App) logBody() ui.Element {
+	line := func(l logLine) { words(l.text, 12, pal.Text2, s.Font(fontMono)) }
+	return ui.Column().Style(s.Padding(16), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			title("运行日志", 18, s.Grow(1))
+			a.button("复制", button{look: is(ghost), do: func() {
 				a.copy(strings.Join(append(append([]string{}, a.serverLog...), a.logs...), "\n"), "已复制日志")
-			})
-			ghostButton(c, p, "清空").OnClick(a.clearLogs)
-			ghostButton(c, p, "收起").OnClick(func() { a.logsOpen = false })
+			}})
+			a.button("清空", button{look: is(ghost), do: a.clearLogs})
+			a.button("收起", button{look: is(ghost), do: func() { a.logsOpen = false }})
 		})
-		ui.Scroll(c).Grow(1).Padding(12).Radius(10).Background(p.Card).Border(1, p.Border).Gap(3).Children(func() {
-			lines := a.serverLog
-			if len(lines) > 120 {
-				lines = lines[len(lines)-120:]
-			}
-			if len(lines) > 0 {
-				ui.Text(c, "云端服务端").FontSize(12).TextColor(p.Text3)
-			}
-			for _, l := range lines {
-				ui.Text(c, l).Font(fontMono).FontSize(12).TextColor(p.Text2)
-			}
-			ui.Text(c, "本机").FontSize(12).TextColor(p.Text3).Margin(8, 0, 0, 0)
-			for _, l := range a.logs {
-				ui.Text(c, l).Font(fontMono).FontSize(12).TextColor(p.Text2)
-			}
+		ui.ScrollView().Style(s.Grow(1), s.Padding(12), s.Radius(10), s.Background(pal.Card), s.BorderWidth(1),
+			s.BorderColor(pal.Border), s.Gap(3), themeMotion).Children(func() {
+			server := a.follow(func() []logLine { return logLines(a.serverLog[max(0, len(a.serverLog)-120):]) })
+			ui.Show(a.follow(func() bool { return len(a.serverLog) > 0 }), func() { words("云端服务端", 12, pal.Text3) })
+			ui.For(server, logLineKey, line)
+			words("本机", 12, pal.Text3, s.Margin(8, 0, 0, 0))
+			ui.For(a.follow(func() []logLine { return logLines(a.logs) }), logLineKey, line)
 		})
 	})
+}
+
+// logLine is a line of the log and which of the equal ones before it: its own identity, so
+// that a new line adds one row and leaves the others alone.
+type logLine struct {
+	text string
+	nth  int
+}
+
+func logLineKey(l logLine) logLine { return l }
+
+func logLines(lines []string) []logLine {
+	out, seen := make([]logLine, len(lines)), make(map[string]int, len(lines))
+	for i, l := range lines {
+		out[i] = logLine{l, seen[l]}
+		seen[l]++
+	}
+	return out
 }
 
 // ─── Confirmations ────────────────────────────────────────────────────────────
@@ -688,18 +785,18 @@ func (a *App) logBody(c *ui.Context, p Palette) ui.Element {
 // to. What touches one thing (a model's row, unloading, signing out) asks right under
 // its button (confirmHere), and what can be taken back (clearing the log) is done at once
 // with an Undo.
-func (a *App) dialogs(c *ui.Context) {
-	if ui.AlertDialog(c, &a.askRelease, "释放全部 Colab 实例？",
-		"会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。", "取消", "释放") == 1 {
-		a.release()
-	}
-	title, yes := "切换到 "+a.modelName(a.switchTarget)+"？", "切换"
-	if _, _, online := a.servedModel(); !online {
-		title, yes = "加载 "+a.modelName(a.switchTarget)+"？", "加载" // nothing runs to be switched from
-	}
-	if ui.AlertDialog(c, &a.askSwitch, title, a.switchCost(), "取消", yes) == 1 {
-		a.switchTo(a.switchTarget)
-	}
+func (a *App) dialogs() {
+	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。",
+		ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "释放", OnClick: a.on(a.release)})
+	// With nothing serving there is nothing to switch from: it is a first load.
+	ui.DynamicOn(a.follow(func() bool { _, _, online := a.servedModel(); return online }), func(online bool) {
+		title, yes := "加载 ", "加载"
+		if online {
+			title, yes = "切换到 ", "切换"
+		}
+		ui.AlertDialog(a.askSwitch, a.follow(func() string { return title + a.modelName(a.switchTarget) + "？" }), a.follow(a.switchCost),
+			ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: yes, OnClick: a.on(func() { a.switchTo(a.switchTarget) })})
+	})
 }
 
 // switchCost says what loading another model costs: what stops, and how long it takes.
@@ -714,23 +811,31 @@ func (a *App) switchCost() string {
 	return "云端正在运行 " + cur + "，切换会先停掉它：网页、Magpie 和 MCP 里正在进行的对话会中断。新模型下载并装载要几分钟。"
 }
 
+// question is what confirmHere asks: what is about to happen, what it costs, and the
+// answer that does it.
+type question struct {
+	title, cost, yes func() string
+	danger           bool
+	do               func()
+}
+
 // confirmHere asks about one action in a small panel under the button that started it:
 // what it costs and the two answers. A click elsewhere or Escape is a no.
-func confirmHere(c *ui.Context, p Palette, anchor ui.Element, open *bool, title, cost, yes string, danger bool, do func()) {
-	ui.Popover(c, anchor, open, func() {
-		ui.Column(c).Width(300).Padding(14).Gap(10).Children(func() {
-			ui.Text(c, title).FontSize(14).FontWeight(650).Balance()
-			ui.Text(c, cost).FontSize(13).TextColor(p.Text2).Pretty()
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				ghostButton(c.Key("no"), p, "取消").Padding(4, 12).OnClick(func() { *open = false })
-				button := outlineButton
-				if danger {
-					button = dangerButton
+func (a *App) confirmHere(anchor ui.Element, open *ui.Signal[bool], q question) {
+	ui.Popover(anchor, open, func(ui.Element) {
+		ui.Column().Style(s.Width(300), s.Padding(14), s.Gap(10)).Children(func() {
+			words(a.follow(q.title), 14, pal.Text, s.FontWeight(650), s.Balance(true))
+			words(a.follow(q.cost), 13, pal.Text2, s.Pretty(true))
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				a.button("取消", button{look: is(ghost), do: func() { open.Set(false) }}, s.Padding(4, 12))
+				kind := outline
+				if q.danger {
+					kind = danger
 				}
-				button(c.Key("yes"), p, yes).Padding(4, 12).OnClick(func() {
-					*open = false
-					do()
-				})
+				a.button(a.follow(q.yes), button{look: is(kind), do: func() {
+					open.Set(false)
+					q.do()
+				}}, s.Padding(4, 12))
 			})
 		})
 	})
@@ -740,181 +845,232 @@ func confirmHere(c *ui.Context, p Palette, anchor ui.Element, open *bool, title,
 func (a *App) clearLogs() {
 	local, server := a.logs, a.serverLog
 	a.logs, a.serverLog = nil, nil
-	a.toast, a.toastAt = "已清空日志", a.now()
-	a.toastUndo = func() {
+	a.say("已清空日志", func() {
 		a.logs = append(local, a.logs...)
 		if a.serverLog == nil { // else the next poll already brought the server's lines back
 			a.serverLog = server
 		}
-	}
+	})
 }
 
 // ─── Small pieces in the Anthropic look ───────────────────────────────────────
 
+// digits is for numbers that change in place: every digit as wide as the others.
+var digits = s.Of(s.Font(fontMono), s.FontFeatures("tnum"))
+
+// words is a text of the console: its size, its color (which goes with the theme) and
+// whatever else sets it apart.
+func words[V ui.StringValue, C s.ColorValue](v V, size float32, col C, attrs ...s.Attr) ui.Element {
+	return ui.Text(v).Style(s.FontSize(size), s.TextColor(col), themeMotion).Style(attrs...)
+}
+
+// title is a heading, in the serif face.
+func title(text string, size float32, attrs ...s.Attr) ui.Element {
+	return words(text, size, pal.Text, s.Font(fontSerif)).Style(attrs...)
+}
+
 // pill is a status badge. Its tint eases to a new state's color, its width springs to
 // fit the new word, and the word crossfades with a short blur.
-func pill(c *ui.Context, text string, col ui.Color) ui.Element {
-	b := ui.Box(c).Padding(3, 10).Radius(999).Background(col.Alpha(0.16)).
-		Transition(ui.ElementTransition{Colors: true, Width: true, Animation: &springSize})
-	return b.Children(func() {
-		t := ui.Text(c, text).FontSize(12).FontWeight(600).NoWrap().ContentTransition(crossfade)
-		t.TextColor(t.AnimateColor("c", col, fadeColor))
+func (a *App) pill(state func() (string, s.Color)) {
+	col := a.follow(func() s.Color { _, c := state(); return c })
+	ui.Box().Style(s.Padding(3, 10), s.Radius(999), s.Background(func() s.Color { return col().Alpha(0.16) }),
+		ui.Animate(&ui.Transition{Colors: true, Width: true, Animation: springSize})).Children(func() {
+		words(a.follow(func() string { text, _ := state(); return text }), 12, col, s.FontWeight(600), s.NoWrap(true), colorMotion).
+			ContentTransition(crossfade)
 	})
 }
 
-func dot(c *ui.Context, col ui.Color, size float32) ui.Element {
-	return statusDot(c, col, size, false)
-}
+// look is a kind of button, from loudest to quietest. ink is the one step that comes next
+// and there is one of it on screen; outline is what can be done besides; ghost is a tool;
+// danger and warn say what a click costs or how soon it is needed. gray is any of them
+// while it cannot be used: no fill, no border, muted text, and nothing under the pointer.
+type look int
 
-// styleButton gives a button its look and its feel: colors ease on hover, and a press
-// sinks it slightly on a spring that bounces back on release.
-func styleButton(b ui.Element, bg, hover, fg, border ui.Color) ui.Element {
-	b.Padding(7, 16).Radius(8).TextColor(fg).Border(1, border).FontSize(13).FontWeight(600)
-	if b.Hovered() && !b.IsDisabled() {
-		b.Background(hover)
-	} else {
-		b.Background(bg)
+const (
+	outline look = iota
+	ink
+	ghost
+	danger
+	warn
+	gray
+)
+
+var (
+	buttonShape = s.Of(s.Padding(7, 16), s.Radius(8), s.BorderWidth(1), s.FontSize(13), s.FontWeight(600), colorMotion)
+	looks       = [...]s.Attr{
+		outline: face(pal.Raised.Alpha(0), pal.Raised, pal.Text, pal.BorderStrong),
+		ink:     face(pal.Ink, pal.InkHover, pal.InkText, pal.Ink),
+		ghost:   face(pal.Raised.Alpha(0), pal.Raised, pal.Text2, s.Transparent),
+		danger:  face(pal.Danger.Alpha(0), pal.Danger.Alpha(0.14), pal.Danger, pal.Danger.Alpha(0.55)),
+		warn:    face(pal.Warning.Alpha(0.14), pal.Warning.Alpha(0.26), pal.Warning, pal.Warning.Alpha(0.55)),
+		gray:    s.Of(face(pal.Raised.Alpha(0), pal.Raised.Alpha(0), pal.Off, s.Transparent), s.Cursor(s.CursorDefault)),
 	}
-	press := ui.Pose{}
-	if b.Pressed() && !b.IsDisabled() {
-		press.Scale = 0.96
-	}
-	return b.Transition(colorMotion).AnimatePose(press, springLift)
+)
+
+func face(bg, hover, fg, border s.Color) s.Attr {
+	return s.Of(s.Background(bg), s.Hover(s.Background(hover)), s.Pressed(s.Background(hover)), s.TextColor(fg), s.BorderColor(border))
 }
 
-// The button kinds, from loudest to quietest. ink is the one step that comes next and
-// there is one of it on screen; outline is what can be done besides; ghost is a tool;
-// danger and warn say what a click costs or how soon it is needed.
-func inkButton(c *ui.Context, p Palette, label string) ui.Element {
-	return styleButton(ui.Button(c, label), p.Ink, p.InkHover, p.InkText, p.Ink)
+// button is what a button does and when it can. off says why it cannot be used now, ""
+// when it can (nil: always); tip is its tooltip while it can.
+type button struct {
+	look     func() look // outline when nil
+	off, tip func() string
+	do       func()
 }
 
-func outlineButton(c *ui.Context, p Palette, label string) ui.Element {
-	return styleButton(ui.Button(c, label), ui.Transparent, p.Raised, p.Text, p.BorderStrong)
-}
-
-func ghostButton(c *ui.Context, p Palette, label string) ui.Element {
-	return styleButton(ui.Button(c, label), ui.Transparent, p.Raised, p.Text2, ui.Transparent)
-}
-
-func dangerButton(c *ui.Context, p Palette, label string) ui.Element {
-	return styleButton(ui.Button(c, label), ui.Transparent, p.Danger.Alpha(0.14), p.Danger, p.Danger.Alpha(0.55))
-}
-
-func accentButton(c *ui.Context, p Palette, label string) ui.Element {
-	return styleButton(ui.Button(c, label), p.Accent, p.AccentHover, p.AccentText, p.Accent)
-}
-
-func warnButton(c *ui.Context, p Palette, label string) ui.Element {
-	return styleButton(ui.Button(c, label), p.Warning.Alpha(0.14), p.Warning.Alpha(0.26), p.Warning, p.Warning.Alpha(0.55))
-}
-
-// act wires a button to fn. Given why it cannot be used now, the button is grayed out
-// instead (no fill, no border, muted text) and says so under the pointer. It is not
-// Disabled, which would also take the tooltip away: it stays hoverable and has no click.
-func act(b ui.Element, p Palette, off string, fn func()) ui.Element {
-	if off == "" {
-		if fn != nil {
-			b.OnClick(fn)
+// button makes a button: colors ease on hover, and a press sinks it slightly on a spring
+// that bounces back on release. One that cannot be used now is grayed out and says why
+// under the pointer. It is not Disabled, which would also dim it and take it out of the
+// keyboard's way: it stays hoverable and a click does nothing.
+func (a *App) button[V ui.StringValue](label V, b button, attrs ...s.Attr) ui.Element {
+	off := func() string {
+		if b.off == nil {
+			return ""
 		}
-		return b
+		return b.off()
 	}
-	return b.AccessDisabled(true).Cursor(ui.CursorDefault).Background(ui.Transparent).Border(1, ui.Transparent).
-		TextColor(p.Off).AnimatePose(ui.Pose{}, springLift).Tooltip(off)
+	usable := func() bool { return off() == "" }
+	el := ui.Button(label).Style(buttonShape, s.Dynamic(a.follow(func() s.Attr {
+		switch {
+		case !usable():
+			return looks[gray]
+		case b.look == nil:
+			return looks[outline]
+		}
+		return looks[b.look()]
+	}))).Style(attrs...)
+	if b.off != nil {
+		el.AccessDisabled(a.follow(func() bool { return !usable() }))
+	}
+	if b.off != nil || b.tip != nil {
+		el.Tooltip(a.follow(func() string {
+			if why := off(); why != "" || b.tip == nil {
+				return why
+			}
+			return b.tip()
+		}))
+	}
+	press(el, el, 0.96, usable)
+	return el.OnClick(a.on(func() {
+		if usable() {
+			b.do()
+		}
+	}))
 }
 
-// splitButton is one button of two halves: its label acts, its arrow opens a menu of
-// what to act on. The row draws the face and the halves only tint it, so the two are one
-// shape whatever line heights their contents have: as two buttons side by side, the label
-// and a "▾" came out 35 and 33 DIPs high in the real window, with a seam between them.
-// The arrow is drawn, not a glyph, and a short rule parts the halves. filled makes it the
-// step that comes next; off, when not empty, grays it out and says why.
-func splitButton(c *ui.Context, p Palette, label, arrowLabel, arrowTip string, filled bool, off string, do func(), menu func(*ui.Menu)) ui.Element {
-	bg, hover, fg, border := ui.Transparent, p.Raised, p.Text, p.BorderStrong
-	if filled {
-		bg, hover, fg, border = p.Ink, p.InkHover, p.InkText, p.Ink
-	}
-	if off != "" {
-		bg, hover, fg, border = ui.Transparent, ui.Transparent, p.Off, ui.Transparent
-	}
-	half := func(h ui.Element) ui.Element {
-		face := hover.Alpha(0)
-		if off == "" && h.Hovered() {
-			face = hover
+// wakeButton is one button of two halves: its label wakes the remembered GPU, its arrow
+// opens a menu of the others. The row draws the face and the halves only tint it, so the
+// two are one shape whatever line heights their contents have: as two buttons side by
+// side, the label and a "▾" came out 35 and 33 DIPs high in the real window, with a seam
+// between them. The arrow is drawn, not a glyph, and a short rule parts the halves. It is
+// filled as the step that comes next, and gray, saying why, while a wake cannot start.
+func (a *App) wakeButton() {
+	kind := func() look {
+		// Filled only as the next step: a model already answering on the tailnet makes the
+		// chat the next step and this a plain button.
+		_, _, online := a.servedModel()
+		switch {
+		case a.wakeOff() != "":
+			return gray
+		case online:
+			return outline
 		}
-		h.Background(face).Transition(colorMotion)
-		if off != "" {
-			return h.AccessDisabled(true).Cursor(ui.CursorDefault).Tooltip(off)
-		}
-		return h.Cursor(ui.CursorPointer)
+		return ink
+	}
+	fg := a.follow(func() s.Color { return splitColors[kind()].fg })
+	usable := func() bool { return a.wakeOff() == "" }
+	half := s.Dynamic(a.follow(func() s.Attr { return splitColors[kind()].half }))
+	tip := func(text string) func() string {
+		return a.follow(func() string {
+			if why := a.wakeOff(); why != "" {
+				return why
+			}
+			return text
+		})
 	}
 	var body ui.Element
-	row := ui.Row(c).AlignItems(ui.Stretch).Radius(8).Clip().Background(bg).Border(1, border).Transition(colorMotion)
-	row.Children(func() {
-		body = half(ui.ButtonBase(c.Key("body")).Grow(1).Padding(7, 12, 7, 15))
-		body.Children(func() {
-			t := ui.Text(c, label).FontSize(13).FontWeight(600).SingleLine()
-			t.TextColor(t.AnimateColor("c", fg, fadeColor))
+	row := ui.Row().Style(s.Grow(1), s.Align(s.Stretch), s.Radius(8), s.Overflow(s.Clip), s.BorderWidth(1),
+		s.Dynamic(a.follow(func() s.Attr { return splitColors[kind()].row })), colorMotion).Children(func() {
+		body = ui.ButtonBase().Style(half, s.Grow(1), s.Padding(7, 12, 7, 15), colorMotion).
+			AccessDisabled(a.follow(func() bool { return !usable() })).Tooltip(tip("")).
+			OnClick(a.on(func() {
+				if usable() {
+					a.wake()
+				}
+			})).Children(func() {
+			words(a.follow(func() string { return "唤醒 " + a.gpu }), 13, fg, s.FontWeight(600), s.SingleLine(true), colorMotion)
 		})
-		ui.Box(c).Width(1).Margin(8, 0).Background(fg.Alpha(0.22))
-		arrow := half(ui.ButtonBase(c.Key("arrow")).Width(30).Label(arrowLabel))
-		arrow.Children(func() {
-			ui.Box(c).Size(10, 6).Draw(func(pt *ui.Painter, r ui.Rect) {
-				pt.StrokePolyline([][2]float32{{r.X + 1, r.Y + 1}, {r.X + 5, r.Y + 5}, {r.X + 9, r.Y + 1}}, 1.6, fg)
+		ui.Box().Style(s.Width(1), s.Margin(8, 0), s.Background(func() s.Color { return fg().Alpha(0.22) }), colorMotion)
+		ui.DynamicOn(a.follow(usable), func(usable bool) {
+			arrow := ui.ButtonBase().Style(half, s.Width(30), colorMotion).Label("选择 GPU 型号").AccessDisabled(!usable).
+				Tooltip(tip("选择唤醒时申请的 GPU 型号")).Children(func() {
+				mark := ui.Box().Style(s.Size(10, 6))
+				col := tone(mark, fg)
+				mark.Draw(func(pt *ui.Painter, r ui.Rect) {
+					pt.StrokePolyline([][2]float32{{r.X + 1, r.Y + 1}, {r.X + 5, r.Y + 5}, {r.X + 9, r.Y + 1}}, 1.6, col())
+				})
 			})
+			if usable {
+				arrow.Menu(func(m *ui.Menu) {
+					for _, g := range gpuChoices {
+						m.Item(g).Radio(g == a.gpu).OnClick(a.on(func() { a.setGPU(g) }))
+					}
+				})
+			}
 		})
-		if off == "" {
-			body.OnClick(do)
-			arrow.Tooltip(arrowTip).Menu(menu)
-		}
 	})
-	press := ui.Pose{}
-	if off == "" && body.Pressed() {
-		press.Scale = 0.97
-	}
-	return row.AnimatePose(press, springLift)
+	press(body, row, 0.97, usable)
+}
+
+// splitColors are the looks wakeButton takes: of its row, of a half, and of what is on it.
+var splitColors = map[look]struct {
+	row, half s.Attr
+	fg        s.Color
+}{
+	ink:     {splitFace(pal.Ink, pal.Ink), splitHalf(pal.InkHover), pal.InkText},
+	outline: {splitFace(pal.Raised.Alpha(0), pal.BorderStrong), splitHalf(pal.Raised), pal.Text},
+	gray:    {splitFace(pal.Raised.Alpha(0), s.Transparent), s.Cursor(s.CursorDefault), pal.Off},
+}
+
+func splitFace(bg, border s.Color) s.Attr { return s.Of(s.Background(bg), s.BorderColor(border)) }
+
+func splitHalf(hover s.Color) s.Attr {
+	return s.Of(s.Background(hover.Alpha(0)), s.Hover(s.Background(hover)), s.Cursor(s.CursorPointer))
 }
 
 // doneStep stands where a step's button was once the step is done: dimmed and ticked, it
 // keeps its place in the bar, so the session still reads from left to right.
-func doneStep(c *ui.Context, p Palette, label string) ui.Element {
-	tick := p.Success
-	return ui.Row(c).Padding(7, 14).Radius(8).Gap(6).Justify(ui.Center).AlignItems(ui.Center).
-		Border(1, ui.Transparent).Label(label).Children(func() {
-		tickMark(c, tick)
-		ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(p.Text3).NoWrap()
+func doneStep(label string, attrs ...s.Attr) ui.Element {
+	return ui.Row().Style(s.Padding(7, 14), s.Radius(8), s.Gap(6), s.Justify(s.Center), s.Align(s.Center),
+		s.BorderWidth(1), s.BorderColor(s.Transparent)).Style(attrs...).Label(label).Children(func() {
+		tickMark(pal.Success)
+		words(label, 13, pal.Text3, s.FontWeight(600), s.NoWrap(true))
 	})
 }
 
 // busyButton stands where a button will be while its job runs: nothing to click, and a
 // band of light travelling along its foot until the job is done.
-func busyButton(c *ui.Context, p Palette, label string) ui.Element {
-	band := p.Warning
-	return ui.Row(c).Padding(7, 16).Radius(8).Justify(ui.Center).AlignItems(ui.Center).Clip().
-		Background(p.Raised).Border(1, p.Raised).Label(label).Children(func() {
-		ui.Text(c, label).FontSize(13).FontWeight(600).FontFeatures("tnum").TextColor(p.Text2).NoWrap().ContentTransition(numeric)
-		ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(2).IgnoreInput(true).
-			Draw(func(pt *ui.Painter, r ui.Rect) { sweep(pt, r, band, 0) })
+func (a *App) busyButton(label func() string, attrs ...s.Attr) ui.Element {
+	return ui.Row().Style(s.Padding(7, 16), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Overflow(s.Clip),
+		s.Background(pal.Raised), s.BorderWidth(1), s.BorderColor(pal.Raised), themeMotion).Style(attrs...).
+		Label(a.follow(label)).Children(func() {
+		words(a.follow(label), 13, pal.Text2, s.FontWeight(600), s.FontFeatures("tnum"), s.NoWrap(true)).ContentTransition(numeric)
+		band(0, s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(2)).IgnoreInput(true)
 	})
 }
 
 // card is the page's unit: a serif title, a quiet subtitle, an optional badge. It rises
 // in order (nth) when its page shows, and its border brightens under the pointer.
-func card(c *ui.Context, p Palette, nth int, title, sub string, badge func(), body func()) ui.Element {
-	box := ui.Column(c.Key(title)).Padding(24).Gap(18).Radius(16).Background(p.Card)
-	border := p.Border
-	if box.Hovered() {
-		border = p.BorderStrong
-	}
-	box.Border(1, border).Transition(colorMotion)
-	arrive(c, box, time.Duration(nth)*stagger, false)
+func card(nth int, name, sub string, badge func(), body func()) ui.Element {
+	box := ui.Column().Style(s.Padding(24), s.Gap(18), s.Radius(16), s.Background(pal.Card), s.BorderWidth(1),
+		s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)), colorMotion)
+	arrive(box, time.Duration(nth)*stagger, false)
 	return box.Children(func() {
-		ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).Gap(4).Children(func() {
-				ui.Text(c, title).Font(fontSerif).FontSize(22).Balance()
-				if sub != "" {
-					ui.Text(c, sub).FontSize(13).TextColor(p.Text3).Pretty()
-				}
+		ui.Row().Style(s.Gap(12), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(4)).Children(func() {
+				title(name, 22, s.Balance(true))
+				words(sub, 13, pal.Text3, s.Pretty(true))
 			})
 			if badge != nil {
 				badge()
@@ -924,20 +1080,25 @@ func card(c *ui.Context, p Palette, nth int, title, sub string, badge func(), bo
 	})
 }
 
-func metric(c *ui.Context, p Palette, label, value, sub string, size float32, col ui.Color) ui.Element {
-	return metricRoll(c, p, label, value, sub, size, col, crossfade)
+// reading is what a metric shows now: its value, a word under it, its color, and what its
+// tooltip explains.
+type reading struct {
+	value, sub string
+	col        s.Color
+	tip        string
 }
 
-// metricRoll is a metric whose digits roll to each new value, as an odometer: up for
-// what grows (time, money spent), down (numericDown) for what runs out.
-func metricRoll(c *ui.Context, p Palette, label, value, sub string, size float32, col ui.Color, roll ui.ContentTransition) ui.Element {
-	return ui.Column(c).Gap(3).Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(p.Text3).NoWrap()
-		v := ui.Text(c, value).Font(fontMono).FontFeatures("tnum").FontSize(size).NoWrap().ContentTransition(roll)
-		v.TextColor(v.AnimateColor("c", col, fadeColor))
-		if sub != "" {
-			ui.Text(c, sub).FontSize(12).TextColor(p.Text3)
-		}
+// metric is a labeled value whose digits roll to each new one, as an odometer: up for what
+// grows (time, money spent), down for what runs out.
+func (a *App) metric(label string, size float32, read func() reading) ui.Element {
+	r := ui.NewMemo(a.follow(read))
+	return ui.Column().Style(s.Gap(3)).Tooltip(func() string { return r.Get().tip }).Children(func() {
+		words(label, 12, pal.Text3, s.NoWrap(true))
+		words(func() string { return r.Get().value }, size, func() s.Color { return r.Get().col }, digits, s.NoWrap(true), colorMotion).
+			ContentTransition(numeric)
+		ui.Show(func() bool { return r.Get().sub != "" }, func() {
+			words(func() string { return r.Get().sub }, 12, pal.Text3)
+		})
 	})
 }
 

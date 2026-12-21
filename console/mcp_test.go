@@ -4,8 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestReadMCPStartReadsTheBridgeAnswer(t *testing.T) {
@@ -33,7 +31,7 @@ func TestMCPCardStartsWithTheGPUOff(t *testing.T) {
 	a := fakeApp(t)
 	stateIdle(a)
 	a.access.MCPUp = false
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if !hasTextPart(tt, "可选：配置 local_tailscale_ip") || hasTextPart(tt, "没在运行") {
 		t.Fatalf("the MCP card should say it is optional, not a fault; texts %q", tt.Texts())
 	}
@@ -84,7 +82,7 @@ func TestMCPStartFailureShowsItsReasonAndOffersRetry(t *testing.T) {
 	if last := a.logs[len(a.logs)-1]; !strings.Contains(last, "端口 3426 被其他程序占用") {
 		t.Errorf("the log lacks the reason: %q", last)
 	}
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if !hasTextPart(tt, "手动启动没成功：端口 3426 被其他程序占用") {
 		t.Errorf("the card lacks the failure reason; texts %q", tt.Texts())
 	}
@@ -113,7 +111,7 @@ func TestMCPStartSuccessClearsTheFailure(t *testing.T) {
 	if a.mcpStartErr != "" || a.mcpStarting {
 		t.Fatalf("success left starting=%v err=%q", a.mcpStarting, a.mcpStartErr)
 	}
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if hasTextPart(tt, "旧的失败原因") {
 		t.Error("the old failure is still on the card")
 	}
