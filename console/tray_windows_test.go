@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -16,6 +18,14 @@ import (
 func TestMain(m *testing.M) {
 	if os.Getenv("COLAB_YOGA_TRAY_LIFECYCLE_TEST") == "1" {
 		os.Exit(checkTrayLifecycle())
+	}
+	switch file := os.Getenv("COLAB_YOGA_KEEPER_PID_FILE"); os.Getenv("COLAB_YOGA_KEEPER_TEST") {
+	case "console":
+		os.Exit(quitLeavingKeeper(file))
+	case "keeper":
+		_ = os.WriteFile(file, []byte(strconv.Itoa(os.Getpid())), 0o644)
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -73,5 +83,58 @@ func TestTrayRemovedOnQuit(t *testing.T) {
 	hideWindow(cmd)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("native tray lifecycle: %v\n%s", err, output)
+	}
+}
+
+// quitLeavingKeeper is a console that starts its keeper, as Bridge.SpawnKeeper does, and
+// quits from its native loop once the keeper runs.
+func quitLeavingKeeper(pidFile string) int {
+	keeper := exec.Command(os.Args[0])
+	keeper.Env = append(os.Environ(), "COLAB_YOGA_KEEPER_TEST=keeper")
+	mygo.App.WhenReady(func() {
+		if err := startDetached(keeper); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		go func() {
+			for i := 0; i < 100 && !fileExists(pidFile); i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			mygo.RunOnMain(mygo.App.Quit)
+		}()
+	})
+	if err := mygo.App.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// The keeper holds the GPU after the console is gone: whatever MyGo does with the process as
+// the app quits (a job object that takes its children along, say) must not reach it.
+func TestKeeperOutlivesTheConsole(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(t.TempDir(), "keeper.pid")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	console := exec.CommandContext(ctx, exe)
+	console.Env = append(os.Environ(), "COLAB_YOGA_KEEPER_TEST=console", "COLAB_YOGA_KEEPER_PID_FILE="+pidFile)
+	hideWindow(console)
+	if output, err := console.CombinedOutput(); err != nil {
+		t.Fatalf("console: %v\n%s", err, output)
+	}
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("the keeper never ran: %v", err)
+	}
+	pid, _ := strconv.Atoi(string(b))
+	time.Sleep(500 * time.Millisecond)
+	if !pidAlive(pid) {
+		t.Fatal("the keeper went with the console")
+	}
+	if p, err := os.FindProcess(pid); err == nil {
+		_ = p.Kill()
 	}
 }

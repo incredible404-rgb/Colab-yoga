@@ -26,8 +26,8 @@ func fakeApp(t *testing.T) *App {
 	// test straddling a second boundary see them roll. Tests that need time to pass set their own.
 	clock := time.Now()
 	a.now = func() time.Time { return clock }
-	a.tsURL = "http://qwen.example.ts.net:443"
-	a.mcpRoot = `C:\Users\example\Documents\Work`
+	a.tsURL.Set("http://qwen.example.ts.net:443")
+	a.mcpRoot.Set(`C:\Users\example\Documents\Work`)
 	a.serverURL = "https://abcdef.gradio.invalid"
 	a.acct = Account{Known: true, LoggedIn: true, Email: "someone@gmail.com", Balance: 2795.70, Burn: 10.05,
 		Active: 1, Endpoint: "gpu-g4-s-asso1c0-3i88lxeiohgl5", Accel: "G4"}
@@ -53,7 +53,7 @@ func fakeApp(t *testing.T) *App {
 
 func TestDashboardShowsWhatMatters(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	for _, want := range []string{"算力账单", "当前模型", "2,795.70 CU", "10.05 CU/h", "01:19:50", "13.4 CU",
 		"Gemma-4-31B (ARA Heretic Q8_0)", "已连通", "新加坡 asso1", "后台保活运行中：关掉这个窗口也不影响 GPU"} {
 		if !hasTextPart(tt, want) {
@@ -65,7 +65,7 @@ func TestDashboardShowsWhatMatters(t *testing.T) {
 func TestControlsFitTheWindow(t *testing.T) {
 	for _, size := range [][2]int{{1440, 900}, {1000, 660}, {1024, 640}, {1920, 1080}} {
 		a := fakeApp(t)
-		tt := ui.NewTesterWith(a.view, size[0], size[1], ui.TesterOptions{Dark: true})
+		tt := show(t, a, size[0], size[1])
 		for _, label := range []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放", "日志", "切换模型 ▾", "卸载", "仪表盘", "连接", "账号", "切换到浅色"} {
 			r, ok := tt.Find(label)
 			if ok && r.W == 0 && r.Y >= float32(size[1]) {
@@ -80,7 +80,7 @@ func TestControlsFitTheWindow(t *testing.T) {
 
 func TestSwitchAsksFirst(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if err := tt.Click("切换到 Qwen3.8-Flash-Next (Huihui v2)"); err != nil {
 		t.Fatal(err)
 	}
@@ -101,12 +101,12 @@ func TestSwitchAsksFirst(t *testing.T) {
 
 func TestReleaseAsksFirst(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if err := tt.Click("释放"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.askRelease || a.releasing {
-		t.Fatalf("release must ask first: ask=%v releasing=%v", a.askRelease, a.releasing)
+	if !a.askRelease.Peek() || a.releasing {
+		t.Fatalf("release must ask first: ask=%v releasing=%v", a.askRelease.Peek(), a.releasing)
 	}
 }
 
@@ -217,7 +217,7 @@ func TestNoStudioOrMultimodalLeft(t *testing.T) {
 	a := fakeApp(t)
 	for _, page := range []string{"dashboard", "connection"} {
 		a.page = page
-		tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+		tt := show(t, a, 1440, 900)
 		for _, gone := range []string{"创作工作室", "旧版", "ComfyUI", "MiniMax", "EasyColab"} {
 			if hasTextPart(tt, gone) {
 				t.Errorf("%s page still mentions %q", page, gone)
@@ -233,7 +233,7 @@ func TestBindingShowsCodeInputAndCancels(t *testing.T) {
 	a := fakeApp(t)
 	a.acct.LoggedIn = false
 	a.connected, a.status, a.acct.Active = false, nil, 0
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	// With no account bound the window is the sign-in page alone: no rail, no top-bar actions.
 	if !hasTextPart(tt, "用 Google 账号登录") || hasTextPart(tt, "仪表盘") || hasTextPart(tt, "释放") {
 		t.Fatalf("no sign-in page; texts %q", tt.Texts())
@@ -248,14 +248,14 @@ func TestBindingShowsCodeInputAndCancels(t *testing.T) {
 	if err := tt.Click("取消"); err != nil {
 		t.Fatal(err)
 	}
-	if a.binding || a.authCode != "" {
+	if a.binding || a.authCode.Peek() != "" {
 		t.Error("cancel must leave binding mode and drop the code")
 	}
 }
 
 func TestLogoutAsksFirst(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	// The account sits at the foot of the rail; signing out is in its menu and asks there.
 	if err := tt.Click("账号"); err != nil {
 		t.Fatal(err)
@@ -264,18 +264,18 @@ func TestLogoutAsksFirst(t *testing.T) {
 		t.Fatalf("%v; menu %q", err, tt.Menu())
 	}
 	tt.Frame()
-	if !a.askLogout || !hasTextPart(tt, "确认退出") {
-		t.Fatalf("logout must ask first: ask=%v texts %q", a.askLogout, tt.Texts())
+	if !a.askLogout.Peek() || !hasTextPart(tt, "确认退出") {
+		t.Fatalf("logout must ask first: ask=%v texts %q", a.askLogout.Peek(), tt.Texts())
 	}
 }
 
 func TestUnloadAsksFirst(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if err := tt.Click("卸载"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.askUnload {
+	if !a.askUnload.Peek() {
 		t.Fatal("unload must ask first")
 	}
 	if !hasTextPart(tt, "GPU 仍在计费") {
@@ -321,7 +321,7 @@ func TestOfflineAndRegion(t *testing.T) {
 	a := fakeApp(t)
 	a.connected, a.status, a.acct.Active, a.acct.Burn = false, nil, 0, 0
 	a.access = Access{At: time.Now(), Llama: LlamaProbe{Err: "超时"}}
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	for _, want := range []string{"没有实例 · 不计费", "未计费", "还没有实例", "唤醒 G4"} {
 		if !hasTextPart(tt, want) {
 			t.Errorf("offline view lacks %q; texts %q", want, tt.Texts())
@@ -364,7 +364,7 @@ func TestSnapshots(t *testing.T) {
 		{"dashboard_dark_1920", 1920, 1080, nil},
 		{"connection_dark_1440", 1440, 900, func(a *App) { a.page = "connection" }},
 		{"logs_dark_1440", 1440, 900, func(a *App) { a.logsOpen = true }},
-		{"switch_dialog_dark", 1440, 900, func(a *App) { a.switchTarget, a.askSwitch = "qwen38-huihui-v2", true }},
+		{"switch_dialog_dark", 1440, 900, func(a *App) { a.switchTarget = "qwen38-huihui-v2"; a.askSwitch.Set(true) }},
 		{"loading_dark_1440", 1440, 900, func(a *App) {
 			a.switching = "qwen38-huihui-v2"
 			a.status.IsLoading, a.status.TaskProgress, a.status.TaskMessage = true, 0.46, "并发下载进度: 46% (49.1 / 107.1 GiB)，均速 3135 MB/s"
@@ -393,11 +393,13 @@ func TestSnapshots(t *testing.T) {
 		{"state4_nomodel_dark_1024", 1024, 640, stateNoModel},
 		{"state4_picker_dark_1024", 1024, 640, func(a *App) {
 			stateNoModel(a)
-			a.lastModel, a.pickID, a.pickOpen = "gemma4-31b", "gemma4-31b", true
+			a.lastModel, a.pickID = "gemma4-31b", "gemma4-31b"
+			a.pickOpen.Set(true)
 		}},
 		{"state4_picker_light_1024", 1024, 640, func(a *App) {
 			stateNoModel(a)
-			a.themeName, a.lastModel, a.pickID, a.pickOpen = "light", "gemma4-31b", "qwen38-huihui-v2", true
+			a.themeName, a.lastModel, a.pickID = "light", "gemma4-31b", "qwen38-huihui-v2"
+			a.pickOpen.Set(true)
 		}},
 		{"state5_loading_dark_1024", 1024, 640, stateLoading},
 		{"state6_online_dark_1024", 1024, 640, nil},
@@ -411,8 +413,8 @@ func TestSnapshots(t *testing.T) {
 		{"signin_light_1024", 1024, 640, func(a *App) { stateIdle(a); a.acct.LoggedIn = false; a.themeName = "light" }},
 		{"signin_code_dark_1024", 1024, 640, func(a *App) { stateIdle(a); a.acct.LoggedIn = false; a.binding = true }},
 		{"connection_dark_1024", 1024, 640, func(a *App) { a.page = "connection" }},
-		{"confirm_unload_dark_1024", 1024, 900, func(a *App) { a.askUnload = true }},
-		{"confirm_logout_dark_1024", 1024, 640, func(a *App) { a.askLogout = true }},
+		{"confirm_unload_dark_1024", 1024, 900, func(a *App) { a.askUnload.Set(true) }},
+		{"confirm_logout_dark_1024", 1024, 640, func(a *App) { a.askLogout.Set(true) }},
 		{"mcp_failed_dark_1024", 1024, 640, func(a *App) {
 			stateIdle(a)
 			a.mcpStartErr = "端口 3426 被其他程序占用"
@@ -427,11 +429,11 @@ func TestSnapshots(t *testing.T) {
 		if s.setup != nil {
 			s.setup(a)
 		}
-		tt := ui.NewTesterWith(a.view, s.w, s.h, ui.TesterOptions{Dark: a.themeName != "light"})
+		tt := show(t, a, s.w, s.h)
 		tt.Frame()
 		tt.Advance(2 * time.Second) // let the cards finish arriving
 		if s.name == "mcp_failed_dark_1024" || s.name == "mcp_starting_dark_1024" {
-			tt.Scroll(float32(s.w-100), float32(s.h-100), 0, 700)
+			tt.Scroll(ui.Point{X: float32(s.w - 100), Y: float32(s.h - 100)}, 0, 700)
 			tt.Advance(600 * time.Millisecond)
 		}
 		f, err := os.Create(filepath.Join(dir, s.name+".png"))
@@ -457,18 +459,18 @@ func TestIdleWindowIsStill(t *testing.T) {
 		a.now = func() time.Time { return clock }
 		a.applyStatus(a.status)
 		a.page = page
-		tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
-		if !tt.FramePending() {
+		tt := show(t, a, 1440, 900)
+		if !tt.moving() {
 			t.Errorf("%s: the cards should be arriving on the first frames", page)
 		}
 		tt.Advance(3 * time.Second)
-		if tt.FramePending() {
+		if tt.moving() {
 			t.Errorf("%s: an idle window keeps drawing frames", page)
 		}
 		clock = clock.Add(time.Second) // the second hand: one redraw, one short roll, then still
 		tt.Frame()
 		tt.Advance(2 * time.Second)
-		if tt.FramePending() {
+		if tt.moving() {
 			t.Errorf("%s: the per-second tick keeps drawing frames", page)
 		}
 	}
@@ -476,19 +478,55 @@ func TestIdleWindowIsStill(t *testing.T) {
 	clock := time.Now()
 	a.now = func() time.Time { return clock }
 	a.applyStatus(a.status)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	tt.Advance(3 * time.Second)
 	a.waking = true
 	tt.Frame()
 	tt.Advance(time.Second)
-	if !tt.FramePending() {
+	if !tt.moving() {
 		t.Error("the status light should pulse while waking")
 	}
 	a.waking = false
 	tt.Frame()
 	tt.Advance(time.Second)
-	if tt.FramePending() {
+	if tt.moving() {
 		t.Error("the pulse must stop once the job is done")
+	}
+}
+
+// TestEveryStateComesToRest: whatever a session goes through, on either page, the window is
+// still a few seconds later unless a job runs, and going from any state to the next leaves
+// nothing moving behind.
+func TestEveryStateComesToRest(t *testing.T) {
+	states := []struct {
+		name  string
+		setup func(a *App)
+		job   bool
+	}{
+		{"online", func(*App) {}, false}, {"loading", stateLoading, true}, {"no model", stateNoModel, false},
+		{"idle", stateIdle, false}, {"waking", stateWaking, true}, {"wake failed", stateWakeFailed, false},
+		{"lost", stateLost, true}, {"online again", func(*App) {}, false},
+		{"waking anew", stateWaking, true}, {"idle again", stateIdle, false},
+		{"local MCP failed", func(a *App) { stateIdle(a); a.mcpStartErr = "端口 3426 被其他程序占用" }, false},
+		{"library open", func(a *App) { stateNoModel(a); a.pickID = "gemma4-31b"; a.pickOpen.Set(true) }, false},
+		{"release asked", func(a *App) { a.askRelease.Set(true) }, false},
+	}
+	for _, page := range []string{"dashboard", "connection"} {
+		for _, width := range []int{1024, 1440} {
+			a := fakeApp(t)
+			tt := show(t, a, width, 800)
+			for _, st := range states {
+				fresh := fakeApp(t)
+				a.status, a.connected, a.acct, a.access, a.keeper, a.hist = fresh.status, true, fresh.acct, fresh.access, fresh.keeper, fresh.hist
+				a.serverURL, a.switching, a.waking, a.wakeErr, a.mcpStartErr, a.page = fresh.serverURL, "", false, "", "", page
+				st.setup(a)
+				tt.Frame()
+				tt.Advance(4 * time.Second)
+				if tt.moving() != st.job {
+					t.Errorf("%s @%d, %s: moving=%v, want %v", page, width, st.name, tt.moving(), st.job)
+				}
+			}
+		}
 	}
 }
 
@@ -497,7 +535,7 @@ func TestIdleWindowIsStill(t *testing.T) {
 // comes to rest.
 func TestMotionKeepsControlsUsable(t *testing.T) {
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	tt.Advance(2 * time.Second)
 	if err := tt.Click("连接"); err != nil {
 		t.Fatal(err)
@@ -520,18 +558,48 @@ func TestMotionKeepsControlsUsable(t *testing.T) {
 		t.Fatalf("drawer controls must work while it opens: %v", err)
 	}
 	tt.Advance(3 * time.Second)
-	if a.logsOpen || tt.FramePending() {
-		t.Errorf("logs %v, frames still pending %v", a.logsOpen, tt.FramePending())
+	if a.logsOpen || tt.moving() {
+		t.Errorf("logs %v, frames still pending %v", a.logsOpen, tt.moving())
 	}
 }
 
-func TestPaletteBlendEnds(t *testing.T) {
-	if blendPalette(0) != darkPalette || blendPalette(1) != lightPalette {
+// TestLessMotionIsStill: with the desktop asking for less motion a job shows without a pulse
+// or a sweep, cards are at their place at once, and a switch of theme still fades.
+func TestLessMotionIsStill(t *testing.T) {
+	a := fakeApp(t)
+	stateWaking(a)
+	tt := show(t, a, 1440, 900)
+	tt.SetReduceMotion(true)
+	tt.Advance(time.Second)
+	if tt.moving() {
+		t.Error("a wake must not pulse or sweep under less motion")
+	}
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	at, ok := tt.Find("云端实例")
+	tt.Advance(2 * time.Second)
+	if rest, _ := tt.Find("云端实例"); !ok || at != rest {
+		t.Errorf("the cards must not rise: %+v, then %+v", at, rest)
+	}
+	if err := tt.Click("切换到浅色"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(fadeTheme.Duration / 3)
+	if c, d, l := tt.Image().RGBAAt(700, 895), darkPalette.Bg, lightPalette.Bg; c.R == d.R || c.R == l.R {
+		t.Errorf("the theme must fade, not jump: #%02X%02X%02X", c.R, c.G, c.B)
+	}
+}
+
+func TestColorsBlendBetweenTheThemes(t *testing.T) {
+	if between(pal.Bg, 0) != darkPalette.Bg || between(pal.Bg, 1) != lightPalette.Bg {
 		t.Error("the blend must land exactly on each theme")
 	}
-	mid := blendPalette(0.5)
-	if mid.Bg == darkPalette.Bg || mid.Bg == lightPalette.Bg {
+	if mid := between(pal.Bg, 0.5); mid == darkPalette.Bg || mid == lightPalette.Bg {
 		t.Error("halfway should be between the two")
+	}
+	if half := between(pal.Danger.Alpha(0.5), 0); half != darkPalette.Danger.Alpha(0.5) {
+		t.Errorf("a tint keeps its strength: %+v", half)
 	}
 }
 
@@ -542,13 +610,13 @@ func TestMotionSnapshots(t *testing.T) {
 	if dir == "" {
 		t.Skip("set SNAP_DIR to write screenshots")
 	}
-	save := func(tt *ui.Tester, name string) {
+	save := func(tt *window, name string) {
 		f, _ := os.Create(filepath.Join(dir, name+".png"))
 		_ = png.Encode(f, tt.Image())
 		f.Close()
 	}
 	a := fakeApp(t)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	tt.Advance(160 * time.Millisecond)
 	save(tt, "mid_arrive_160ms")
 	tt.Advance(3 * time.Second)
@@ -571,12 +639,12 @@ func TestMotionSnapshots(t *testing.T) {
 	b := fakeApp(t)
 	b.switching = "qwen38-huihui-v2"
 	b.status.IsDownloading, b.status.TaskProgress, b.status.TaskMessage = true, 0, "正在准备下载…"
-	tt2 := ui.NewTesterWith(b.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt2 := show(t, b, 1440, 900)
 	tt2.Advance(1200 * time.Millisecond)
 	save(tt2, "mid_loading_sweep")
 }
 
-func hasTextPart(tt *ui.Tester, part string) bool {
+func hasTextPart(tt *window, part string) bool {
 	for _, s := range tt.Texts() {
 		if strings.Contains(s, part) {
 			return true

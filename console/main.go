@@ -44,7 +44,7 @@ func main() {
 
 func (a *App) makeTray() {
 	item := func(label string, fn func()) *mygo.MenuItem {
-		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { fn() }}
+		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { a.apply(fn) }}
 	}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		item("打开 Colab-yoga", a.showWindow),
@@ -53,7 +53,8 @@ func (a *App) makeTray() {
 		item("释放全部实例…", func() {
 			// Never release from the tray directly: show the window and its confirmation.
 			a.showWindow()
-			a.page, a.askRelease = "dashboard", true
+			a.page = "dashboard"
+			a.askRelease.Set(true)
 		}),
 		mygo.Separator(),
 		item("退出（GPU 由后台保活照常管理）", func() { mygo.App.Quit() }),

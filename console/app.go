@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // Account is what colab_bridge auth_status reports (official Colab ledger).
@@ -27,7 +28,13 @@ const histLen = 48
 // App holds the console's state. The view reads it on the main thread; background
 // work changes it only through apply. The window comes and goes (closing it destroys it
 // to give its memory back; the tray brings it back) while App and its loop keep running.
+//
+// The view runs once per window and what it made follows signals. The state here is plain
+// Go values with one signal, rev, that says some of it changed: bindings read it through
+// follow, and only those whose value differs redraw. What a widget writes itself (the text
+// of a field, whether a question is open) is a signal of its own.
 type App struct {
+	rev    *ui.Signal[int]
 	live   bool         // running under mygo (false in tests)
 	win    *mygo.Window // nil while only the tray icon shows
 	tray   *mygo.Tray
@@ -37,18 +44,19 @@ type App struct {
 	bridge *Bridge
 
 	// persisted (settings.json)
-	serverURL, tsURL, mcpURL, mcpRoot string
-	catalog                           []Model // from colab_kernel_runners.json
-	catalogSig                        runnersSig
-	gpu                               string
-	idleMin                           int
-	themeName                         string // "dark" | "light"
-	ctxK                              int
-	hfToken                           string
+	serverURL              string
+	tsURL, mcpURL, mcpRoot *ui.Signal[string] // edited in place on the connection page
+	catalog                []Model            // from colab_kernel_runners.json
+	catalogSig             runnersSig
+	gpu                    string
+	idleMin                int
+	themeName              string // "dark" | "light"
+	ctxK                   int
+	hfToken                string
 
 	// live
 	page              string // "dashboard" | "connection"
-	navWidth          float32
+	navWidth          *ui.Signal[float32]
 	connected         bool
 	failures          int
 	status            *Status
@@ -66,17 +74,17 @@ type App struct {
 	logsOpen          bool
 	logsAlert         bool
 	waking            bool
-	mcpStarting       bool      // a manual start of the local MCP is in flight
-	mcpStartErr       string    // why the last manual start failed; cleared by the next start or a success
-	wakeAt            time.Time // when the wake in flight began
-	redeploying       bool      // the wake in flight reuses a runtime that was already assigned
-	wakeStage         int       // index into wakeStages
-	wakeLine          string    // the bridge's latest line, as the card shows it
-	wakeErr           string    // why the last wake failed: shown until the next wake, a connection, or dismissed
-	switchAt          time.Time // when this console asked for the model being loaded
-	lastModel         string    // the model loaded last time: what the load button offers first
-	pickOpen          bool      // the load button's library is open
-	pickID            string    // the model chosen in it
+	mcpStarting       bool             // a manual start of the local MCP is in flight
+	mcpStartErr       string           // why the last manual start failed; cleared by the next start or a success
+	wakeAt            time.Time        // when the wake in flight began
+	redeploying       bool             // the wake in flight reuses a runtime that was already assigned
+	wakeStage         int              // index into wakeStages
+	wakeLine          string           // the bridge's latest line, as the card shows it
+	wakeErr           string           // why the last wake failed: shown until the next wake, a connection, or dismissed
+	switchAt          time.Time        // when this console asked for the model being loaded
+	lastModel         string           // the model loaded last time: what the load button offers first
+	pickOpen          *ui.Signal[bool] // the load button's library is open
+	pickID            string           // the model chosen in it
 	discovering       bool
 	switching         string // model id being loaded
 	releasing         bool
@@ -84,22 +92,22 @@ type App struct {
 	idleWarned        bool
 	lastDiscover      time.Time
 	lastKeeperSpawn   time.Time
-	urlDraft          string
-	askRelease        bool
-	askSwitch         bool
-	askUnload         bool
+	urlDraft          *ui.Signal[string]
+	askRelease        *ui.Signal[bool]
+	askSwitch         *ui.Signal[bool]
+	askUnload         *ui.Signal[bool]
 	switchTarget      string
-	binding           bool   // waiting for the Google authorization code
-	skipSignIn        bool   // the sign-in page was passed by for now: the console shows with no account bound
-	authCode          string // pasted code; cleared right after use, never logged
-	tokenStale        bool   // a control call was refused; the next discover refreshes the token
+	binding           bool               // waiting for the Google authorization code
+	skipSignIn        bool               // the sign-in page was passed by for now: the console shows with no account bound
+	authCode          *ui.Signal[string] // pasted code; cleared right after use, never logged
+	tokenStale        bool               // a control call was refused; the next discover refreshes the token
 	authBusy          bool
-	askLogout         bool
-	toast             string
+	askLogout         *ui.Signal[bool]
+	toast             string   // waits here for a window to show it
+	toasts            int      // counts them, so that the view hears of each
 	toastUndo         func()   // with it, the toast carries an Undo button
 	clip              string   // last text copied (tests read it)
 	opened            []string // URLs and folders handed to the shell (tests read it)
-	toastAt           time.Time
 	inflight          sync.Map
 	tick              int
 	now               func() time.Time
@@ -113,23 +121,28 @@ type App struct {
 
 func newApp(p Paths) *App {
 	a := &App{paths: p, set: &Settings{path: p.Settings}, server: newServer(p.Token), bridge: &Bridge{p: p},
-		page: "dashboard", navWidth: 280, now: time.Now}
+		page: "dashboard", now: time.Now, rev: ui.NewSignal(0), navWidth: ui.NewSignal(float32(280)),
+		tsURL: ui.NewSignal(""), mcpURL: ui.NewSignal(""), mcpRoot: ui.NewSignal(""),
+		urlDraft: ui.NewSignal(""), authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
+		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
+		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false)}
 	m := a.set.Load()
 	a.serverURL = str(m, "colabServerURL", "")
-	a.tsURL = str(m, "accessTailscaleURL", "")
+	a.tsURL.Set(str(m, "accessTailscaleURL", ""))
 	a.reloadCatalog() // also fills an empty access address from the runners
-	a.mcpURL = str(m, "accessMcpURL", "http://127.0.0.1:3426")
-	a.mcpRoot = str(m, "accessMcpRoot", "")
-	if a.mcpRoot == "" {
-		a.mcpRoot = defaultMcpRoot(homeDir())
+	a.mcpURL.Set(str(m, "accessMcpURL", "http://127.0.0.1:3426"))
+	root := str(m, "accessMcpRoot", "")
+	if root == "" {
+		root = defaultMcpRoot(homeDir())
 	}
+	a.mcpRoot.Set(root)
 	a.gpu = str(m, "wakeGPUChoiceV2", "G4")
 	a.idleMin = int(num(m, "idleTimeoutMinutes", 30))
 	a.themeName = str(m, "consoleTheme", "dark")
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
-	a.urlDraft = a.serverURL
+	a.urlDraft.Set(a.serverURL)
 	a.keeper = readKeeper(p.Keeper)
 	a.ledger = readLedger(p.Ledger)
 	return a
@@ -141,8 +154,8 @@ func (a *App) setVersion(v string) {
 	a.loadUpdate(a.set.Load())
 }
 
-// apply runs fn on the main thread and redraws the window if one shows (directly in
-// tests, which have no main loop).
+// apply runs fn on the main thread and has the window, if one shows, follow what it
+// changed (directly in tests, which have no main loop and say themselves what changed).
 func (a *App) apply(fn func()) {
 	if !a.live {
 		fn()
@@ -150,10 +163,36 @@ func (a *App) apply(fn func()) {
 	}
 	mygo.RunOnMain(func() {
 		fn()
-		if a.win != nil {
-			a.win.Invalidate()
-		}
+		a.redraw()
 	})
+}
+
+// redraw has the window follow the state, on the main thread. Only the tray icon showing,
+// there is nothing to redraw.
+func (a *App) redraw() {
+	if a.win != nil {
+		a.win.Update(a.changed)
+	}
+}
+
+// changed tells what the view made that the state changed.
+func (a *App) changed() { a.rev.Update(func(n int) int { return n + 1 }) }
+
+// follow makes fn, which derives a value from the state, one that a binding runs again as
+// the state changes.
+func (a *App) follow[T any](fn func() T) func() T {
+	return func() T {
+		a.rev.Get()
+		return fn()
+	}
+}
+
+// on makes fn, which changes the state, an event handler of the view.
+func (a *App) on(fn func()) func() {
+	return func() {
+		fn()
+		a.changed()
+	}
 }
 
 // once runs fn in the background unless a run with the same name is still going.
@@ -179,8 +218,15 @@ func (a *App) logf(format string, args ...any) {
 }
 
 func (a *App) flash(msg string) {
-	a.toast, a.toastAt = msg, a.now()
+	a.say(msg, nil)
 	a.logf("%s", msg)
+}
+
+// say shows msg as a toast, with an Undo button when undo is given. With the window closed
+// it waits for the next one.
+func (a *App) say(msg string, undo func()) {
+	a.toast, a.toastUndo = msg, undo
+	a.toasts++
 }
 
 // ─── Background loop ──────────────────────────────────────────────────────────
@@ -254,8 +300,8 @@ func (a *App) secondHand() {
 	t := time.NewTicker(time.Second)
 	for range t.C {
 		mygo.RunOnMain(func() {
-			if a.win != nil && (a.connected && a.status != nil || a.waking) {
-				a.win.Invalidate()
+			if a.connected && a.status != nil || a.waking {
+				a.redraw()
 			}
 		})
 	}
@@ -435,7 +481,8 @@ func (a *App) startBinding() {
 				a.flash("生成授权链接失败：" + msg)
 				return
 			}
-			a.binding, a.authCode = true, ""
+			a.binding = true
+			a.authCode.Set("")
 			a.openURL(u)
 			a.flash("已在浏览器打开 Google 授权页，授权后把页面上的授权码粘贴回来")
 		})
@@ -443,8 +490,8 @@ func (a *App) startBinding() {
 }
 
 func (a *App) submitAuthCode() {
-	code := strings.TrimSpace(a.authCode)
-	a.authCode = ""
+	code := strings.TrimSpace(a.authCode.Peek())
+	a.authCode.Set("")
 	if code == "" || a.authBusy {
 		return
 	}
@@ -514,7 +561,7 @@ func (a *App) refreshAccess() {
 	var ts, mcp string
 	var epoch uint64
 	done := make(chan struct{})
-	a.apply(func() { ts, mcp, epoch = a.tsURL, a.mcpURL, a.accessEpoch; close(done) })
+	a.apply(func() { ts, mcp, epoch = a.tsURL.Peek(), a.mcpURL.Peek(), a.accessEpoch; close(done) })
 	<-done
 	acc := probeAccess(ts, mcp)
 	a.apply(func() { a.applyAccess(epoch, acc) })
@@ -598,7 +645,8 @@ func (a *App) setServerURL(u string, byUser bool) {
 	if u == a.serverURL {
 		return
 	}
-	a.serverURL, a.urlDraft, a.failures = u, u, 0
+	a.serverURL, a.failures = u, 0
+	a.urlDraft.Set(u)
 	if u == "" {
 		a.connected = false
 	}
@@ -677,7 +725,7 @@ func (a *App) touch() {
 	})
 }
 
-func (a *App) openWeb() { a.openURL(a.tsURL) }
+func (a *App) openWeb() { a.openURL(a.tsURL.Peek()) }
 
 func (a *App) openFolder(path string) { a.openURL(path) }
 
@@ -880,8 +928,9 @@ func (a *App) setTheme(name string) {
 }
 
 func (a *App) saveAccessURLs() {
-	a.tsURL = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(a.tsURL), "/"), "/v1")
-	_ = a.set.Set(map[string]any{"accessTailscaleURL": a.tsURL, "accessMcpURL": a.mcpURL, "accessMcpRoot": a.mcpRoot})
+	ts := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(a.tsURL.Peek()), "/"), "/v1")
+	a.tsURL.Set(ts)
+	_ = a.set.Set(map[string]any{"accessTailscaleURL": ts, "accessMcpURL": a.mcpURL.Peek(), "accessMcpRoot": a.mcpRoot.Peek()})
 	a.once("access", a.refreshAccess)
 }
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -94,90 +95,113 @@ func (a *App) wakeElapsed() string {
 }
 
 // stageTrack draws a job's stages in a row: those done ticked, the one running ringed with
-// a pulse and a band of light on the line to the next, the rest hollow. With failed, the
-// current stage is where the job stopped. Pulse and band draw from Draw, which repaints
-// without running the view, and only while the job runs.
-func stageTrack(c *ui.Context, p Palette, key string, names []string, cur int, failed bool) ui.Element {
-	return ui.Row(c.Key(key)).Gap(10).AlignItems(ui.Center).Transition(liveMotion).Children(func() {
+// a pulse and a band of light on the line to the next, the rest hollow. While failed says
+// so, the current stage is where the job stopped. Pulse and band draw from Draw, which
+// repaints without running a binding, and only while the job runs.
+func (a *App) stageTrack(names []string, cur func() int, failed func() bool) {
+	ui.Row().Style(s.Gap(10), s.Align(s.Center), liveMotion).Children(func() {
 		for i, name := range names {
-			done, on := i < cur, i == cur
-			ui.Row(c.Key(name)).Gap(8).AlignItems(ui.Center).Children(func() {
-				stageNode(c, p, i+1, done, on, failed && on)
-				col, weight := p.Text3, 500
-				switch {
-				case on && failed:
-					col, weight = p.Danger, 650
-				case on:
-					col, weight = p.Text, 650
-				case done:
-					col = p.Text
+			at := func() stage {
+				switch c := cur(); {
+				case i < c:
+					return stageDone
+				case i == c && failed():
+					return stageFailed
+				case i == c:
+					return stageRunning
 				}
-				t := ui.Text(c, name).FontSize(13).FontWeight(weight).NoWrap()
-				t.TextColor(t.AnimateColor("c", col, fadeColor))
+				return stageAhead
+			}
+			current := a.follow(func() bool { return at() == stageRunning || at() == stageFailed })
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				a.stageNode(i+1, at)
+				words(name, 13, a.follow(func() s.Color {
+					switch at() {
+					case stageFailed:
+						return pal.Danger
+					case stageAhead:
+						return pal.Text3
+					}
+					return pal.Text
+				}), s.FontWeight(500), s.When(current, s.FontWeight(650)), s.NoWrap(true), colorMotion)
 			})
 			if i == len(names)-1 {
 				continue
 			}
-			line := ui.Box(c.Key(name + "-line")).Grow(1).Shrink(1).MinWidth(10).Height(2)
-			col := p.BorderStrong
-			if done {
-				col = p.Success
-			}
-			lc := line.AnimateColor("c", col, fadeColor)
-			flow, band := on && !failed, p.Warning
+			line := ui.Box().Style(s.Grow(1), s.Shrink(1), s.MinWidth(10), s.Height(2))
+			a.redrawOn(line, at)
+			track := tone(line, a.follow(func() s.Color {
+				if at() == stageDone {
+					return pal.Success
+				}
+				return pal.BorderStrong
+			}))
+			light := steady(line, pal.Warning)
 			line.Draw(func(pt *ui.Painter, r ui.Rect) {
-				pt.Fill(r, lc, 1)
-				if flow {
-					sweep(pt, r, band, 1)
+				pt.Fill(r, track(), 1)
+				if at() == stageRunning {
+					sweep(pt, r, light(), 1)
 				}
 			})
 		}
 	})
 }
+
+// stage is where one stage of a job stands.
+type stage int
+
+const (
+	stageAhead stage = iota
+	stageRunning
+	stageDone
+	stageFailed
+)
 
 // tickMark draws the tick of what is done. (Painter.Line draws only level and upright
 // lines; what slants is a polyline.)
-func tickMark(c *ui.Context, col ui.Color) ui.Element {
-	return ui.Box(c).Size(12, 12).Draw(func(pt *ui.Painter, r ui.Rect) {
-		pt.StrokePolyline([][2]float32{{r.X + 1.8, r.Y + 6.4}, {r.X + 4.8, r.Y + 9.4}, {r.X + 10.4, r.Y + 2.8}}, 1.8, col)
+func tickMark(col s.Color) {
+	el := ui.Box().Style(s.Size(12))
+	now := steady(el, col)
+	el.Draw(func(pt *ui.Painter, r ui.Rect) {
+		pt.StrokePolyline([][2]float32{{r.X + 1.8, r.Y + 6.4}, {r.X + 4.8, r.Y + 9.4}, {r.X + 10.4, r.Y + 2.8}}, 1.8, now())
 	})
 }
 
-func stageNode(c *ui.Context, p Palette, n int, done, on, failed bool) {
+var stageLooks = [...]s.Attr{
+	stageAhead:   s.Of(s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Background(pal.Success.Alpha(0))),
+	stageRunning: s.Of(s.BorderWidth(2), s.BorderColor(pal.Warning), s.Background(pal.Success.Alpha(0))),
+	stageDone:    s.Of(s.BorderWidth(1), s.BorderColor(s.Transparent), s.Background(pal.Success.Alpha(0.18))),
+	stageFailed:  s.Of(s.BorderWidth(2), s.BorderColor(pal.Danger), s.Background(pal.Success.Alpha(0))),
+}
+
+func (a *App) stageNode(n int, at func() stage) {
 	const d = 22
-	bg, border, fg, width := ui.Transparent, p.BorderStrong, p.Muted, float32(1)
-	switch {
-	case failed:
-		border, fg, width = p.Danger, p.Danger, 2
-	case on:
-		border, fg, width = p.Warning, p.Warning, 2
-	case done:
-		bg, border, fg = p.Success.Alpha(0.18), ui.Transparent, p.Success
-	}
-	node := ui.Box(c).Size(d, d).Radius(d/2).Justify(ui.Center).AlignItems(ui.Center).
-		Background(bg).Border(width, border).Transition(colorMotion)
-	node.Children(func() {
-		if on && !failed {
-			ring := p.Warning
-			ui.Box(c.Key("pulse")).Absolute().Fill().IgnoreInput(true).Draw(func(pt *ui.Painter, r ui.Rect) {
-				if pt.Preferences().ReduceMotion {
-					return
-				}
-				pt.AnimationFrameRate(30)
-				e := ui.EaseOut(float32(pt.Now().UnixMilli()%1600) / 1600)
-				rr := r.W/2 + e*9
-				cx, cy := r.X+r.W/2, r.Y+r.H/2
-				pt.Fill(ui.Rect{X: cx - rr, Y: cy - rr, W: 2 * rr, H: 2 * rr}, ring.Alpha(0.34*(1-e)), rr)
-			})
-		}
-		switch {
-		case done:
-			tickMark(c.Key("tick"), fg)
-		case failed:
-			ui.Text(c.Key("mark"), "!").FontSize(13).FontWeight(700).TextColor(fg)
-		default:
-			ui.Text(c.Key("mark"), strconv.Itoa(n)).FontSize(12).FontWeight(600).TextColor(fg)
-		}
+	ui.Box().Style(s.Size(d), s.Radius(d/2), s.Justify(s.Center), s.Align(s.Center),
+		s.Dynamic(a.follow(func() s.Attr { return stageLooks[at()] })), colorMotion).Children(func() {
+		ui.DynamicOn(a.follow(at), func(now stage) {
+			switch now {
+			case stageRunning:
+				pulse := ui.Box().Style(s.Position(s.Absolute), s.Size(s.Fill)).IgnoreInput(true)
+				ring := steady(pulse, pal.Warning)
+				pulse.Draw(func(pt *ui.Painter, r ui.Rect) {
+					if pt.ReduceMotion() {
+						return
+					}
+					pt.AnimationFrameRate(30)
+					e := ui.EaseOut(float32(pt.Now().UnixMilli()%1600) / 1600)
+					rr := r.W/2 + e*9
+					cx, cy := r.X+r.W/2, r.Y+r.H/2
+					pt.Fill(ui.Rect{X: cx - rr, Y: cy - rr, W: 2 * rr, H: 2 * rr}, ring().Alpha(0.34*(1-e)), rr)
+				})
+				words(strconv.Itoa(n), 12, pal.Warning, s.FontWeight(600))
+			case stageDone:
+				tickMark(pal.Success)
+			case stageFailed:
+				words("!", 13, pal.Danger, s.FontWeight(700))
+			default:
+				words(strconv.Itoa(n), 12, pal.Muted, s.FontWeight(600))
+			}
+		})
 	})
 }
 
@@ -192,69 +216,75 @@ func (a *App) signingIn() bool {
 
 // signInPage is all the window shows until a Google account is bound. Binding is done
 // once and then holds, so it has a page of its own instead of a place in the console.
-func (a *App) signInPage(c *ui.Context, p Palette) {
-	ui.Row(c).Height(60).PaddingX(22).Gap(14).Background(p.Panel).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
-		ui.Text(c, "Colab-yoga").Font(fontSerif).FontSize(22).NoWrap()
-		ui.Spacer(c)
-		a.themeButton(c, p)
+func (a *App) signInPage() {
+	ui.Row().Style(barStyle).Children(func() {
+		title("Colab-yoga", 22, s.NoWrap(true))
+		ui.Spacer()
+		a.themeButton()
 	})
-	ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24).Children(func() {
-		step := "start"
-		if a.binding {
-			step = "code"
-		}
-		ui.Column(c.Key("signin-" + step)).Width(440).Gap(14).AlignItems(ui.Start).Transition(pageMotion).Children(func() {
-			if a.binding {
-				a.signInCode(c, p)
-				return
-			}
-			ui.Text(c, "登录 Google 账号").Font(fontSerif).FontSize(34)
-			ui.Text(c, "用来申请 Colab GPU 和查官方账本的余额。只需要做一次，之后会一直保持登录。").FontSize(14).TextColor(p.Text2)
-			label, off := "用 Google 账号登录", ""
-			if a.authBusy {
-				label, off = "正在打开授权页…", "正在生成授权链接"
-			}
-			act(inkButton(c.Key("signin"), p, label).Margin(6, 0, 0, 0), p, off, a.startBinding)
-			ui.Text(c, "会在浏览器打开 Google 授权页，授权后把页面上的授权码粘贴回来。").FontSize(12).TextColor(p.Text3)
-			// Signing in can be passed by: the log and the server address are worth reaching
-			// most when the authorization itself is what fails.
-			skip := ui.Button(c.Key("signin-skip"), "先不登录，进入控制台").Padding(4, 0).Radius(4).
-				Background(ui.Transparent).Border(1, ui.Transparent).FontSize(12).
-				Tooltip("不登录也能看日志、手填服务地址；唤醒和查余额要先登录")
-			col := p.Text3
-			if skip.Hovered() {
-				col = p.Text
-			}
-			skip.TextColor(skip.AnimateColor("c", col, fadeColor)).OnClick(func() { a.skipSignIn = true })
+	ui.Column().Style(s.Grow(1), s.Justify(s.Center), s.Align(s.Center), s.Padding(24)).Children(func() {
+		ui.DynamicOn(a.follow(func() bool { return a.binding }), func(binding bool) {
+			ui.Column().Style(s.Width(440), s.Gap(14), s.Align(s.Start), pageMotion).Children(func() {
+				if binding {
+					a.signInCode()
+				} else {
+					a.signInStart()
+				}
+			})
 		})
 	})
 }
 
-func (a *App) signInCode(c *ui.Context, p Palette) {
-	ui.Text(c, "粘贴授权码").Font(fontSerif).FontSize(34)
-	ui.Text(c, "在浏览器里完成授权，把页面上显示的授权码粘贴到这里。").FontSize(14).TextColor(p.Text2)
-	ui.Row(c).Gap(8).FillWidth().Margin(6, 0, 0, 0).Children(func() {
-		in := ui.TextInput(c.Key("auth-code"), &a.authCode).Placeholder("授权码").Password().
-			Font(fontMono).FontSize(13).Grow(1).Shrink(1).MinWidth(120).Label("授权码")
-		if in.Submitted() {
-			a.submitAuthCode()
-		}
-		off := ""
-		switch {
-		case a.authBusy:
-			off = "正在处理…"
-		case strings.TrimSpace(a.authCode) == "":
-			off = "先粘贴授权码"
-		}
-		act(inkButton(c.Key("auth-submit"), p, "确认"), p, off, a.submitAuthCode)
-	})
-	ui.Row(c).Gap(8).Children(func() {
-		off := ""
+func (a *App) signInStart() {
+	title("登录 Google 账号", 34)
+	words("用来申请 Colab GPU 和查官方账本的余额。只需要做一次，之后会一直保持登录。", 14, pal.Text2)
+	a.button(a.follow(func() string {
 		if a.authBusy {
-			off = "正在处理…"
+			return "正在打开授权页…"
 		}
-		act(outlineButton(c.Key("auth-reopen"), p, "重新打开授权页"), p, off, a.startBinding)
-		ghostButton(c.Key("auth-cancel"), p, "取消").OnClick(func() { a.binding, a.authCode = false, "" })
+		return "用 Google 账号登录"
+	}), button{look: is(ink), off: func() string {
+		if a.authBusy {
+			return "正在生成授权链接"
+		}
+		return ""
+	}, do: a.startBinding}, s.Margin(6, 0, 0, 0))
+	words("会在浏览器打开 Google 授权页，授权后把页面上的授权码粘贴回来。", 12, pal.Text3)
+	// Signing in can be passed by: the log and the server address are worth reaching
+	// most when the authorization itself is what fails.
+	ui.Button("先不登录，进入控制台").Style(s.Padding(4, 0), s.Radius(4), s.Background(s.Transparent), s.Pressed(s.Background(s.Transparent)),
+		s.BorderWidth(1), s.BorderColor(s.Transparent), s.FontSize(12), s.TextColor(pal.Text3),
+		s.Hover(s.Background(s.Transparent), s.TextColor(pal.Text)), colorMotion).
+		Tooltip("不登录也能看日志、手填服务地址；唤醒和查余额要先登录").OnClick(a.on(func() { a.skipSignIn = true }))
+}
+
+func (a *App) signInCode() {
+	title("粘贴授权码", 34)
+	words("在浏览器里完成授权，把页面上显示的授权码粘贴到这里。", 14, pal.Text2)
+	busy := func() string {
+		if a.authBusy {
+			return "正在处理…"
+		}
+		return ""
+	}
+	ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Margin(6, 0, 0, 0)).Children(func() {
+		ui.TextInput(a.authCode).Placeholder("授权码").Password(true).OnSubmit(a.on(a.submitAuthCode)).
+			Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(120)).Label("授权码")
+		a.button("确认", button{look: is(ink), off: func() string {
+			if why := busy(); why != "" {
+				return why
+			}
+			if strings.TrimSpace(a.authCode.Get()) == "" {
+				return "先粘贴授权码"
+			}
+			return ""
+		}, do: a.submitAuthCode})
+	})
+	ui.Row().Style(s.Gap(8)).Children(func() {
+		a.button("重新打开授权页", button{off: busy, do: a.startBinding})
+		a.button("取消", button{look: is(ghost), do: func() {
+			a.binding = false
+			a.authCode.Set("")
+		}})
 	})
 }

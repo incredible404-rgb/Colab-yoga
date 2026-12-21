@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // settlements builds n observed settlements every gap from start, each charging rate*gap,
@@ -125,7 +123,7 @@ func billingApp(t *testing.T, exact bool) (*App, time.Time) {
 func TestBillShowsWhatTheLedgerDeducted(t *testing.T) {
 	a, _ := billingApp(t, true)
 	spent := a.ledger.Spent()
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	rate, _, _ := a.ledger.MeasuredRate()
 	for _, want := range []string{
 		thousands(a.ledger.Balance) + " CU", "上次结算 2 分钟前",
@@ -152,7 +150,7 @@ func TestPendingIsWhatRanSinceTheLastSettlement(t *testing.T) {
 	if got := a.pendingCU(now); math.Abs(got-want) > 1e-9 {
 		t.Errorf("pending %v, want %v", got, want)
 	}
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if s := fmt.Sprintf("约 %.2f 待结算", want); !hasTextPart(tt, s) {
 		t.Errorf("bill lacks %q; texts %q", s, tt.Texts())
 	}
@@ -160,7 +158,7 @@ func TestPendingIsWhatRanSinceTheLastSettlement(t *testing.T) {
 	a.ledger.Session.Points = nil
 	a.ledger.Session.StartAt = now.Add(-4 * time.Minute)
 	a.ledger.Balance = a.ledger.Session.StartBalance
-	tt = ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt = show(t, a, 1440, 900)
 	if s := fmt.Sprintf("约 %.2f 待结算", 10.05*4/60); !hasTextPart(tt, "0.00 CU") || !hasTextPart(tt, s) {
 		t.Errorf("first minutes lack %q; texts %q", s, tt.Texts())
 	}
@@ -177,7 +175,7 @@ func TestPendingIsWhatRanSinceTheLastSettlement(t *testing.T) {
 
 func TestBillMarksASessionWhoseStartWasNotSeen(t *testing.T) {
 	a, _ := billingApp(t, false)
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	for _, want := range []string{fmt.Sprintf("≥ %.2f CU", a.ledger.Spent()),
 		"自 " + a.ledger.Session.StartAt.Format("15:04") + " 起实扣"} {
 		if !hasTextPart(tt, want) {
@@ -189,13 +187,13 @@ func TestBillMarksASessionWhoseStartWasNotSeen(t *testing.T) {
 func TestBillBeforeTheLedgerHasEnough(t *testing.T) {
 	a, now := billingApp(t, true)
 	a.ledger.Session.Points = a.ledger.Session.Points[:2]
-	tt := ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt := show(t, a, 1440, 900)
 	if !hasTextPart(tt, "10.05 CU/h") || !hasTextPart(tt, "官方报价") {
 		t.Errorf("with two settlements the advertised rate shows: %q", tt.Texts())
 	}
 	a.ledger = Ledger{}
 	a.acctAt = now
-	tt = ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true})
+	tt = show(t, a, 1440, 900)
 	for _, want := range []string{"≈ 13.4 CU", "估算"} {
 		if !hasTextPart(tt, want) {
 			t.Errorf("without a ledger the bill lacks %q; texts %q", want, tt.Texts())
@@ -209,7 +207,7 @@ func TestCountdownAndUptimeRunBetweenPolls(t *testing.T) {
 	a.now = func() time.Time { return clock }
 	a.applyStatus(a.status) // IdleRemaining 1560, Uptime 4790, anchored now
 	texts := func() string {
-		return strings.Join(ui.NewTesterWith(a.view, 1440, 900, ui.TesterOptions{Dark: true}).Texts(), "\n")
+		return strings.Join(show(t, a, 1440, 900).Texts(), "\n")
 	}
 	if s := texts(); !strings.Contains(s, "闲置 26 分 00 秒") || !strings.Contains(s, "01:19:50") {
 		t.Fatalf("at the poll: %s", s)

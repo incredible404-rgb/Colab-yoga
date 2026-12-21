@@ -207,8 +207,8 @@ func (a *App) reloadCatalog() {
 		return
 	}
 	a.catalog, a.catalogSig = models, sig
-	if a.tsURL == "" && ts != "" {
-		a.tsURL = ts
+	if a.tsURL.Peek() == "" && ts != "" {
+		a.tsURL.Set(ts)
 	}
 }
 

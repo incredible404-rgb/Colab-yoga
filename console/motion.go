@@ -3,18 +3,22 @@ package main
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // Motion follows what Apple's HIG, Material 3 and motion.dev agree on:
 //   - What moves rides a spring. A spring keeps its velocity when its target changes on
 //     the way, so a second click mid-flight turns smoothly instead of restarting.
-//   - What only changes color or opacity eases on a short curve marked NonMotion, so it
-//     still eases (rather than jumps) when the desktop asks for less motion; positions,
-//     sizes and scales then go to their place at once (MyGo does that for us).
+//   - What only changes color or opacity eases on a short curve, and still eases (rather
+//     than jumps) when the desktop asks for less motion; positions, sizes and scales then
+//     go to their place at once (MyGo does that for us).
 //   - Nothing loops at rest. Pulses and shimmers run only while a job is going (wake,
 //     release, model load, inference), and draw from Draw, which repaints without
-//     running the view; an idle window asks for no frames at all (TestIdleWindowIsStill).
+//     running a binding; an idle window asks for no frames at all (TestIdleWindowIsStill).
+//
+// An element has one Transition, with one Animation. Where its colors ease on a curve while
+// it moves on a spring, the pose is an animated value of its own (arrive, press, hoverLift).
 var (
 	// Material 3's standard curve.
 	easeStandard = ui.CubicBezier(0.2, 0, 0, 1)
@@ -24,168 +28,236 @@ var (
 	springLift   = ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.2}}  // hover and press
 	springEnter  = ui.Animation{Spring: ui.SpringOptions{Duration: 620 * time.Millisecond, Bounce: 0.1}}  // cards arriving
 	springSize   = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond, Bounce: 0.08}} // widths that follow text
+	springText   = ui.Animation{Spring: ui.SpringOptions{Duration: 350 * time.Millisecond}}               // digits and letters
 
 	fadeColor = ui.Animation{Duration: 220 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
-	fadeTheme = ui.Animation{Duration: 360 * time.Millisecond, Ease: easeStandard, NonMotion: true}
+	fadeTheme = ui.Animation{Duration: 360 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 
-	colorMotion = ui.ElementTransition{Colors: true, Shadows: true, Animation: &fadeColor}
+	// themeMotion is for what changes color only with the theme: a switch crossfades every
+	// color rather than flashing. colorMotion is for what also answers the pointer or the
+	// state, and takes the theme's longer curve while the theme is switching, so that the
+	// whole window goes together.
+	themeMotion = ui.Animate(&ui.Transition{Colors: true, Animation: fadeTheme})
+	colorMotion = s.Of(
+		ui.Animate(&ui.Transition{Colors: true, Shadow: true, Animation: fadeColor}),
+		s.When(switchingTheme, themeMotion),
+	)
+	switchingTheme = ui.NewSignal(false)
 
-	// The page going away lifts and fades quickly while the next one's cards rise in. It
-	// names Colors so that nothing else animates: a transition that names no property
-	// animates size too, and the page's height then rode this spring whenever a card grew
-	// or shrank, asking for frames for 1.3 s after a wake while nothing moved.
-	pageMotion = ui.ElementTransition{
-		Colors:       true,
-		Animation:    &springEnter,
-		Exit:         &ui.Motion{Y: -10, Blur: 3},
-		ExitDuration: 110 * time.Millisecond,
-		ExitEase:     ui.EaseOut, // out of the way at once: the next page is already rising
-	}
-	popIn = ui.ElementTransition{
-		Animation: &ui.Bouncy,
-		Enter:     &ui.Motion{Scale: 0.2},
-		Exit:      &ui.Motion{Scale: 0.2},
-	}
-	rowMotion = ui.ElementTransition{
-		Animation: &springEnter,
-		Enter:     &ui.Motion{Collapse: true, Y: -6},
-		Exit:      &ui.Motion{Collapse: true, Y: -6},
-	}
+	// The page going away lifts and fades quickly while the next one's cards rise in.
+	pageMotion = s.Of(
+		ui.Animate(&ui.Transition{
+			Colors:       true,
+			Animation:    springEnter,
+			ExitDuration: 110 * time.Millisecond,
+			ExitEase:     ui.EaseOut, // out of the way at once: the next page is already rising
+		}),
+		s.Exit(s.Opacity(0), s.Y(-10), s.Blur(3)),
+	)
+	popIn = s.Of(
+		ui.Animate(&ui.Transition{Animation: ui.Bouncy}),
+		s.Enter(s.Opacity(0), s.Scale(0.2)),
+		s.Exit(s.Opacity(0), s.Scale(0.2)),
+	)
+	// Rows that come and go grow in and fold away (Collapse), and those below glide to their
+	// new place. Their own Size is left out: with MyGo 1.0.0-beta.14 a Size transition
+	// inside a wrapping row, whose children are measured at several widths in one frame,
+	// is sent to a new target by each measure and never comes to rest.
+	rowMotion = s.Of(
+		ui.Animate(&ui.Transition{Animation: springEnter, Position: true, Colors: true}),
+		s.Enter(s.Opacity(0), s.Collapse(true), s.Y(-6)),
+		s.Exit(s.Opacity(0), s.Collapse(true), s.Y(-6)),
+	)
 	// The rows of the model card. A job in flight adds rows (its stages, its latest line)
-	// and takes them away, and a transition that names no property animates position too:
-	// every row below glides to its new place. On the page's spring that glide takes
-	// 1.2 s to come to rest; on this shorter one the window is still within the second.
-	liveMotion = ui.ElementTransition{
-		Animation:    &springSize,
-		Enter:        &ui.Motion{Collapse: true, Y: -6},
-		Exit:         &ui.Motion{Collapse: true},
-		ExitDuration: 160 * time.Millisecond,
-		ExitEase:     ui.EaseOut,
-	}
-	numeric     = ui.ContentTransition{Numeric: true}
-	numericDown = ui.ContentTransition{Numeric: true, Down: true}
-	morph       = ui.ContentTransition{Morph: true}
-	crossfade   = ui.ContentTransition{}
+	// and takes them away, and every row below glides to its new place. On the page's
+	// spring that glide takes 1.2 s to come to rest; on this shorter one the window is
+	// still within the second.
+	liveMotion = s.Of(
+		ui.Animate(&ui.Transition{
+			Animation: springSize, Position: true, Colors: true,
+			ExitDuration: 160 * time.Millisecond,
+			ExitEase:     ui.EaseOut,
+		}),
+		s.Enter(s.Opacity(0), s.Collapse(true), s.Y(-6)),
+		s.Exit(s.Opacity(0), s.Collapse(true)),
+	)
+	numeric   = ui.ContentTransition{Numeric: true, Animation: springText} // rolls up as a number grows, down as it shrinks
+	morph     = ui.ContentTransition{Morph: true, Animation: springText}
+	crossfade = ui.ContentTransition{Animation: springText}
 )
 
 // stagger is the delay between siblings arriving one after another.
 const stagger = 55 * time.Millisecond
 
-// arrive brings e in once, the first time it is built: lowered and a touch smaller, it
-// rises into place on a spring, delay after the frame it appeared in. It does not fade
-// in. On the GPU (MyGo 0.8.3, Direct3D 11) an area whose opacity animates flickers:
-// recorded off a 120 Hz screen, 10 to 24 frames of a window's first second showed a
-// whole card a step brighter or darker than the frames on both sides of it, plain to
-// see on the dark theme; with the fade left out, none. The software renderer the tests
-// draw with does not do it, so only a recording of the real window can tell.
-// When hover is true it then lifts a little under the pointer. Both are poses, which
-// only repaint: a staggered page coming in never runs the view frame by frame.
-func arrive(c *ui.Context, e ui.Element, delay time.Duration, hover bool) ui.Element {
-	// Born in this frame: a click that changes the page builds the view twice before it
-	// paints, so "first build" alone would pose it at rest before anyone saw it hidden.
-	born := ui.Local(e, "arrived", func() time.Time { return c.Now() })
-	pose, a := ui.Pose{}, springLift
-	switch {
-	case c.Now().Equal(*born):
-		pose = ui.Pose{Y: 18, Scale: 0.985}
-		c.Invalidate() // the next build poses it at rest, and the spring takes it there
-	case c.Now().Sub(*born) < delay+springEnter.Spring.Duration:
-		a = springEnter
-		a.Delay = delay
-	case hover && e.Hovered():
-		pose = ui.Pose{Y: -2}
+// arrive brings el in once, as it is made: lowered and a touch smaller, it rises into place
+// on a spring after delay. It does not fade in. On the GPU (seen with MyGo 0.8.3, Direct3D
+// 11) an area whose opacity animates flickers: recorded off a 120 Hz screen, 10 to 24
+// frames of a window's first second showed a whole card a step brighter or darker than the
+// frames on both sides of it, plain to see on the dark theme; with the fade left out, none.
+// The software renderer the tests draw with does not do it, so only a recording of the real
+// window can tell. With lift it then rises a little under the pointer. Both are poses,
+// which only repaint: a staggered page coming in runs no binding and lays nothing out.
+func arrive(el ui.Element, delay time.Duration, lift bool) ui.Element {
+	in := springEnter
+	in.Delay = delay
+	y, scale := ui.NewAnimated(18, in), ui.NewAnimated(0.985, in)
+	y.Set(0)
+	scale.Set(1)
+	if lift {
+		liftOnHover(el, y)
 	}
-	return e.AnimatePose(pose, a)
+	return el.Style(ui.LivePose(ui.AnimatedPose{Y: y, Scale: scale}))
 }
 
-// hoverLift raises a tile 2 DIPs under the pointer and lets a soft shadow grow beneath
-// it; the lift is a pose and the shadow a transition, so neither runs the view per frame.
-func hoverLift(e ui.Element, p Palette) ui.Element {
-	pose := ui.Pose{}
-	if e.Hovered() {
-		pose.Y = -2
-		e.Shadow(0, 6, 18, -6, ui.RGBA(0, 0, 0, map[bool]float32{true: 0.45, false: 0.14}[p.Dark]))
-	}
-	return e.Transition(colorMotion).AnimatePose(pose, springLift)
+// liftOnHover raises el, whose place y holds, 2 DIPs while the pointer is on it.
+func liftOnHover(el ui.Element, y *ui.Animated) {
+	el.OnHover(func(in bool) {
+		if in {
+			y.Animate(-2, springLift)
+		} else {
+			y.Animate(0, springLift)
+		}
+	})
 }
 
-// blendPalette crossfades the two themes, t from 0 (dark) to 1 (light), in Oklab so
-// the ivory and slate ramps pass through clean mid-tones rather than a muddy gray.
-func blendPalette(t float32) Palette {
+var liftShadow = s.Of(colorMotion, s.Hover(s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Spread: -6,
+	Color: s.LightDark(s.RGBA(0, 0, 0, 0.14), s.RGBA(0, 0, 0, 0.45))})))
+
+// hoverLift raises a tile under the pointer and lets a soft shadow grow beneath it.
+func hoverLift(el ui.Element) ui.Element {
+	y := ui.NewAnimated(0, springLift)
+	liftOnHover(el, y)
+	return el.Style(liftShadow, ui.LivePose(ui.AnimatedPose{Y: y}))
+}
+
+// press sinks shown to scale while pressed is held down, on a spring that bounces back on
+// release: a button itself, or the row around the half that is pressed. usable, if given,
+// says whether it answers at all.
+func press(pressed, shown ui.Element, scale float32, usable func() bool) {
+	k := ui.NewAnimated(1, springLift)
+	pressed.OnPress(func(down bool) {
+		if down && (usable == nil || usable()) {
+			k.Set(scale)
+		} else {
+			k.Set(1)
+		}
+	})
+	shown.Style(ui.LivePose(ui.AnimatedPose{Scale: k}))
+}
+
+// tone is a color that el's Draw paints with. A style's colors ease by the element's
+// Transition; what Draw paints has to ease by itself, from state to state and from theme to
+// theme alike. The function returned is for Draw, which el runs again as the color moves.
+func tone(el ui.Element, col func() s.Color) func() s.Color {
+	c := ui.AnimateColorTo(col, fadeColor)
+	return lit(el, c.Get, c.Peek)
+}
+
+// steady is the tone of a color that only the theme changes.
+func steady(el ui.Element, col s.Color) func() s.Color { return lit(el, is(col), is(col)) }
+
+// lit eases a color, followed by get and read by peek, from its one side to its other as the
+// theme switches.
+func lit(el ui.Element, get, peek func() s.Color) func() s.Color {
+	light := ui.AnimateTo(func() float32 {
+		if ui.Current().Theme().Dark {
+			return 0
+		}
+		return 1
+	}, fadeTheme)
+	ui.Effect(func() {
+		get()
+		light.Get()
+		el.Repaint()
+	})
+	return func() s.Color { return between(peek(), light.Peek()) }
+}
+
+// between is a color of pal t of the way from its dark side (0) to its light one (1), mixed
+// in Oklab so the ivory and slate ramps pass through clean mid-tones rather than a muddy
+// gray. A color with no sides stays as it is.
+func between(c s.Color, t float32) s.Color {
+	l, d, ok := c.Pair()
+	if !ok {
+		return c
+	}
+	k := float32(c.A) / 255
 	switch {
 	case t <= 0:
-		return darkPalette
+		return d.Alpha(k)
 	case t >= 1:
-		return lightPalette
+		return l.Alpha(k)
 	}
-	d, l := darkPalette, lightPalette
-	m := func(a, b ui.Color) ui.Color { return a.MixOklab(b, t) }
-	return Palette{
-		Dark: t < 0.5,
-		Bg:   m(d.Bg, l.Bg), Panel: m(d.Panel, l.Panel), Card: m(d.Card, l.Card),
-		Raised: m(d.Raised, l.Raised), Hover: m(d.Hover, l.Hover),
-		Border: m(d.Border, l.Border), BorderStrong: m(d.BorderStrong, l.BorderStrong),
-		Text: m(d.Text, l.Text), Text2: m(d.Text2, l.Text2), Text3: m(d.Text3, l.Text3),
-		Accent: m(d.Accent, l.Accent), AccentHover: m(d.AccentHover, l.AccentHover), AccentText: m(d.AccentText, l.AccentText),
-		Ink: m(d.Ink, l.Ink), InkHover: m(d.InkHover, l.InkHover), InkText: m(d.InkText, l.InkText),
-		Success: m(d.Success, l.Success), Warning: m(d.Warning, l.Warning), Danger: m(d.Danger, l.Danger),
-		Info: m(d.Info, l.Info), Muted: m(d.Muted, l.Muted),
-		Off:       m(d.Off, l.Off),
-		ChartVRAM: m(d.ChartVRAM, l.ChartVRAM), ChartRAM: m(d.ChartRAM, l.ChartRAM), ChartDisk: m(d.ChartDisk, l.ChartDisk),
-	}
+	return d.MixOklab(l, t).Alpha(k)
 }
 
-// statusDot is a status light whose color eases between states. With pulse it sends
-// out a ring every 1.6 s, drawn from Draw at 30 fps (repaint only), for as long as a
+// is a value that never changes, where one that may is asked for.
+func is[T any](v T) func() T { return func() T { return v } }
+
+// redrawOn has el's Draw run again as what fn derives from the state changes.
+func (a *App) redrawOn[T comparable](el ui.Element, fn func() T) {
+	ui.Watch(a.follow(fn), func(T, T) { el.Repaint() })
+}
+
+// statusDot is a status light whose color eases between states. While pulse says so it
+// sends out a ring every 1.6 s, drawn from Draw at 30 fps (repaint only), for as long as a
 // job runs; without it, it is still and costs nothing.
-func statusDot(c *ui.Context, col ui.Color, size float32, pulse bool) ui.Element {
-	d := ui.Box(c).Size(size, size)
-	cc := d.AnimateColor("c", col, fadeColor)
+func (a *App) statusDot(col func() s.Color, size float32, pulse func() bool) ui.Element {
+	d := ui.Box().Style(s.Size(size))
+	now := tone(d, a.follow(col))
+	if pulse != nil {
+		a.redrawOn(d, pulse)
+	}
 	return d.Draw(func(pt *ui.Painter, r ui.Rect) {
+		c := now()
 		cx, cy, rad := r.X+r.W/2, r.Y+r.H/2, r.W/2
-		if pulse && !pt.Preferences().ReduceMotion {
+		if pulse != nil && pulse() && !pt.ReduceMotion() {
 			pt.AnimationFrameRate(30)
 			for _, phase := range []int64{0, 800} {
 				t := float32((pt.Now().UnixMilli()+phase)%1600) / 1600
 				e := ui.EaseOut(t)
 				rr := rad + e*rad*1.6
-				pt.Fill(ui.Rect{X: cx - rr, Y: cy - rr, W: 2 * rr, H: 2 * rr}, cc.Alpha(0.38*(1-e)), rr)
+				pt.Fill(ui.Rect{X: cx - rr, Y: cy - rr, W: 2 * rr, H: 2 * rr}, c.Alpha(0.38*(1-e)), rr)
 			}
 		} else {
 			halo := rad + 2
-			pt.Fill(ui.Rect{X: cx - halo, Y: cy - halo, W: 2 * halo, H: 2 * halo}, cc.Alpha(0.22), halo)
+			pt.Fill(ui.Rect{X: cx - halo, Y: cy - halo, W: 2 * halo, H: 2 * halo}, c.Alpha(0.22), halo)
 		}
-		pt.Fill(r, cc, rad)
+		pt.Fill(r, c, rad)
 	})
 }
 
+// dot is a status light that never pulses.
+func (a *App) dot(col func() s.Color, size float32) ui.Element { return a.statusDot(col, size, nil) }
+
 // gauge is a progress bar whose fill springs to each new value and whose color eases;
 // a negative value shows a shimmer sweeping along it (work of unknown length).
-func gauge(c *ui.Context, p Palette, key string, value float64, col ui.Color, label string) ui.Element {
-	track := ui.Box(c.Key(key)).Height(6).FillWidth().Role(ui.RoleProgress).Label(label)
-	v := float32(-1)
-	if value >= 0 {
-		v = track.AnimateTo("v", float32(clamp01(value)), springGentle)
-	}
-	cc := track.AnimateColor("c", col, fadeColor)
-	bg := p.Hover
+func (a *App) gauge(value func() float64, col func() s.Color, label string) ui.Element {
+	track := ui.Box().Style(s.Height(6), s.Width(s.Fill)).Role(ui.RoleProgress).Label(label)
+	v := ui.AnimateTo(a.follow(func() float32 { return float32(clamp01(value())) }), springGentle)
+	ui.Effect(func() {
+		v.Get()
+		track.Repaint()
+	})
+	a.redrawOn(track, func() bool { return value() < 0 })
+	fill, bg := tone(track, a.follow(col)), steady(track, pal.Hover)
 	return track.Draw(func(pt *ui.Painter, r ui.Rect) {
 		rad := r.H / 2
-		pt.Fill(r, bg, rad)
-		if v < 0 {
-			sweep(pt, r, cc, rad)
+		pt.Fill(r, bg(), rad)
+		if value() < 0 {
+			sweep(pt, r, fill(), rad)
 			return
 		}
-		if v > 0.002 {
-			pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: max(r.H, r.W*v), H: r.H}, cc, rad)
+		if k := v.Peek(); k > 0.002 {
+			pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: max(r.H, r.W*k), H: r.H}, fill(), rad)
 		}
 	})
 }
 
 // sweep paints a band of color travelling along r, the way a skeleton or an
 // indeterminate bar shows work going on.
-func sweep(pt *ui.Painter, r ui.Rect, col ui.Color, rad float32) {
-	if pt.Preferences().ReduceMotion {
+func sweep(pt *ui.Painter, r ui.Rect, col s.Color, rad float32) {
+	if pt.ReduceMotion() {
 		pt.Fill(r, col.Alpha(0.5), rad)
 		return
 	}
@@ -198,4 +270,11 @@ func sweep(pt *ui.Painter, r ui.Rect, col ui.Color, rad float32) {
 			Angle: 90, Stops: []ui.GradientStop{{Color: col.Alpha(0), At: 0}, {Color: col, At: 0.5}, {Color: col.Alpha(0), At: 1}},
 		}, 0)
 	})
+}
+
+// band is a thin strip along which a band of light travels while its element shows.
+func band(radius float32, attrs ...s.Attr) ui.Element {
+	el := ui.Box().Style(attrs...)
+	col := steady(el, pal.Warning)
+	return el.Draw(func(pt *ui.Painter, r ui.Rect) { sweep(pt, r, col(), radius) })
 }

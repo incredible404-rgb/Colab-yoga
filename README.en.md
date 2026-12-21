@@ -46,7 +46,7 @@ Without colab-gpu-llm-service, Colab-yoga still signs in, wakes, keeps alive and
 
 ## Deployment
 
-Two ways, and neither depends on another application's install directory: Colab-yoga brings its own Python runtime and dependencies. Supports **Windows 10/11 x64** and **macOS Apple Silicon (`darwin-arm64`)**.
+Two ways, and neither depends on another application's install directory: Colab-yoga brings its own Python runtime and dependencies. Supports **Windows 10/11 x64** and **macOS 13+ on Apple Silicon (`darwin-arm64`)**.
 
 ### Option 1: download the portable package
 
@@ -137,6 +137,7 @@ Once installed you can also run the installer with the bundled runtime: `runtime
 
 - Visual snapshot self-check: `cd console && SNAP_DIR=<dir> go test -run Snapshots` outputs PNG snapshots across dark/light themes, window sizes, and UI states.
 - README animation: `cd console && FRAMES_DIR=<dir> go test -run ReadmeFrames` writes the frames of one whole session (wake, load a model, switch theme); assembled, they are `docs/motion.gif`.
+- The view runs once per window (MyGo 1.0) and its elements follow signals. State stays in plain fields of `App`: read it in a binding through `a.follow(...)`, change it from the background in `a.apply(...)` and from a handler in `a.on(...)`; a value read directly while the view is made never updates, and the tests fail on it. `cd console && go tool mygo vet .` finds the same mistakes.
 - Motion lives in `console/motion.go`: movement rides springs (a second click mid-flight turns with its velocity), colors and opacity ease on short curves, and movement jumps to its place when the desktop asks for less motion. Cards rise into place without fading in: on the GPU a large area whose opacity animates flickers frame to frame, plainly so on the dark theme. Pulses and shimmers run only during wake, release, model load and inference; an idle window draws no frames (guarded by `TestIdleWindowIsStill`). Mid-animation screenshots: `cd console && SNAP_DIR=<dir> go test -run MotionSnapshots`.
 - Icons: `cd console && go run ./cmd/makeicon` renders `resources/icon.png` and `tray.png` using MyGo's canvas API.
 - Changes under `server/` take effect on the next wake or via **Redeploy Server** on the **Connection** page, which reuses the running VM without interrupting the model or MCP forwarding on `:8081`.
