@@ -42,6 +42,8 @@
 3. **导出模型清单**：克隆 [colab-gpu-llm-service](https://github.com/incredible404-rgb/colab-gpu-llm-service)，填好 `.secrets.json` 的 4 个必填项（`api_key`、`ts_client_id`、`ts_client_secret`、`tailnet_fqdn`），运行 `python -X utf8 scripts/colab_kernel.py --all`（macOS 用 `python3`）。它会自动写入 `%LOCALAPPDATA%\Colab-yoga\colab_kernel_runners.json`（macOS 为 `~/Library/Application Support/Colab-yoga/colab_kernel_runners.json`），管理台随即列出模型。
 4. **开用**：回到管理台点「唤醒 G4」，加载模型后即可网页对话，或调用 `/v1` API。
 
+**添加别的模型**：点左栏「模型」旁的「添加」，贴一个 Hugging Face 链接。它会列出仓库里的每个版本，标出 G4 放不放得下、能用多长的上下文，并推荐一个；贴的是原版权重时，会给出别人做好的 GGUF 版本。选好后模型立刻出现在左栏，正在运行的 G4 也会收到新清单，不用重新唤醒。这一步只登记，加载时才下载。自己添加的模型可以在同一个窗口里移除。
+
 不装 colab-gpu-llm-service 也能用 Colab-yoga 单独登录、唤醒、保活和释放实例，只是没有模型可加载。
 
 ## 部署

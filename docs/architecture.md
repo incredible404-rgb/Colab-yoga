@@ -65,6 +65,22 @@ file when it changes. The console takes the access address (Tailscale Service ho
 `SERVICE_FQDN` in the scripts, else from the first `*.ts.net` host in them; when neither is
 there, fill it in by hand under "Connection" → "Access addresses".
 
+### Adding a model from a link
+
+"添加" beside the model list takes a Hugging Face link. The console runs the bridge's
+`model_inspect <link>`, `model_add <link> --choice <id>` and `model_remove <slug>`, and the bridge
+runs `add_model.py` of colab-gpu-llm-service, found next to the local MCP helper; without that
+project, or with one that predates the script, the answer has `state` `absent` or `outdated`. What
+fits, the boot script and the registry are that project's; an entry it marks `added` can be
+removed in the dialog. The bridge passes the console's `hfToken` on as `HF_TOKEN`.
+
+The instance loads from the copy of the runners file it got at wake. `GET /api/status` names that
+copy as `runners_sha` (the first 16 hex digits of its SHA-256); when it is not this PC's file, the
+console runs `push_runners`, which uploads the file over it, and does so before a load that would
+otherwise miss a model. Unasked it sends each list once, so that two computers' consoles do not
+take turns. The server reads the file at every load, so nothing restarts. A server
+that reports no `runners_sha` gets the file when it changes while the console runs.
+
 ### Local MCP lifecycle
 
 The PC bridge is supplied by colab-gpu-llm-service: `local_mcp.py start|status|stop`

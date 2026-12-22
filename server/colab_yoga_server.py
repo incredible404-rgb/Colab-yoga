@@ -7,6 +7,7 @@ Conversations never pass through here; web, Magpie and MCP reach llama-server di
 """
 import ctypes
 import inspect
+import hashlib
 import json
 import os
 import re
@@ -109,6 +110,23 @@ def runner_alias_to_id() -> Dict[str, str]:
         mapping, names = {}, {}
     _RUNNER_ALIAS_MEMO.update(sig=sig, map=mapping, names=names)
     return mapping
+
+
+_RUNNERS_SHA_MEMO: Dict[str, Any] = {"sig": None, "sha": ""}
+
+
+def runners_sha() -> str:
+    """Names the model list this server loads from, so that the console sees when the PC has
+    another one. "" without a file."""
+    try:
+        st = os.stat(RUNNERS_FILE)
+        sig = (RUNNERS_FILE, st.st_mtime_ns, st.st_size)
+        if _RUNNERS_SHA_MEMO["sig"] != sig:
+            with open(RUNNERS_FILE, "rb") as f:
+                _RUNNERS_SHA_MEMO.update(sha=hashlib.sha256(f.read()).hexdigest()[:16], sig=sig)
+    except OSError:
+        _RUNNERS_SHA_MEMO.update(sig=None, sha="")
+    return _RUNNERS_SHA_MEMO["sha"]
 
 
 def model_display_name(model_id: str) -> str:
@@ -1016,6 +1034,9 @@ TASK_STATE: Dict[str, Any] = {
 }
 _LOAD_LOCK = threading.Lock()  # held by the worker thread for the whole boot
 _RUNNER: Dict[str, Any] = {"proc": None, "cancelled": False}
+# slug -> root_dir of what this server has loaded. A model may leave the list while its files are
+# here; the next load clears them all the same.
+_LOADED_ROOTS: Dict[str, str] = {}
 _PROGRESS_RE = re.compile(r"并发下载进度:\s*(\d+)%")
 
 
@@ -1062,12 +1083,13 @@ def _run_kernel_llm_boot(target_id: str, hf_token: str = "") -> Tuple[bool, str]
             time.sleep(2)
         target_root = info["root_dir"]
         os.makedirs(target_root, exist_ok=True)
-        for other_slug, other_info in runners.items():
-            if other_slug == target_id:
-                continue
+        others = {**_LOADED_ROOTS, **{slug: other["root_dir"] for slug, other in runners.items()}}
+        others.pop(target_id, None)
+        _LOADED_ROOTS.clear()
+        _LOADED_ROOTS[target_id] = target_root
+        for other_slug, old_root in others.items():
             for base in ("/dev/shm", "/var/colab"):
                 shutil.rmtree(os.path.join(base, other_slug), ignore_errors=True)
-            old_root = other_info["root_dir"]
             old_dist = os.path.join(old_root, "llama-dist")
             new_dist = os.path.join(target_root, "llama-dist")
             if os.path.isdir(old_dist) and not os.path.exists(new_dist):
@@ -1237,6 +1259,7 @@ def get_status() -> Dict[str, Any]:
     uptime = _runtime_uptime_seconds()
     return {
         "server_version": SERVER_VERSION,
+        "runners_sha": runners_sha(),
         "gpu_name": hw["gpu_name"],
         "vram_used_gb": hw["vram_used_gb"],
         "vram_total_gb": hw["vram_total_gb"],

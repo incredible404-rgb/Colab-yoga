@@ -40,6 +40,7 @@ var fixtureDisplay = map[string]string{
 	"gemma4-31b":       `"name":"Gemma-4-31B (ARA Heretic Q8_0)","tags":["31B 稠密","Q8_0","视觉","MTP"],"note":"约 1/3 显存，加载最快",`,
 	"qwen38-27b-rvn":   `"name":"Qwen3.8-27B (RVN Heretic BF16)","tags":["27B 稠密","BF16","视觉","MTP"],"note":"原精度双重 ARA 破限",`,
 	"glm53-flash":      `"name":"GLM-5.3-Flash (320B-A18B)","tags":["320B-A18B MoE","GSQ-RCO-Q4","视觉","部分专家放内存"],"note":"最大的一个",`,
+	"m-q8-0":           `"name":"M (Q8_0)","tags":["Q8_0"],"added":true,`, // added from a link
 }
 
 // writeRunners writes a runners file with the entries in this order and returns its path.

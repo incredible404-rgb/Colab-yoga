@@ -490,7 +490,7 @@ func (a *App) navList() {
 		a.navRow("dashboard", "仪表盘", "算力 · 模型 · 接入")
 		a.navRow("connection", "连接", "实例 · 服务地址 · 自动释放")
 
-		ui.Row().Style(s.Margin(18, 4, 6, 4)).Children(func() {
+		ui.Row().Style(s.Margin(18, 0, 6, 4), s.Gap(4), s.Align(s.Center)).Children(func() {
 			title("模型", 18, s.Grow(1))
 			ui.Show(a.follow(func() bool { return a.connected && a.status != nil && a.status.VRAMTotal > 0 }), func() {
 				words(a.follow(func() string {
@@ -500,6 +500,7 @@ func (a *App) navList() {
 					return fmt.Sprintf("显存 %.0f GB", a.status.VRAMTotal)
 				}), 12, pal.Text3)
 			})
+			a.addButton()
 		})
 		ui.For(a.follow(a.models), modelID, a.modelRow)
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
@@ -794,6 +795,7 @@ func logLines(lines []string) []logLine {
 // its button (confirmHere), and what can be taken back (clearing the log) is done at once
 // with an Undo.
 func (a *App) dialogs() {
+	a.addDialog()
 	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。",
 		ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "释放", OnClick: a.on(a.release)})
 	// With nothing serving there is nothing to switch from: it is a first load.

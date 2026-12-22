@@ -281,6 +281,7 @@ type LLMServer struct {
 
 type Status struct {
 	ServerVersion  string     `json:"server_version"`
+	RunnersSHA     string     `json:"runners_sha"`
 	GPUName        string     `json:"gpu_name"`
 	VRAMUsed       float64    `json:"vram_used_gb"`
 	VRAMTotal      float64    `json:"vram_total_gb"`

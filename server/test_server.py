@@ -1,4 +1,5 @@
 """Offline tests for colab_yoga_server.py (run: python -m unittest server/test_server.py)."""
+import hashlib
 import contextlib
 import http.server
 import importlib.util
@@ -24,7 +25,7 @@ srv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(srv)
 
 CONTRACT_STATUS_FIELDS = {
-    "server_version", "gpu_name", "vram_used_gb", "vram_total_gb", "ram_used_gb", "ram_total_gb",
+    "server_version", "runners_sha", "gpu_name", "vram_used_gb", "vram_total_gb", "ram_used_gb", "ram_total_gb",
     "disk_used_gb", "disk_total_gb", "uptime_seconds", "session_cu_used", "cu_burn_rate_per_hour",
     "idle_timeout_minutes", "idle_remaining_seconds", "loaded_model_ids", "is_downloading",
     "is_loading_vram", "task_progress", "task_message", "console_lines", "context_length", "llm_server",
@@ -180,6 +181,18 @@ class CuBurnTest(unittest.TestCase):
                            ("A100-SXM4-40GB", 5.37), ("NVIDIA L4", 1.71), ("Tesla T4", 1.17),
                            ("Tesla V100", 3.80), ("unknown", 1.50)]:
             self.assertEqual(srv.estimate_cu_burn_rate(name), rate, name)
+
+
+class RunnersShaTest(unittest.TestCase):
+    def test_names_the_list_by_content_and_follows_a_new_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "runners.json")
+            with mock.patch.object(srv, "RUNNERS_FILE", path):
+                self.assertEqual(srv.runners_sha(), "")
+                for body in (b"{}", b'{"m": {}}'):
+                    with open(path, "wb") as f:
+                        f.write(body)
+                    self.assertEqual(srv.runners_sha(), hashlib.sha256(body).hexdigest()[:16])
 
 
 class McpTargetTest(unittest.TestCase):
@@ -498,6 +511,9 @@ class RunnerBootTest(BoundStatusTestCase):
         self.runners_path = os.path.join(self.tmp.name, "runners.json")
         self.roots = {slug: os.path.join(self.tmp.name, slug) for slug in ("qwen38-huihui-v2", "gemma4-31b")}
         self.set_runners(code="print('hello')")
+        roots = mock.patch.dict(srv._LOADED_ROOTS, clear=True)
+        roots.start()
+        self.addCleanup(roots.stop)
         p = mock.patch.object(srv, "RUNNERS_FILE", self.runners_path)
         p.start()
         self.addCleanup(p.stop)
@@ -582,6 +598,19 @@ class RunnerBootTest(BoundStatusTestCase):
         srv._kill_llama_8081.assert_called_once()
         self.assertFalse(os.path.exists(old_root))
         self.assertTrue(os.path.exists(os.path.join(new_root, "llama-dist", "llama-server")))
+
+    def test_a_model_taken_off_the_list_is_still_cleared_from_disk(self):
+        added, llama = os.path.join(self.tmp.name, "added"), os.path.join("llama-dist", "llama-server")
+        self.roots["added"] = added
+        self.set_runners(f"import os; os.makedirs({os.path.join(added, 'llama-dist')!r}); open({os.path.join(added, llama)!r}, 'w').close()")
+        with mock.patch.object(srv, "_sync_kernel_8081_to_loaded_runtimes", return_value=None):
+            srv._run_kernel_llm_boot("added")
+            self.assertTrue(os.path.exists(added))
+            del self.roots["added"]
+            self.set_runners("pass")
+            srv._run_kernel_llm_boot("gemma4-31b")
+        self.assertFalse(os.path.exists(added))
+        self.assertTrue(os.path.exists(os.path.join(self.roots["gemma4-31b"], llama)))
 
 
 class DisconnectTest(unittest.TestCase):
