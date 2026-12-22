@@ -432,18 +432,28 @@ func (b *Bridge) RunJSON(timeout time.Duration, args ...string) (map[string]any,
 	return nil, fmt.Errorf("bridge gave no JSON: %s", strings.TrimSpace(tail))
 }
 
-// Stream runs a long subcommand (wake) and hands each output line to onLine. A wake
-// takes a few minutes at most; past the limit the process is killed.
-func (b *Bridge) Stream(onLine func(string), args ...string) error {
+// Stream runs a long subcommand (wake) and hands each output line to onLine; past the limit
+// the process is killed. With started, the process reads from a pipe, which started gets.
+func (b *Bridge) Stream(onLine func(string), limit time.Duration, started func(io.WriteCloser), args ...string) error {
 	cmd := b.cmd(b.p.Python, args...)
+	var in io.WriteCloser
+	if started != nil {
+		var err error
+		if in, err = cmd.StdinPipe(); err != nil {
+			return err
+		}
+	}
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	if started != nil {
+		started(in)
+	}
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait(); pw.Close() }()
-	timer := time.AfterFunc(15*time.Minute, func() { _ = cmd.Process.Kill() })
+	timer := time.AfterFunc(limit, func() { _ = cmd.Process.Kill() })
 	defer timer.Stop()
 	sc := bufio.NewScanner(pr)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)

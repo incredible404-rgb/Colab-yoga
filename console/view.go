@@ -128,6 +128,8 @@ func (a *App) runtimeLine(p Palette) (col s.Color, text, tip string) {
 	case a.releasing:
 		text = "正在释放实例…"
 		return p.Warning, text, text
+	case a.grab != nil:
+		return p.Warning, a.grab.grabStatus(), a.grab.grabLine()
 	case a.waking:
 		text, tip = wakeDoing[min(max(a.wakeStage, 0), len(wakeDoing)-1)], a.wakeLine
 		if tip == "" {
@@ -183,6 +185,7 @@ func (a *App) wakeOff() string {
 func (a *App) wakeSlot() {
 	const (
 		waking = iota
+		grabbing
 		done
 		redeploy
 		wake
@@ -190,6 +193,8 @@ func (a *App) wakeSlot() {
 	ui.Row().Style(s.MinWidth(104)).Children(func() {
 		ui.DynamicOn(a.follow(func() int {
 			switch {
+			case a.grab != nil:
+				return grabbing
 			case a.waking:
 				return waking
 			case a.connected:
@@ -207,6 +212,8 @@ func (a *App) wakeSlot() {
 					}
 					return "唤醒中…"
 				}, s.Grow(1))
+			case grabbing:
+				a.stopGrabButton(s.Grow(1))
 			case done:
 				doneStep("已唤醒", s.Grow(1)).
 					Tooltip("实例在运行。要重启服务端，去「连接」页点「重新部署服务端」")
@@ -961,7 +968,7 @@ func (a *App) button[V ui.StringValue](label V, b button, attrs ...s.Attr) ui.El
 }
 
 // wakeButton is one button of two halves: its label wakes the remembered GPU, its arrow
-// opens a menu of the others. The row draws the face and the halves only tint it, so the
+// opens a menu of the others and of grabbing one when Colab has none free. The row draws the face and the halves only tint it, so the
 // two are one shape whatever line heights their contents have: as two buttons side by
 // side, the label and a "▾" came out 35 and 33 DIPs high in the real window, with a seam
 // between them. The arrow is drawn, not a glyph, and a short rule parts the halves. It is
@@ -1017,6 +1024,8 @@ func (a *App) wakeButton() {
 					for _, g := range gpuChoices {
 						m.Item(g).Radio(g == a.gpu).OnClick(a.on(func() { a.setGPU(g) }))
 					}
+					m.Separator()
+					m.Item("一直抢 " + a.gpu + "，直到分到").OnClick(a.on(a.startGrab))
 				})
 			}
 		})

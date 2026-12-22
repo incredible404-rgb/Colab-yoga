@@ -80,6 +80,9 @@ func mmss(sec float64) string {
 
 // wakeTitle names the wake in flight: a new runtime, or the server put back on one that runs.
 func (a *App) wakeTitle() string {
+	if a.grab != nil {
+		return a.grab.grabTitle()
+	}
 	if a.redeploying {
 		return "正在重新部署服务端"
 	}
