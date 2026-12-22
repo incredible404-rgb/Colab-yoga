@@ -113,7 +113,8 @@ type App struct {
 	inflight          sync.Map
 	tick              int
 	now               func() time.Time
-	disableBackground bool // tests
+	disableBackground bool        // tests
+	serial            sync.Locker // tests with background work: held by each apply, as the main thread is
 
 	version   string    // this build's version ("" under go run and in tests that set none)
 	updateTag string    // a release newer than this build, "" when there is none
@@ -160,6 +161,10 @@ func (a *App) setVersion(v string) {
 // changed (directly in tests, which have no main loop and say themselves what changed).
 func (a *App) apply(fn func()) {
 	if !a.live {
+		if a.serial != nil {
+			a.serial.Lock()
+			defer a.serial.Unlock()
+		}
 		fn()
 		return
 	}
@@ -468,6 +473,11 @@ func (a *App) updateTray() {
 // ─── Google account (bridge auth_url / auth_code / auth_logout) ───────────────
 
 func (a *App) startBinding() {
+	if a.grab != nil { // a machine it gets would bill the account being left, out of sight
+		a.grab.then = a.startBinding
+		a.stopGrab()
+		return
+	}
 	if a.authBusy {
 		return
 	}
@@ -898,7 +908,11 @@ func (a *App) startWake(grab *grabRun) {
 		started = func(in io.WriteCloser) { a.apply(func() { grab.bridgeStarted(in) }) }
 	}
 	a.updateTray()
-	a.once("wake", func() {
+	if a.disableBackground {
+		return
+	}
+	// Not once: waking is the guard, and it is over before the account is read again below.
+	go func() {
 		// A failed wake exits non-zero after printing WAKE_ERROR; the exit status then only
 		// repeats what the user was already told.
 		reported := false
@@ -915,7 +929,11 @@ func (a *App) startWake(grab *grabRun) {
 					reported = true
 					why := strings.TrimSpace(strings.TrimPrefix(line, "WAKE_ERROR:"))
 					if a.grab != nil && a.grab.stopping {
-						a.flash(why) // stopped as asked: no failure to show
+						if why == grabStopped {
+							a.flash(why) // stopped as asked: no failure to show
+						} else {
+							a.notify("抢机器已停止", why) // with a machine left to see to
+						}
 						return
 					}
 					a.wakeErr = why
@@ -959,7 +977,7 @@ func (a *App) startWake(grab *grabRun) {
 			}
 		})
 		a.refreshAccount()
-	})
+	}()
 }
 
 func (a *App) setGPU(g string) {
