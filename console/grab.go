@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -25,8 +26,7 @@ type grabRun struct {
 	gpu      string
 	tries    int            // requests Colab refused so far
 	reason   string         // why it refused the last one
-	asked    time.Time      // when the request in flight set out
-	next     int            // seconds until the next, when Colab wants them slower
+	asked    time.Time      // when the request in flight set out, or the next will
 	stdin    io.WriteCloser // the bridge listens here for cancel
 	stopping bool           // asked to stop; the request in flight still has to come back
 	then     func()         // what waits for the grab to be over
@@ -96,7 +96,7 @@ func (a *App) noteGrab(line string) {
 	if a.grab == nil || json.Unmarshal([]byte(strings.TrimPrefix(line, "WAKE_GRAB:")), &r) != nil {
 		return
 	}
-	a.grab.tries, a.grab.reason, a.grab.next = r.Attempt, r.Reason, int(r.Next)
+	a.grab.tries, a.grab.reason = r.Attempt, r.Reason
 	a.grab.asked = a.now().Add(time.Duration(r.Next * float64(time.Second)))
 	if r.Attempt == 1 || r.Attempt%20 == 0 { // hours of refusals would push all else out of the log
 		a.logf("抢 %s：第 %d 次没抢到（%s）", a.grab.gpu, r.Attempt, r.Reason)
@@ -119,15 +119,15 @@ func (a *App) grabbed() {
 // grabTitle and grabLine are what the model card says of a grab; grabStatus is the top bar's.
 func (g *grabRun) grabTitle() string { return "正在抢 " + g.gpu }
 
-func (g *grabRun) grabLine() string {
+func (g *grabRun) grabLine(now time.Time) string {
 	switch {
 	case g.stopping:
 		return "正在停止：等 Colab 回完这一次申请，最多 45 秒。"
 	case g.tries == 0:
 		return "正在向 Colab 申请。没有空闲机器时，它约半分钟才回话。"
 	}
-	if g.next > 5 {
-		return fmt.Sprintf("第 %d 次没抢到：%s。%d 秒后再申请。", g.tries, g.reason, g.next)
+	if wait := g.asked.Sub(now); wait > 3*time.Second {
+		return fmt.Sprintf("第 %d 次没抢到：%s。%s 后再申请。", g.tries, g.reason, mmss(math.Ceil(wait.Seconds())))
 	}
 	return fmt.Sprintf("第 %d 次没抢到：%s。已接着申请。", g.tries, g.reason)
 }
@@ -158,7 +158,7 @@ func (a *App) stopGrabButton(attrs ...s.Attr) {
 		return "停止抢"
 	}), button{look: is(warn), do: a.stopGrab, off: func() string {
 		if a.grab != nil && a.grab.stopping {
-			return a.grab.grabLine()
+			return a.grab.grabLine(a.now())
 		}
 		return ""
 	}, tip: is("停止抢机器。这一刻刚好抢到的也会退回，不会留下计费")}, attrs...)

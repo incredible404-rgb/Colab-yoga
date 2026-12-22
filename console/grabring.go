@@ -42,9 +42,17 @@ func (a *App) grabRow(won *ui.Signal[bool]) {
 				if a.grab == nil {
 					return "抢到了，开始部署。"
 				}
-				return a.grab.grabLine()
+				return a.grab.grabLine(a.now())
 			}), 13, pal.Text2, s.Pretty(true)).ContentTransition(crossfade)
-			words(grabHint, 12, pal.Text3, s.Pretty(true))
+			words(a.follow(func() string {
+				switch {
+				case a.grab == nil:
+					return "已开始计费。"
+				case a.grab.stopping:
+					return "这一刻刚好抢到的也会退回，不会留下计费。"
+				}
+				return grabHint
+			}), 12, pal.Text3, s.Pretty(true))
 		})
 	})
 }
@@ -79,8 +87,8 @@ func (a *App) grabRing(won *ui.Signal[bool]) {
 		}
 		return a.now().Sub(a.grab.asked).Truncate(time.Second)
 	})
-	var asked time.Time     // the request the ring shows
-	var shown, last float32 // how far it is, and how far the one before it got
+	var asked, left time.Time // the request the ring shows, and when the one before it was refused
+	var shown, last float32   // how far it is, and how far the one before it got
 	ring.Draw(func(pt *ui.Painter, r ui.Rect) {
 		cx, cy, rad := r.X+r.W/2, r.Y+r.H/2, r.W/2-width
 		pt.StrokePath(arc(cx, cy, rad, 0, 1), width, track())
@@ -93,16 +101,15 @@ func (a *App) grabRing(won *ui.Signal[bool]) {
 			return
 		}
 		if !a.grab.asked.Equal(asked) {
-			asked, last, shown = a.grab.asked, shown, 0
+			asked, left, last, shown = a.grab.asked, pt.Now(), shown, 0
 		}
 		run := pt.Now().Sub(asked)
 		shown = grabProgress(run)
-		if run < 0 {
-			pt.RepaintAfter(-run) // Colab wants the next request later
-		}
-		if run >= 0 && run < grabEmpty && last > 0 && !pt.ReduceMotion() {
-			pt.StrokePath(arc(cx, cy, rad, last*easeStandard(float32(run)/float32(grabEmpty)), last), width, col())
+		if gone := pt.Now().Sub(left); gone < grabEmpty && last > 0 && !pt.ReduceMotion() {
+			pt.StrokePath(arc(cx, cy, rad, last*easeStandard(float32(gone)/float32(grabEmpty)), last), width, col())
 			pt.AnimationFrame()
+		} else if run < 0 {
+			pt.RepaintAfter(-run) // Colab wants the next request later
 		}
 		if shown > 0 {
 			pt.StrokePath(arc(cx, cy, rad, 0, shown), width, col())
@@ -117,6 +124,9 @@ func (a *App) grabRing(won *ui.Signal[bool]) {
 			words(a.follow(func() string {
 				if a.grab == nil {
 					return ""
+				}
+				if a.now().Before(a.grab.asked) {
+					return strconv.Itoa(a.grab.tries) // the next has yet to set out
 				}
 				return strconv.Itoa(a.grab.tries + 1)
 			}), 15, pal.Text, digits).ContentTransition(numeric)
