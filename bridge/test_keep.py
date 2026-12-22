@@ -502,6 +502,14 @@ class VmCodeTests(unittest.TestCase):
         self.assertEqual(self.run_code(0, OSError(), False)[1], [], "it may be busy: ask again first")
 
 
+class EntryTests(unittest.TestCase):
+    def test_the_bridge_finds_its_own_files_without_the_scripts_folder_on_the_path(self) -> None:
+        # -I leaves that folder out, as the bundled Windows Python always does.
+        run = cb.subprocess.run([sys.executable, "-I", "-X", "utf8", cb.__file__, "--help"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(run.returncode, 0, run.stderr[-400:])
+        self.assertIn("keeper_guard", run.stdout)
+
+
 class GuardTests(unittest.TestCase):
     def test_another_program_with_the_keepers_number_is_not_the_keeper(self) -> None:
         import os

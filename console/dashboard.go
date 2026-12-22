@@ -228,15 +228,17 @@ func (a *App) idleBlock() {
 	}
 	ui.Column().Style(s.Gap(10), s.PaddingTop(16), hairline, themeMotion).Children(func() {
 		words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true))
-		a.gauge(frac, func() s.Color {
-			switch held := a.kept().Mode == keepHold; {
-			case held && frac() >= 1:
-				return pal.Warning
-			case !held && frac() < 0.2:
-				return pal.Danger
-			}
-			return pal.Accent
-		}, "留多久")
+		ui.Show(a.follow(func() bool { _, f := a.keepLine(); return f >= 0 }), func() {
+			a.gauge(frac, func() s.Color {
+				switch held := a.kept().Mode == keepHold; {
+				case held && frac() >= 1:
+					return pal.Warning
+				case !held && frac() < 0.2:
+					return pal.Danger
+				}
+				return pal.Accent
+			}, "留多久")
+		})
 	})
 }
 

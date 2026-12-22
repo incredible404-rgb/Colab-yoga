@@ -32,6 +32,8 @@ import threading
 import argparse
 from functools import partial
 
+# The bundled Windows Python searches only what its ._pth lists, not the folder of the script it runs.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keep_policy
 import requests
 from google.auth.exceptions import RefreshError, TransportError
