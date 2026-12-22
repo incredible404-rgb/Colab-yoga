@@ -11,13 +11,14 @@ import { systemHost } from "./src/core/systemHost";
 import { Shell } from "./src/pages/Shell";
 import { type Console, createConsole } from "./src/store";
 
-/** The tray's hint keeps to the two numbers that matter. */
+/** The tray's hint: which build this is (its version says nsh), and the two numbers that matter. */
 function trayTip(c: Console): string {
   const a = c.account();
-  if (!a.known) return "Colab-yoga";
-  if (!a.loggedIn) return "Colab-yoga · 未绑定 Google 账号";
+  const name = `Colab-yoga ${c.host.version}`.trim();
+  if (!a.known) return name;
+  if (!a.loggedIn) return `${name} · 未绑定 Google 账号`;
   const billing = a.active > 0 ? `计费中 ${c.rate().rate.toFixed(2)} CU/h` : "不在计费";
-  return `Colab-yoga · ${billing} · 余额 ${thousands(c.balance())} CU`;
+  return `${name} · ${billing} · 余额 ${thousands(c.balance())} CU`;
 }
 
 /** The tray, and what brings the window back or ends the app. */
