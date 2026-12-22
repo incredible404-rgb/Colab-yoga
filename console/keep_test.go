@@ -85,7 +85,7 @@ func TestHoldingAMachineAndGoingBack(t *testing.T) {
 	if a.kept().Mode != keepIdle {
 		t.Error("another machine starts over")
 	}
-	a.acct.Active, a.acct.Endpoint = 0, ""
+	a.acct.Active, a.acct.Endpoint, a.connected = 0, "", false
 	a.setKeep(keepChoice{Mode: keepUntil, Until: a.now().Add(2 * time.Hour)})
 	if a.keep.Next.Mode != keepUntil || a.kept().Mode != keepUntil {
 		t.Error("without a machine the choice is for the next")
@@ -120,6 +120,21 @@ func TestAChoiceDuringAWakeIsForTheMachineItGot(t *testing.T) {
 	a.setKeep(keepChoice{Mode: keepHold})
 	if a.keep.Machines["gpu-new"].Mode != keepHold || a.keep.Next.known() || a.acct.Active != 1 {
 		t.Errorf("chosen for %+v", a.keep)
+	}
+}
+
+func TestBeforeTheAccountIsReadTheMachineIsTheKeepers(t *testing.T) {
+	a := fakeApp(t)
+	a.acct = Account{}
+	a.keeper = Keeper{Alive: true, Endpoint: "gpu-x"}
+	a.keep.Machines["gpu-x"] = keepChoice{Mode: keepHold}
+	if text, _ := a.keepLine(); a.kept().Mode != keepHold || strings.Contains(text, "下一台") {
+		t.Errorf("the bill says %q", text)
+	}
+	a.keeper = Keeper{}
+	a.setKeep(keepChoice{Mode: keepHold})
+	if a.keep.Next.known() {
+		t.Error("with a server that answers, a choice is never quietly the next machine's")
 	}
 }
 

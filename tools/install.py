@@ -610,24 +610,20 @@ def get_dir_size_mb(path: Path) -> float:
 
 
 def verify_bridge(install_dir: Path, local_appdata: Path | None, write_bytecode: bool = True) -> str:
-    """Import the bridge with the install's own runtime; returns its one-line OK message."""
+    """Start the bridge with the install's own runtime, as the console does: the embedded Python
+    looks for imports in fewer places than one that is handed the path. Returns an OK message."""
     py = bundled_python(install_dir)
-    bridge_dir = install_dir / "bridge"
-    flags = ["-X", "utf8"] + ([] if write_bytecode else ["-B"])
-    code = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import colab_yoga_bridge; "
-        "print('bridge verified OK (Python %s)' % sys.version.split()[0])"
-    )
+    flags = ["-s", "-X", "utf8"] + ([] if write_bytecode else ["-B"])
     env = dict(os.environ)
     if local_appdata is not None:
         env["LOCALAPPDATA"] = str(local_appdata)
     if not write_bytecode:
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-    r = subprocess.run([str(py)] + flags + ["-c", code, str(bridge_dir)],
-                       capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+    r = subprocess.run([str(py)] + flags + [str(install_dir / "bridge" / "colab_yoga_bridge.py"), "--help"],
+                       capture_output=True, text=True, encoding="utf-8", env=env, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise RuntimeError(f"Runtime verification failed:\nstdout: {r.stdout}\nstderr: {r.stderr}")
-    return r.stdout.strip()
+    return "bridge verified OK"
 
 
 def layout_install_dir(paths: InstallPaths, built_exe: Path | None, dry_run: bool, write_bytecode: bool = True):

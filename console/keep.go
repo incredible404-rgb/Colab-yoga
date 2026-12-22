@@ -87,10 +87,14 @@ func readKeep(path string) keepBook {
 	return book
 }
 
-// machine names the machine the account holds, "" when it holds none.
+// machine names the machine the account holds, "" when it holds none. Until the account has
+// been read, a server that answers belongs to the one the keeper keeps.
 func (a *App) machine() string {
 	if a.acct.Active > 0 {
 		return a.acct.Endpoint
+	}
+	if !a.acct.Known && a.connected && a.keeper.Alive {
+		return a.keeper.Endpoint
 	}
 	return ""
 }
@@ -121,7 +125,7 @@ func (a *App) kept() keepChoice {
 // keeper would, within half a minute.
 func (a *App) setKeep(c keepChoice) {
 	endpoint := a.machine()
-	if a.acct.Active > 0 && endpoint == "" {
+	if endpoint == "" && (a.acct.Active > 0 || a.connected) {
 		a.flash("还没读到这台机器的编号，稍等几秒再试")
 		return
 	}

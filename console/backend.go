@@ -492,7 +492,8 @@ type Keeper struct {
 	Beats      int
 	LastBeat   time.Time
 	ExitReason string
-	Rev        int // which rules it follows
+	Rev        int    // which rules it follows
+	Endpoint   string // the machine it keeps
 }
 
 func readKeeper(path string) Keeper {
@@ -501,7 +502,7 @@ func readKeeper(path string) Keeper {
 	if err != nil || json.Unmarshal(b, &m) != nil {
 		return Keeper{}
 	}
-	k := Keeper{Beats: int(num(m, "beats", 0)), ExitReason: str(m, "exit_reason", ""), Rev: int(num(m, "rev", 1))}
+	k := Keeper{Beats: int(num(m, "beats", 0)), ExitReason: str(m, "exit_reason", ""), Rev: int(num(m, "rev", 1)), Endpoint: str(m, "endpoint", "")}
 	if ts := num(m, "last_beat_ts", 0); ts > 0 {
 		k.LastBeat = time.Unix(int64(ts), 0)
 	}
