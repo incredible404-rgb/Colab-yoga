@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # direct/**: a small change of the maintainer's, checked here and then pushed to main as it is.
+    branches: [main, "direct/**"]
   pull_request:
 
 permissions:
