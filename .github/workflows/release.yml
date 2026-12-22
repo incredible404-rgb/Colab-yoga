@@ -51,7 +51,7 @@ jobs:
         run: |
           # Both platforms may get here together: whichever loses the create finds the draft.
           gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "" \
+            || gh release create "$TAG" --draft --verify-tag --title "$TAG (MyGo)" --notes "" \
             || gh release view "$TAG" >/dev/null
           cd "$RUNNER_TEMP/colab-yoga-release"
           gh release upload "$TAG" Colab-yoga-*.zip Colab-yoga-*.zip.sha256 --clobber
