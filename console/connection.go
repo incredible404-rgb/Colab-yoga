@@ -57,14 +57,17 @@ func (a *App) runtimeCard() {
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 			a.button(a.follow(func() string {
 				switch {
-				case a.waking:
+				case a.waking && a.grab == nil:
 					return "唤醒部署中…"
 				case a.acct.Active > 0:
 					return "重新部署服务端"
 				}
 				return "唤醒实例并部署"
 			}), button{off: func() string {
-				if a.waking {
+				switch {
+				case a.grab != nil:
+					return "正在抢机器，抢到会自动部署"
+				case a.waking:
 					return "正在唤醒并部署"
 				}
 				return a.wakeOff()
