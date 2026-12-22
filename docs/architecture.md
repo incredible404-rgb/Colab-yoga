@@ -288,7 +288,8 @@ first. The keeper does not: it cannot tell whose balance it reads after an accou
 - What was there at the first reading is one lot with only a latest expiry ("最晚"). `credits --lot
   2026-01-31=500 --lot …` replaces the guess: name every arrival since the oldest one; the balance
   is what is left of the newest, and anything beyond them came earlier. Until then the card gives no
-  daily figure and "每一批" offers the command.
+  countdown or daily figure. "每一批" has a form for it (`console/arrivals.go`), filled with the
+  arrivals known so far, which runs the same command.
 - The lots always add up to the balance. Use between two readings that also hold an arrival makes
   that lot smaller than what was granted and leaves the difference on older ones. When such a lot is
   over (2 days past the last day it can live) and its units are still there, they go to the next lot;

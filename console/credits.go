@@ -6,7 +6,6 @@ package main
 import (
 	"fmt"
 	"math"
-	"runtime"
 	"slices"
 	"time"
 
@@ -19,7 +18,7 @@ const creditsSoon = 14 // days: from here on the line is a warning
 // CreditLot is what is left of one arrival of compute units. After is the last reading
 // without it and zero when nobody saw it arrive: Expires is then the latest it can be.
 type CreditLot struct {
-	Left                 float64
+	Left, Amount         float64
 	After, Seen, Expires time.Time
 }
 
@@ -29,7 +28,7 @@ func readCredits(m map[string]any) []CreditLot {
 	var out []CreditLot
 	for _, r := range rows {
 		if row, ok := r.(map[string]any); ok {
-			out = append(out, CreditLot{Left: num(row, "left", 0), After: unixTime(num(row, "after", 0)),
+			out = append(out, CreditLot{Left: num(row, "left", 0), Amount: num(row, "amount", 0), After: unixTime(num(row, "after", 0)),
 				Seen: unixTime(num(row, "seen", 0)), Expires: unixTime(num(row, "expires", 0))})
 		}
 	}
@@ -65,14 +64,14 @@ func (l CreditLot) when() string {
 
 func (l CreditLot) wait(now time.Time) string {
 	switch d := daysTo(l.Expires, now); {
+	case l.unseen():
+		return "没看到哪天到账，可能更早"
 	case d <= 0 && l.loose():
 		return "随时可能到期"
 	case d < 0:
 		return "应该已到期"
 	case d == 0:
 		return "今天"
-	case l.unseen():
-		return fmt.Sprintf("最多还有 %d 天", d)
 	default:
 		return fmt.Sprintf("还有 %d 天", d)
 	}
@@ -98,6 +97,9 @@ func (a *App) creditLots() []CreditLot {
 	return a.acct.Credits
 }
 
+// creditsUnseen: some units are of no known day.
+func (a *App) creditsUnseen() bool { return slices.ContainsFunc(a.creditLots(), CreditLot.unseen) }
+
 // creditText is the first lot to expire, and what it takes to waste nothing.
 func (a *App) creditText() (first, pace string) {
 	lots, now := a.creditLots(), a.now()
@@ -105,8 +107,12 @@ func (a *App) creditText() (first, pace string) {
 		return "", ""
 	}
 	first = fmt.Sprintf("最先到期 %s CU · %s（%s）", thousands(lots[0].Left), lots[0].when(), lots[0].wait(now))
-	if slices.ContainsFunc(lots, CreditLot.unseen) { // a daily figure from a latest date would be too low
-		return first, "有一批没看到是哪天到账的，可能更早到期。在「每一批」里可以补上"
+	if i := slices.IndexFunc(lots, CreditLot.unseen); i >= 0 { // counting from a latest date would promise too much
+		if i == 0 {
+			first = fmt.Sprintf("有 %s CU 不知道哪天到账，%s到期", thousands(lots[0].Left), lots[0].when())
+			return first, "可能更早到期。在「每一批」里补上到账日才能算准"
+		}
+		return first, fmt.Sprintf("另有 %s CU 不知道哪天到账，可能更早到期。在「每一批」里补上才能算准", thousands(lots[i].Left))
 	}
 	perDay := creditPace(lots, now)
 	if perDay == 0 {
@@ -142,33 +148,30 @@ func (a *App) creditsBlock() {
 	})
 }
 
-// creditsCommand is what tells the bridge when units arrived, with an example to fill in.
-func (a *App) creditsCommand() string {
-	call := ""
-	if runtime.GOOS == "windows" {
-		call = "& " // PowerShell runs a quoted path only so
-	}
-	return fmt.Sprintf(`%s"%s" -X utf8 "%s" credits --lot %s=500`, call, a.paths.Python, a.paths.Bridge, a.now().Format("2006-01-02"))
-}
-
 func (a *App) creditsPanel() {
 	ui.Column().Style(s.Width(360), s.Padding(16), s.Gap(12)).Children(func() {
 		title("每一批算力的到期日", 18)
-		for _, l := range a.creditLots() {
-			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(2)).Children(func() {
-					words(l.when()+"到期", 13, pal.Text)
-					words(l.wait(a.now()), 12, pal.Text3)
+		ui.Show(a.follow(a.editingArrivals), a.arrivalsForm, func() {
+			ui.Column().Style(s.Gap(12)).Children(func() {
+				ui.For(a.follow(a.creditLots), func(l CreditLot) CreditLot { return l }, func(l CreditLot) {
+					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(2)).Children(func() {
+							words(l.when()+"到期", 13, pal.Text)
+							words(a.follow(func() string { return l.wait(a.now()) }), 12, pal.Text3)
+						})
+						words(thousands(l.Left)+" CU", 13, pal.Text, digits, s.NoWrap(true))
+					})
 				})
-				words(thousands(l.Left)+" CU", 13, pal.Text, digits, s.NoWrap(true))
+				words("Colab 只给总余额，不列批次。这里按每次到账起 90 天、先到期的先扣来推算。", 12, pal.Text3, s.Pretty(true))
+				ui.Row().Style(s.Justify(s.End)).Children(func() {
+					a.button(a.follow(func() string {
+						if a.creditsUnseen() {
+							return "补到账日"
+						}
+						return "改到账日"
+					}), button{do: a.editArrivals}, s.Padding(4, 12), s.FontSize(12)).Label("写到账日")
+				})
 			})
-		}
-		words("Colab 只给总余额，不列批次。这里按每次到账起 90 天、先到期的先扣来推算。", 12, pal.Text3, s.Pretty(true))
-		if slices.ContainsFunc(a.creditLots(), CreditLot.unseen) {
-			words("补上到账日：复制命令，把日期和 CU 改成实际的；每次到账写一个 --lot，在终端里运行。", 12, pal.Text2, s.Pretty(true))
-			ui.Row().Style(s.Justify(s.End)).Children(func() {
-				a.button("复制命令", button{do: func() { a.copy(a.creditsCommand(), "已复制命令") }}, s.Padding(4, 12), s.FontSize(12))
-			})
-		}
+		})
 	})
 }

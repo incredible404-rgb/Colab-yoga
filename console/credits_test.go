@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +93,7 @@ func TestBillSaysWhatExpiresFirst(t *testing.T) {
 		}
 	}
 	a.acct.Credits = []CreditLot{{Left: 5, Seen: now, Expires: now}}
-	if text, _ := a.creditText(); text != fmt.Sprintf("最先到期 5.00 CU · 最晚 %s（今天）", now.Format("1 月 2 日")) {
+	if text, _ := a.creditText(); text != fmt.Sprintf("有 5.00 CU 不知道哪天到账，最晚 %s到期", now.Format("1 月 2 日")) {
 		t.Errorf("an unseen arrival reads %q", text)
 	}
 	loose := CreditLot{Left: 5, After: now.AddDate(0, 0, -95), Seen: now.AddDate(0, 0, -75), Expires: now.AddDate(0, 0, -5)}
@@ -101,19 +102,78 @@ func TestBillSaysWhatExpiresFirst(t *testing.T) {
 	}
 }
 
-func TestAnUnseenArrivalGivesNoDailyFigure(t *testing.T) {
+func TestAnUnseenArrivalCanBeDatedFromTheCard(t *testing.T) {
 	a, now := withCredits(t)
-	a.acct.Credits = []CreditLot{{Left: 1500, Seen: now, Expires: now.AddDate(0, 0, 90)}}
+	known := now.AddDate(0, 0, -10).Add(7 * time.Minute)
+	a.acct.Credits = []CreditLot{{Left: 1500, Amount: 1500, Seen: now, Expires: now.AddDate(0, 0, 80)},
+		{Left: 490, Amount: 500, After: known, Seen: known, Expires: known.AddDate(0, 0, 90)}}
 	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "（最多还有 90 天）") || !hasTextPart(tt, "可能更早到期") || hasTextPart(tt, "平均每天") {
+	if !hasTextPart(tt, "有 1,500.00 CU 不知道哪天到账，最晚") || hasTextPart(tt, "平均每天") || hasTextPart(tt, "还有 80 天") {
 		t.Errorf("texts %q", tt.Texts())
 	}
-	if err := tt.Click("每一批"); err != nil {
-		t.Fatal(err)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
 	}
+	click("每一批")
+	click("写到账日")
+	if n := len(a.arrivals.rows); n != 2 || a.arrivals.rows[0].cu.Peek() != "500" || a.arrivals.rows[1].day.Peek() != "" {
+		t.Fatalf("the known arrival and an empty row: %d", n)
+	}
+	click("到账日 2")
+	tt.Type(now.AddDate(0, 0, -40).Format("2006/1/2"))
+	click("保存到账日") // the CU is missing: nothing is sent
+	if a.arrivals.busy {
+		t.Fatal("saved a row without its CU")
+	}
+	click("到账 CU 2")
+	tt.Type("2,000")
+	lots, wrong := a.readArrivals()
+	want := []string{"--lot=" + known.Format("2006-01-02T15:04:05") + "=500", "--lot=" + now.AddDate(0, 0, -40).Format("2006-01-02") + "T00:00:00=2000"}
+	if wrong != "" || !slices.Equal(lots, want) {
+		t.Fatalf("%q, %q; want %q", lots, wrong, want)
+	}
+	click("保存到账日")
+	if !a.arrivals.busy {
+		t.Fatal("not saved")
+	}
+	a.finishArrivals(a.acct.Email, map[string]any{"ok": false, "error": "没读到余额"}, nil)
+	tt.Frame()
+	if a.arrivals.busy || !tt.HasText("没读到余额") || len(a.arrivals.rows) != 2 {
+		t.Error("a failure keeps what was typed and says why")
+	}
+	lot := func(left float64, at time.Time) any {
+		return map[string]any{"left": left, "amount": left, "after": float64(at.Unix()), "seen": float64(at.Unix()), "expires": float64(at.Add(creditLife).Unix())}
+	}
+	a.finishArrivals(a.acct.Email, map[string]any{"ok": true, "credits": []any{lot(1500, now.AddDate(0, 0, -40)), lot(490, known)}}, nil)
+	tt.Frame()
 	tt.Advance(time.Second)
-	if _, ok := tt.Find("复制命令"); !ok || !strings.Contains(a.creditsCommand(), "credits --lot 2026-03-01=500") {
-		t.Errorf("no way to say when it arrived: %q, %q", tt.Texts(), a.creditsCommand())
+	if a.editingArrivals() || !hasTextPart(tt, "最先到期 1,500.00 CU") || !hasTextPart(tt, "平均每天要用") || !tt.HasText("改到账日") {
+		t.Errorf("the card follows what was saved: %q", tt.Texts())
+	}
+}
+
+func TestArrivalsThatCannotBe(t *testing.T) {
+	a, now := withCredits(t)
+	day := func(ago int) string { return now.AddDate(0, 0, -ago).Format("2006-01-02") }
+	for _, c := range []struct{ day, cu, want string }{
+		{"", "", "至少写一次到账"}, {"昨天", "5", "到账日写成"}, {day(1), "", "大于 0"}, {day(1), "-5", "大于 0"}, {day(1), "NaN", "大于 0"},
+		{day(-1), "5", "不能晚于今天"}, {day(91), "5", "已经过期"}, {day(0), "5", ""}, {day(89), "1,000.5", ""},
+	} {
+		a.acct.Credits = nil
+		a.editArrivals()
+		a.arrivals.rows[0].day.Set(c.day)
+		a.arrivals.rows[0].cu.Set(c.cu)
+		if _, wrong := a.readArrivals(); (wrong == "") != (c.want == "") || !strings.Contains(wrong, c.want) {
+			t.Errorf("%q %q: %q, want %q", c.day, c.cu, wrong, c.want)
+		}
+	}
+	a.acct.Email = "other@example.com"
+	if a.editingArrivals() {
+		t.Error("the form of another account stays open")
 	}
 }
 

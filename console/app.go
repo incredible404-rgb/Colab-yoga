@@ -85,6 +85,7 @@ type App struct {
 	serverHere        string     // the version of the server this console deploys
 	untilText         *ui.Signal[string]
 	capText           *ui.Signal[string]
+	arrivals          arrivalForm // when compute units arrived, as being typed
 	askQuit           *ui.Signal[bool]
 	leaveAfterRelease bool // chosen on the way out
 	left              bool // the console was told to quit (tests read it)
