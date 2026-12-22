@@ -10,6 +10,11 @@ import (
 )
 
 var gpuChoices = []string{"G4", "H100", "A100", "L4", "T4"}
+
+// gpuOptions are gpuChoices with their memory, which decides what fits. (An A100 comes in two
+// sizes; the bridge asks for the larger first.)
+var gpuOptions = []option{{"G4", "96 GB"}, {"H100", "80 GB"}, {"A100", "40 / 80 GB"}, {"L4", "24 GB"}, {"T4", "16 GB"}}
+
 var idleChoices = []int{15, 30, 60, 0}
 
 // connectionPage is what is set up now and then: the runtime, where its server is, when
@@ -23,12 +28,40 @@ func (a *App) connectionPage() {
 	a.urlsCard()
 }
 
-// choice is a row of which one is chosen: at reads which from the state, and choose hears
-// of the user choosing another.
-func (a *App) choice(name string, labels []string, at func() int, choose func(int)) {
+// option is one of a choice: its name, and what there is to know of it, if anything.
+type option struct{ name, note string }
+
+// choiceGlide is the identity of a choice's highlight, which slides from the option left to
+// the one chosen, as the left rail's does.
+type choiceGlide struct{ of string }
+
+var (
+	choiceRow  = s.Of(s.AlignSelf(s.Start), s.Padding(3), s.Gap(2), s.Radius(12), s.Background(pal.Panel), themeMotion)
+	choiceItem = s.Of(s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(1), s.Padding(7, 18), s.MinWidth(76),
+		s.Radius(9), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Checked(s.TextColor(pal.Text)), colorMotion)
+)
+
+// choice is a labeled row of options of which one is chosen: at reads which from the state,
+// and choose hears of the user choosing another.
+func (a *App) choice(label string, options []option, at func() int, choose func(int)) {
 	sel := ui.NewSignal(at())
 	ui.Watch(a.follow(at), func(i, _ int) { sel.Set(i) })
-	ui.Segmented(sel, labels...).Style(s.AlignSelf(s.Start)).Label(name).OnChange(a.on(func() { choose(sel.Peek()) }))
+	glide := ui.Animate(&ui.Transition{Match: choiceGlide{label}, Animation: springPop, Position: true, Size: true, Colors: true})
+	parts := ui.SegmentedBase(sel)
+	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() { choose(sel.Peek()) })).Children(func() {
+		for i, o := range options {
+			chosen := func() bool { return sel.Get() == i }
+			parts.Segment().Style(choiceItem).Label(o.name).Children(func() {
+				ui.Show(chosen, func() {
+					ui.Box().Style(s.Position(s.Absolute), s.Size(s.Fill), s.ZIndex(-1), s.Radius(9), s.Background(pal.Hover), glide).IgnoreInput(true)
+				})
+				ui.Text(o.name).Style(s.FontSize(13), s.FontWeight(600), s.NoWrap(true))
+				if o.note != "" {
+					words(o.note, 11, pal.Text3, s.When(chosen, s.TextColor(pal.Accent)), s.NoWrap(true), colorMotion)
+				}
+			})
+		}
+	})
 }
 
 // field is the look of a text input that holds an address or a code.
@@ -51,9 +84,17 @@ func (a *App) runtimeCard() {
 				return reading{value: a.acct.Accel, col: pal.Text}
 			})
 		})
-		words("唤醒时申请的 GPU", 12, pal.Text3)
-		a.choice("GPU 型号", gpuChoices, func() int { return max(0, slices.Index(gpuChoices, a.gpu)) },
-			func(i int) { a.setGPU(gpuChoices[i]) })
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			// A grab holds on to the GPU it set out for: what is chosen now is for the next.
+			words(a.follow(func() string {
+				if a.waking {
+					return "下次申请的 GPU"
+				}
+				return "申请哪种 GPU"
+			}), 12, pal.Text3)
+			a.choice("GPU 型号", gpuOptions, func() int { return max(0, slices.Index(gpuChoices, a.gpu)) },
+				func(i int) { a.setGPU(gpuChoices[i]) })
+		})
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 			a.button(a.follow(func() string {
 				switch {
@@ -119,7 +160,7 @@ func (a *App) serverCard() {
 
 func (a *App) idleCard() {
 	card(3, "自动释放", "闲置这么久没人用就释放实例，网页 / Magpie / MCP 的对话都算在用", nil, func() {
-		a.choice("自动释放", []string{"15 分钟", "30 分钟", "60 分钟", "关闭"}, func() int {
+		a.choice("自动释放", []option{{name: "15 分钟"}, {name: "30 分钟"}, {name: "60 分钟"}, {name: "关闭"}}, func() int {
 			if i := slices.Index(idleChoices, a.idleMin); i >= 0 {
 				return i
 			}
