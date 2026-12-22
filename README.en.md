@@ -2,9 +2,9 @@
 
 [简体中文](README.md) | English
 
-[![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml)
+[![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml) [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/colab-yoga)
 
-> **This is the nsh architecture branch.** The console is rewritten on [nsh](https://nsh.dev) (Native Shell, TypeScript), with new motion; `main` is still the Go + MyGo version. Both share the same `bridge/`, `server/`, settings and state files and are interchangeable. This branch has been run on Windows; macOS is not verified on a real machine yet.
+> **This is a trial branch on nsh. It does not replace the original.** The released Colab-yoga is the Go + [MyGo](https://github.com/egoist/mygo) version on `main`; it keeps being developed, and it is the one to use and the one in [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases). This branch rewrites the console on [nsh](https://nsh.dev) (Native Shell, TypeScript) to see how well nsh fits; its versions carry `-nsh` (`0.6.0-nsh.1` is the first trial build based on 0.6.0). It has been run on Windows only and has no released package: to try it, [build the portable zip](#build-the-portable-package-yourself) and run it from a folder of its own. It shares settings and state files with the released version.
 
 A system tray console for self-hosted LLMs on paid Google Colab GPUs: wake or release the instance in one click, keep an eye on your balance and on whether each endpoint is reachable, and let it shut down on its own when nobody is using it.
 
@@ -53,12 +53,14 @@ Two ways, and neither depends on another application's install directory: Colab-
 
 ### Option 1: download the portable package
 
+Releases holds the MyGo version; for the nsh trial, [build the zip yourself](#build-the-portable-package-yourself) and use it the same way.
+
 1. Download `Colab-yoga-<version>-windows-amd64.zip` or `Colab-yoga-<version>-darwin-arm64.zip` (with its `.sha256` next to it) from [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases).
 2. Unzip it anywhere and run `Colab-yoga.exe` (Windows) or open `Colab-yoga.app` (macOS; if Gatekeeper blocks a browser download, run `xattr -cr Colab-yoga` once). No separate Python install is needed. The whole folder can be moved as a unit; do not take `Colab-yoga.exe` / `Colab-yoga.app` out of it on its own.
 3. Settings and state live in `%LOCALAPPDATA%\Colab-yoga` (Windows) or `~/Library/Application Support/Colab-yoga` (macOS), not in the unzipped folder. The package creates no shortcuts and writes nothing to the registry; delete the folder to uninstall.
 4. The model list `colab_kernel_runners.json` (exported by colab-gpu-llm-service's `colab_kernel.py`, contains API keys) and the local MCP config `local_mcp_bridge.json` are both written to that config directory by default, and the console reads them from there, so the package works from any folder with no files to copy by hand; a file of the same name next to the app binary takes precedence. The package ships neither; without a model list the model library is empty and says how to export one.
 
-**Update notice.** At most once a day the console asks GitHub for the version number of the latest release; when there is a newer one, a row "新版本 x.y.z" appears above the account at the bottom left and opens that release's page. It only tells you: nothing is downloaded or replaced on its own. Getting the new package and unpacking it over the old one is up to you, and settings and state are untouched. To stop the request, add `"updateCheck": "off"` to `settings.json`.
+**Update notice.** Released versions only; a trial build, with `-nsh` in its version, does not check. At most once a day the console asks GitHub for the version number of the latest release; when there is a newer one, a row "新版本 x.y.z" appears above the account at the bottom left and opens that release's page. It only tells you: nothing is downloaded or replaced on its own. Getting the new package and unpacking it over the old one is up to you, and settings and state are untouched. To stop the request, add `"updateCheck": "off"` to `settings.json`.
 
 ### Option 2: install from source
 
@@ -68,13 +70,15 @@ Two ways, and neither depends on another application's install directory: Colab-
 The installer downloads the pinned nsh that builds the UI and checks its SHA-256; no compiler toolchain is needed.
 
 ```bash
-git clone https://github.com/incredible404-rgb/Colab-yoga.git
+git clone -b nsh-architecture https://github.com/incredible404-rgb/Colab-yoga.git
 cd Colab-yoga
 # Windows:
 py -3 tools/install.py
 # macOS:
 python3 tools/install.py
 ```
+
+It installs to the same place as the released version, so when Colab-yoga is already on this machine the installer of this branch stops and leaves it alone; to put the nsh version in its place, add `--replace`.
 
 That one command:
 
@@ -83,7 +87,7 @@ That one command:
 - installs the dependencies into `site-packages/` from [bridge/requirements.txt](bridge/requirements.txt): pinned versions, every wheel hash-checked, binary wheels only, targeting CPython 3.12 (`win_amd64` or `macosx_arm64`);
 - places `bridge/` and `server/`, creates shortcuts (Start menu + desktop `.lnk` on Windows, `~/Applications/Colab-yoga.app` symlink on macOS), and smoke-tests the bridge with the bundled runtime.
 
-Running it again is an upgrade: dependencies are not reinstalled when their versions match, and a running console is closed first and reopened afterwards. Add `--dry-run` to see what it would do, or `--root <dir>` to try it elsewhere.
+Running it again with `--replace` is an upgrade: dependencies are not reinstalled when their versions match, and a running console is closed first and reopened afterwards. Add `--dry-run` to see what it would do, or `--root <dir>` to try it elsewhere.
 
 ### Build the portable package yourself
 

@@ -2,9 +2,9 @@
 
 中文 | [English](README.en.md)
 
-[![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml)
+[![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml) [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/colab-yoga)
 
-> **这是 nsh 架构版分支。** 管理台界面用 [nsh](https://nsh.dev)（Native Shell，TypeScript）重写，动效随之升级；`main` 分支仍是 Go + MyGo 版。两版共用同样的 `bridge/`、`server/`、设置和状态文件，可以互换。本分支在 Windows 上实测过，macOS 还没有在真机上验证。
+> **这是 nsh 架构的试水分支，不替代原版。** Colab-yoga 的正式版是 Go + [MyGo](https://github.com/egoist/mygo) 版，在 `main` 分支，会继续更新，日常使用和 [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases) 都以它为准。这个分支用 [nsh](https://nsh.dev)（Native Shell，TypeScript）重写了管理台界面，用来试 nsh 合不合适，版本号带 `-nsh`（如 `0.6.0-nsh.1`：基于 0.6.0 的第 1 个试水版）。目前只在 Windows 上实测过，没有发布安装包，想试就按[自己打免安装包](#自己打免安装包)打一个，放在单独的文件夹里运行；它和正式版共用设置和状态文件。
 
 常驻系统托盘的 Colab GPU 管理台：一键唤醒、释放 Google Colab 付费 GPU 上的大模型实例，随时查看余额和各入口是否连通，没人用时自动关停。
 
@@ -53,12 +53,14 @@
 
 ### 方式一：下载免安装包
 
+Releases 里是 MyGo 正式版；nsh 试水版要[自己打包](#自己打免安装包)，用法相同。
+
 1. 在 [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases) 下载对应系统的免安装包：`Colab-yoga-<版本>-windows-amd64.zip` 或 `Colab-yoga-<版本>-darwin-arm64.zip`（旁边有 `.sha256`）。
 2. 解压到任意位置，运行里面的 `Colab-yoga.exe`（Windows）或打开 `Colab-yoga.app`（macOS；若从浏览器下载被 Gatekeeper 拦截，在终端执行一次 `xattr -cr Colab-yoga`）。不需要另外安装 Python；整个文件夹可以整体移动，但不要把 `Colab-yoga.exe` / `Colab-yoga.app` 单独拿出去。
 3. 设置和状态保存在 `%LOCALAPPDATA%\Colab-yoga`（Windows）或 `~/Library/Application Support/Colab-yoga`（macOS），不在解压目录里。免安装包不建快捷方式、不写注册表，删掉文件夹即卸载。
 4. 模型清单 `colab_kernel_runners.json`（colab-gpu-llm-service 的 `colab_kernel.py` 导出，含 API 密钥）和本机 MCP 配置 `local_mcp_bridge.json` 默认都写到上述配置目录，管理台从那里自动读取，所以免安装包放在任意目录都不用手动拷文件；放在可执行程序旁边的同名文件优先。包里不带这两个文件；没有模型清单时，模型列表为空并提示如何导出。
 
-**更新提示。** 管理台每天最多向 GitHub 询问一次最新发布的版本号；有新版本时，左下角账号上方会出现一行「新版本 x.y.z」，点开是该版本的发布页。它只提示，不会自己下载或替换任何文件：下载新包、解压覆盖由你来做，设置和状态不受影响。不想让它联网询问，在 `settings.json` 里加 `"updateCheck": "off"`。
+**更新提示。** 只有正式版会提示，版本号带 `-nsh` 的试水版不检查更新。管理台每天最多向 GitHub 询问一次最新发布的版本号；有新版本时，左下角账号上方会出现一行「新版本 x.y.z」，点开是该版本的发布页。它只提示，不会自己下载或替换任何文件：下载新包、解压覆盖由你来做，设置和状态不受影响。不想让它联网询问，在 `settings.json` 里加 `"updateCheck": "off"`。
 
 ### 方式二：从源码安装
 
@@ -68,13 +70,15 @@
 构建界面用的 nsh 由安装脚本下载固定版本并校验 SHA-256，不需要另装编译工具链。
 
 ```bash
-git clone https://github.com/incredible404-rgb/Colab-yoga.git
+git clone -b nsh-architecture https://github.com/incredible404-rgb/Colab-yoga.git
 cd Colab-yoga
 # Windows:
 py -3 tools/install.py
 # macOS:
 python3 tools/install.py
 ```
+
+安装位置和正式版相同，所以本机已经装了 Colab-yoga 时，本分支的安装脚本会停下、不覆盖；确实要用 nsh 版换掉它，加 `--replace`。
 
 这一条命令会：
 
@@ -83,7 +87,7 @@ python3 tools/install.py
 - 用 pip 按 [bridge/requirements.txt](bridge/requirements.txt) 把依赖装进 `site-packages/`：版本锁定、逐个 wheel 校验哈希、只装二进制包，目标固定为 CPython 3.12（`win_amd64` 或 `macosx_arm64`）；
 - 放好 `bridge/`、`server/`，建快捷方式（Windows 开始菜单与桌面 `.lnk`，macOS 为 `~/Applications/Colab-yoga.app` 符号链接），并用自带的运行时做一次 bridge 自检。
 
-重复运行就是升级：依赖版本没变就不会重新安装，正在运行的管理台会先关掉、装完再打开。想先看会做什么：加 `--dry-run`；想在别处试一遍：`--root <目录>`。
+加 `--replace` 重复运行就是升级：依赖版本没变就不会重新安装，正在运行的管理台会先关掉、装完再打开。想先看会做什么：加 `--dry-run`；想在别处试一遍：`--root <目录>`。
 
 ### 自己打免安装包
 

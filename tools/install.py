@@ -14,6 +14,7 @@ Usage:
   python tools/install.py --check         # Prepare runtime + dev-venv, run AST, nsh check/test and unit tests, stop
   python tools/install.py --dry-run       # Show actions without modifying files
   python tools/install.py --no-restart    # Do not close or launch the GUI
+  python tools/install.py --replace       # Install over the Colab-yoga already on this machine
   python tools/install.py --root <dir>    # Redirect all locations under a sandbox root
   python tools/install.py --embed-zip <f> # Use a local copy of the pinned embeddable zip
 """
@@ -864,6 +865,7 @@ def main(argv=None) -> int:
                         "and the bridge & server unit tests, then exit")
     parser.add_argument("--dry-run", action="store_true", help="Show actions without modifying files")
     parser.add_argument("--no-restart", action="store_true", help="Do not close or restart running GUI")
+    parser.add_argument("--replace", action="store_true", help="Install over the Colab-yoga already on this machine")
     parser.add_argument("--root", type=str, default=None, help="Sandbox root directory")
     parser.add_argument("--embed-zip", type=str, default=None,
                         help="Local copy of the pinned CPython embeddable zip (SHA-256 is still checked)")
@@ -871,6 +873,12 @@ def main(argv=None) -> int:
 
     paths = InstallPaths(args.root)
     print(f"Colab-yoga installer: target={paths.target_install}, sandbox={paths.is_sandbox}")
+
+    # This branch is a trial: it does not take the place of an installed release unless told to.
+    if not (args.check or args.dry_run or args.replace or paths.is_sandbox) and app_binary_exists(paths.target_exe):
+        print(f"{paths.target_exe} is already installed. This branch is a trial of the console on nsh; to try it beside "
+              "the installed one, build a portable zip with tools/package.py. To install over it, add --replace.")
+        return 1
 
     state = {"closed": False, "was_running": False}
 

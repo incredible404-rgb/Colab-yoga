@@ -140,6 +140,8 @@ describe("update", () => {
     expect(newerThan("v1.0.0-beta.1", "0.7.0")).toBe(false);
     expect(newerThan("v1.0.0", "")).toBe(false);
     expect(versionNumbers("1.2")).toBe(null);
+    // A trial build is not told to "update" to the MyGo version, which is another app.
+    expect(versionNumbers("0.6.0-nsh.1")).toBe(null);
   });
   test("the tag is where GitHub's redirect goes", () => {
     expect(tagIn("https://github.com/o/r/releases/tag/v0.5.3")).toBe("v0.5.3");
