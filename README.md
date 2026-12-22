@@ -50,7 +50,7 @@
 
 ### 方式一：下载免安装包
 
-1. 在 [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases) 下载对应系统的免安装包：`Colab-yoga-<版本>-windows-amd64.zip` 或 `Colab-yoga-<版本>-darwin-arm64.zip`（旁边有 `.sha256`）。
+1. 在 [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases) 下载对应系统的免安装包：`Colab-yoga-<版本>-mygo-windows-amd64.zip` 或 `Colab-yoga-<版本>-mygo-darwin-arm64.zip`（旁边有 `.sha256`）。
 2. 解压到任意位置，运行里面的 `Colab-yoga.exe`（Windows）或打开 `Colab-yoga.app`（macOS；若从浏览器下载被 Gatekeeper 拦截，在终端执行一次 `xattr -cr Colab-yoga`）。不需要另外安装 Python；整个文件夹可以整体移动，但不要把 `Colab-yoga.exe` / `Colab-yoga.app` 单独拿出去。
 3. 设置和状态保存在 `%LOCALAPPDATA%\Colab-yoga`（Windows）或 `~/Library/Application Support/Colab-yoga`（macOS），不在解压目录里。免安装包不建快捷方式、不写注册表，删掉文件夹即卸载。
 4. 模型清单 `colab_kernel_runners.json`（colab-gpu-llm-service 的 `colab_kernel.py` 导出，含 API 密钥）和本机 MCP 配置 `local_mcp_bridge.json` 默认都写到上述配置目录，管理台从那里自动读取，所以免安装包放在任意目录都不用手动拷文件；放在可执行程序旁边的同名文件优先。包里不带这两个文件；没有模型清单时，模型列表为空并提示如何导出。
@@ -89,7 +89,7 @@ py -3 tools/package.py --out <仓库之外的目录>
 python3 tools/package.py --out <仓库之外的目录>
 ```
 
-按安装同样的流程在临时目录里组好，压成 `Colab-yoga-<版本>-windows-amd64.zip` 或 `Colab-yoga-<版本>-darwin-arm64.zip`（同目录有 `.sha256`），并审计内容：不含 `colab_kernel_runners.json`、`settings.json`、`keeper.json`、token 或凭据类文件、`.pyc`、密钥特征字符串，发现就删掉 zip 并报错。
+按安装同样的流程在临时目录里组好，压成 `Colab-yoga-<版本>-mygo-windows-amd64.zip` 或 `Colab-yoga-<版本>-mygo-darwin-arm64.zip`（同目录有 `.sha256`），并审计内容：不含 `colab_kernel_runners.json`、`settings.json`、`keeper.json`、token 或凭据类文件、`.pyc`、密钥特征字符串，发现就删掉 zip 并报错。
 
 ## 本机 MCP 桥
 

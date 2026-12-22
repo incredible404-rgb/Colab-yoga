@@ -450,12 +450,20 @@ func (a *App) applyAccountResult(m map[string]any) {
 	a.updateTray()
 }
 
+// name is this build by its version and the interface it has, as the tray shows it.
+func (a *App) name() string {
+	if a.version == "" {
+		return "Colab-yoga · MyGo"
+	}
+	return "Colab-yoga " + a.version + " · MyGo"
+}
+
 // updateTray keeps the tray tooltip on the two numbers that matter.
 func (a *App) updateTray() {
 	if a.tray == nil {
 		return
 	}
-	tip := "Colab-yoga"
+	tip := a.name()
 	switch {
 	case a.grab != nil:
 		tip += " · " + a.grab.grabStatus()

@@ -59,7 +59,7 @@ func (a *App) makeTray() {
 		mygo.Separator(),
 		item("退出（GPU 由后台保活照常管理）", func() { mygo.App.Quit() }),
 	})
-	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: trayIcon, ToolTip: "Colab-yoga", Menu: menu})
+	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: trayIcon, ToolTip: a.name(), Menu: menu})
 	if err != nil {
 		log.Printf("tray: %v", err)
 		return

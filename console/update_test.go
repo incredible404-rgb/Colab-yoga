@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 )
@@ -125,5 +127,23 @@ func TestTheUpdateRowOpensTheReleasePage(t *testing.T) {
 	want := "https://github.com/incredible404-rgb/Colab-yoga/releases/tag/v0.9.0"
 	if len(a.opened) != 1 || a.opened[0] != want {
 		t.Errorf("opened %v", a.opened)
+	}
+}
+
+// The tray names the interface beside the version. The version itself has to stay one that
+// installed consoles understand: with a suffix they would never announce it.
+func TestTheEditionIsNamedBesideAPlainVersion(t *testing.T) {
+	a := fakeApp(t)
+	a.setVersion("0.7.0")
+	if got := a.name(); got != "Colab-yoga 0.7.0 · MyGo" {
+		t.Errorf("the tray shows %q", got)
+	}
+	b, err := os.ReadFile("mygo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct{ Version string }
+	if err := json.Unmarshal(b, &m); err != nil || !newerThan("v"+m.Version, "0.6.0") {
+		t.Errorf("an installed 0.6.0 would not announce %q (%v)", m.Version, err)
 	}
 }
