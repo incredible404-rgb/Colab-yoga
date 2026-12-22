@@ -237,7 +237,7 @@ func (a *App) idleBlock() {
 		// In steps of about two DIPs: a bar that crept on every second would never rest.
 		return math.Ceil(200*a.idleRemainingAt(a.now())/(a.status.IdleTimeoutMin*60)) / 200
 	}
-	ui.Column().Style(s.Gap(10), s.PaddingTop(16), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
+	ui.Column().Style(s.Gap(10), s.PaddingTop(16), hairline, themeMotion).Children(func() {
 		words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"))
 		a.gauge(frac, func() s.Color {
 			if frac() < 0.2 {
@@ -290,7 +290,7 @@ type headline struct {
 
 func (a *App) modelHeadline() headline {
 	id, alias, online := a.servedModel()
-	h := headline{text: "还没有实例", size: 22, col: pal.Text2, hint: "唤醒一台，几分钟后就能在这里加载模型。Colab 没有空闲机器时，让它一直抢到有为止。"}
+	h := headline{text: "还没有实例", size: 22, col: pal.Text2, hint: "唤醒一台，几分钟后就能加载模型。没有空闲机器时，可以一直抢。"}
 	switch m := a.modelByID(id); {
 	case a.waking:
 		h.text, h.col, h.hint, h.timer = a.wakeTitle(), pal.Text, "", a.wakeElapsed()
@@ -308,6 +308,8 @@ func (a *App) modelHeadline() headline {
 		h.text, h.col, h.hint, h.model = alias, pal.Text, "", true
 	case a.wakeFailed():
 		h.text, h.col, h.hint = "唤醒失败", pal.Text, ""
+	case a.connected && len(a.catalog) == 0:
+		h.text, h.hint = "实例已就绪，还没有模型", "左栏还没有模型清单。点「怎么导出」，按三步做完就能加载。"
 	case a.connected:
 		h.text, h.hint = "实例已就绪，还没有模型", "点顶栏的「加载模型」，默认选中上次用的那个，再点一次就开始。"
 	case a.acct.Active > 0:
@@ -688,6 +690,9 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 	})
 }
 
+// hairline parts what shares a card. Alone in that, it has to be plainer than a card's edge.
+var hairline = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderStrong.Alpha(0.7)))
+
 // sparkSlide is how long a new sample takes to slide in and ripple.
 const sparkSlide = 900 * time.Millisecond
 
@@ -771,6 +776,9 @@ func (a *App) waysIn() []wayIn {
 	case checking:
 		web.state, web.note = "idle", "检测中…"
 		apiW.state, apiW.note = "idle", "检测中…"
+	case a.grab != nil:
+		web.state, web.note = "idle", "还没有实例。抢到并加载模型后可用。"
+		apiW.state, apiW.note = web.state, web.note
 	case a.noRuntime():
 		web.state, web.note = "idle", "没有实例。唤醒并加载模型后可用。"
 		apiW.state, apiW.note = web.state, web.note
@@ -797,6 +805,8 @@ func (a *App) waysIn() []wayIn {
 		mag.state, mag.note = "warn", "Magpie 里没有指向这个 Tailscale 地址的供应商。"
 	case mg.Off:
 		mag.state, mag.note = "warn", fmt.Sprintf("「%s」供应商在 Magpie 里是关闭的，各 agent 选不到 %s/*；在 Magpie 里打开即可。", mg.ProviderName, mg.ProviderID)
+	case a.grab != nil:
+		mag.state, mag.note = "idle", "还没有实例。抢到并加载模型后各 agent 可选。"
 	case a.noRuntime():
 		mag.state, mag.note = "idle", "没有实例。唤醒并加载模型后各 agent 可选。"
 	case mg.GatewayUp == nil:
@@ -847,7 +857,7 @@ func (a *App) waysIn() []wayIn {
 func (a *App) wayRow(i int, w func() wayIn) {
 	small := s.Of(s.Padding(4, 12), s.FontSize(12))
 	ui.Column().Style(s.Basis(440), s.Grow(1), s.Shrink(1), s.MinWidth(320), s.Padding(14, 0), s.Gap(6),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
+		hairline, themeMotion).Children(func() {
 		ui.Row().Style(s.Gap(10)).Children(func() {
 			a.dot(func() s.Color {
 				switch w().state {
@@ -861,7 +871,12 @@ func (a *App) wayRow(i int, w func() wayIn) {
 				return pal.Muted
 			}, 8)
 			first := ui.Untrack(w) // its title and its buttons never change
-			words(first.title, 14, pal.Text, s.FontWeight(650), s.NoWrap(true), s.MinWidth(124)).Tooltip(func() string {
+			// The addresses of the left column line up; a path on the right needs the room.
+			titleWidth := float32(0)
+			if i%2 == 0 {
+				titleWidth = 124
+			}
+			words(first.title, 14, pal.Text, s.FontWeight(650), s.NoWrap(true), s.MinWidth(titleWidth)).Tooltip(func() string {
 				if w().state == "ok" {
 					return w().note
 				}

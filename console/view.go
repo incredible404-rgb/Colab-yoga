@@ -129,7 +129,7 @@ func (a *App) runtimeLine(p Palette) (col s.Color, text, tip string) {
 		text = "正在释放实例…"
 		return p.Warning, text, text
 	case a.grab != nil:
-		return p.Warning, a.grab.grabStatus(), a.grab.grabLine()
+		return p.Warning, a.grab.grabStatus(), a.grab.grabLine(a.now())
 	case a.waking:
 		text, tip = wakeDoing[min(max(a.wakeStage, 0), len(wakeDoing)-1)], a.wakeLine
 		if tip == "" {
