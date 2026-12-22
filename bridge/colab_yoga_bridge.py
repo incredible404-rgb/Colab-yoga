@@ -809,7 +809,7 @@ def resolve_runners_path() -> str:
     $COLAB_YOGA_DIR/, next to this install (<install>/), the config dir
     %LOCALAPPDATA%/Colab-yoga/ (where colab-gpu-llm-service's colab_kernel.py exports it by
     default), then the standard install %LOCALAPPDATA%/Programs/Colab-yoga/. The same order
-    as runnersCandidates in console/backend.go. When none exists, the config dir's path (which
+    as pathsFor in console/src/core/paths.ts. When none exists, the config dir's path (which
     callers check with os.path.isfile)."""
     name = "colab_kernel_runners.json"
     install_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

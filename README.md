@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-[![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml) [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/colab-yoga)
+[![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml)
 
 常驻系统托盘的 Colab GPU 管理台：一键唤醒、释放 Google Colab 付费 GPU 上的大模型实例，随时查看余额和各入口是否连通，没人用时自动关停。
 
@@ -22,13 +22,14 @@
 - 状态与用量：余额、计费速率、显存、推理槽位，以及网页、API、Magpie 和本机 MCP 的连通状态。
 - 本机 MCP：唤醒时自动启动，GPU 活跃期间每 60 秒检查并恢复，最后一个会话结束时安全关闭。
 - 手动兜底：MCP 卡片的「启动」按钮在没有 GPU 时也可用；后台启动、禁止重复点击，失败显示原因并可重试。按钮复用现有组件和动效。
-- 原生界面：系统托盘、深浅配色、弹簧位移、按压反馈、减少动画选项，静止时停止绘制。
+- 抢机器：Colab 没有空闲 GPU 时一直重试，分到为止并自动部署，抢到时发系统通知；随时可以停。
+- 原生界面：系统托盘、深浅配色、弹簧位移、滚动数字、按压反馈、减少动画选项，静止时停止绘制。
 
 ## 组成
 
 | 目录 | 运行在 | 作用 |
 |---|---|---|
-| `console/` | 本机 | `Colab-yoga.exe`（Windows）/ `Colab-yoga.app`（macOS）：Go + [MyGo](https://github.com/egoist/mygo) 原生界面，常驻托盘 / 菜单栏 |
+| `console/` | 本机 | `Colab-yoga.exe`（Windows）/ `Colab-yoga.app`（macOS）：TypeScript + [nsh](https://nsh.dev)（Native Shell）原生界面，常驻托盘 / 菜单栏 |
 | `bridge/` | 本机 | `colab_yoga_bridge.py`：Google 账号、唤醒、找回地址、释放、后台保活（keeper） |
 | `server/` | Colab VM | `colab_yoga_server.py`：HTTP API、闲置看门狗、MCP 转发；`vm_boot.py`：唤醒时在 VM 内核里执行 |
 | `tools/` | 本机 | `install.py`：检查、构建、准备运行时与依赖、安装、快捷方式、配置迁移；`package.py`：打免安装包 |
@@ -46,7 +47,7 @@
 
 ## 部署
 
-两种方式，都不依赖任何别的软件的安装目录；运行时的 Python 和依赖由 Colab-yoga 自己带。支持 **Windows 10/11 x64** 与 **macOS Apple Silicon (`darwin-arm64`)**。
+两种方式，都不依赖任何别的软件的安装目录；运行时的 Python 和依赖由 Colab-yoga 自己带。支持 **Windows 10/11 x64** 与 **macOS 14+ Apple Silicon (`darwin-arm64`)**。
 
 ### 方式一：下载免安装包
 
@@ -59,8 +60,10 @@
 
 ### 方式二：从源码安装
 
-- **Windows 10/11 x64**：[Go](https://go.dev/dl/) 1.27+；[PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)（`pwsh`，建快捷方式和管理进程用）；[python.org](https://www.python.org/downloads/windows/) 的 Python 3.10+（带 pip，只用来跑安装脚本和 pip；管理台运行时用的 3.12 由安装脚本另外下载）。
-- **macOS Apple Silicon (`arm64`)**：[Go](https://go.dev/dl/) 1.27+（或设 `GOTOOLCHAIN=auto` 自动拉取）与系统自带或 Homebrew 的 `python3`（独立 CPython 3.12.10 运行时自带 pip，由安装脚本自动下载并校验 SHA-256）。
+- **Windows 10/11 x64**：[PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)（`pwsh`，建快捷方式和管理进程用）；[python.org](https://www.python.org/downloads/windows/) 的 Python 3.10+（带 pip，只用来跑安装脚本和 pip；管理台运行时用的 3.12 由安装脚本另外下载）。
+- **macOS 14+ Apple Silicon (`arm64`)**：系统自带或 Homebrew 的 `python3`（独立 CPython 3.12.10 运行时自带 pip，由安装脚本自动下载并校验 SHA-256）。
+
+构建界面用的 nsh 由安装脚本下载固定版本并校验 SHA-256，不需要另装编译工具链。
 
 ```bash
 git clone https://github.com/incredible404-rgb/Colab-yoga.git
@@ -73,7 +76,7 @@ python3 tools/install.py
 
 这一条命令会：
 
-- 检查（语法、`go vet`、Go 测试、bridge 与 server 的单测），再构建 `Colab-yoga.exe` / `Colab-yoga.app`；
+- 检查（语法、`nsh check`、管理台测试、bridge 与 server 的单测），再构建 `Colab-yoga.exe` / `Colab-yoga.app`；
 - 下载独立 CPython 3.12.10 到安装目录的 `runtime/`（Windows 为 `%LOCALAPPDATA%\Programs\Colab-yoga\runtime`，macOS 为 `~/Library/Application Support/Programs/Colab-yoga/runtime`），校验 SHA-256；已有 `runtime/` 时不重复下载（离线时用 `--embed-zip <文件>` 指向同一个压缩包）；
 - 用 pip 按 [bridge/requirements.txt](bridge/requirements.txt) 把依赖装进 `site-packages/`：版本锁定、逐个 wheel 校验哈希、只装二进制包，目标固定为 CPython 3.12（`win_amd64` 或 `macosx_arm64`）；
 - 放好 `bridge/`、`server/`，建快捷方式（Windows 开始菜单与桌面 `.lnk`，macOS 为 `~/Applications/Colab-yoga.app` 符号链接），并用自带的运行时做一次 bridge 自检。
@@ -118,16 +121,16 @@ python3 tools/package.py --out <仓库之外的目录>
 - 开始菜单或桌面上的「Colab-yoga」。只会运行一个实例：再次打开时，会把已在运行的窗口调出来。
 - 关窗口会缩到托盘，GPU 不受影响。托盘图标的提示里显示是否在计费和当前余额；右键菜单可以打开网页对话、续时、释放（会先打开窗口确认）、退出。
 - 第一次使用：没绑定 Google 账号时，窗口只有一个登录页。点「用 Google 账号登录」会打开浏览器，授权后把页面上的授权码粘贴回来。暂时不想登录可以点「先不登录，进入控制台」：日志和手填服务地址照常可用，唤醒和查余额要先登录。登录之后账号在左栏最下面，点开可以换号、刷新余额、退出。令牌与 colab-gpu-llm-service 共用（系统凭据库里 colab CLI 的条目：Windows 凭据管理器 / macOS 钥匙串；旧版留下的 `~/.config/colab-cli/token.json` 会自动迁入并删除），已经绑定过就不用再绑；同一个账号重新授权不会动正在运行的会话。
-- 一次使用的几步都在顶栏，从左到右：「唤醒 G4」（箭头换 GPU 型号）→「加载模型」→「打开网页对话」→「续时」→「释放」。任何时候只有下一步是实心按钮，做完的步骤留在原位、变暗打勾；现在用不了的按钮是灰的，鼠标停上去会说原因。「加载模型」点第一下会展开模型列表并默认选中上次用的那个，再点一下同一个按钮就开始加载；想换别的，先在列表里点选。唤醒和装载模型的进度在仪表盘的「当前模型」卡里分阶段显示，唤醒失败会停在出错的那一步并写明原因。
+- 一次使用的几步都在顶栏，从左到右：「唤醒 G4」（箭头换 GPU 型号，或者「抢 G4」）→「加载模型」→「打开网页对话」→「续时」→「释放」。任何时候只有下一步是实心按钮，做完的步骤留在原位、变暗打勾；现在用不了的按钮是灰的，鼠标停上去会说原因。「加载模型」点第一下会展开模型列表并默认选中上次用的那个，再点一下同一个按钮就开始加载；想换别的，先在列表里点选。唤醒和装载模型的进度在仪表盘的「当前模型」卡里分阶段显示，唤醒失败会停在出错的那一步并写明原因。
 - 接入地址（Tailscale Service 域名）会从模型清单的脚本里自动识别（先找 `SERVICE_FQDN`，再找任意 `*.ts.net` 域名）；识别不到就在「连接 → 接入地址」里手填。
 - 实例保活由独立的 keeper 进程负责，关掉或退出管理台都不影响；只用命令行 `bridge wake` 唤醒时，wake 成功后也会自己把 keeper 拉起来。服务端的完整状态和控制接口（加载、卸载、改闲置时间、释放）要带随机生成的 Bearer 令牌，由唤醒时下发并保存在 `%LOCALAPPDATA%\Colab-yoga\server_token.json`，管理台会自动携带。只有 `GET /health` 公开最小健康状态，完整 `/api/status` 和日志需要令牌。本地更新后如果仍连接着旧版云端服务，请用「重新部署」同步服务端；下一次唤醒会自动部署匹配版本。云端看门狗把网页、Magpie、MCP 里的对话都算作在用，闲置到设定时间（默认 30 分钟）才会释放实例；剩 5 分钟时会弹系统通知。
 
 ## 开发
 
-源码放在哪里都行。需要 Go 1.27+（MyGo CLI 已在 `console/go.mod` 里固定版本）。
+源码放在哪里都行。管理台是 `console/` 下的 TypeScript，用 `tools/install.py` 里固定的 nsh 版本检查和构建；想直接敲 `nsh` 命令，按 [nsh.dev](https://nsh.dev/docs/installation) 装同一版本。
 
 ```bash
-# 全部检查：AST、go vet、go test、bridge 和 server 的单测（运行时、依赖和 server 测试的 venv 第一次会自动准备）
+# 全部检查：AST、nsh check、管理台测试、bridge 和 server 的单测（运行时、依赖和 server 测试的 venv 第一次会自动准备）
 py -3 tools/install.py --check
 # 检查、构建、安装到本机，并重新打开正在运行的管理台
 py -3 tools/install.py
@@ -135,10 +138,10 @@ py -3 tools/install.py
 
 装好之后，也可以直接用安装目录里的运行时跑：`runtime/python.exe -X utf8 tools/install.py`（它自己没有 pip，只在依赖已经就位时可用）。
 
-- 截图自检：`cd console && SNAP_DIR=<目录> go test -run Snapshots`，会输出深色、浅色、多种尺寸、各种状态的 PNG。
-- 主页动图：`cd console && FRAMES_DIR=<目录> go test -run ReadmeFrames` 输出一次完整使用过程（唤醒、加载模型、切换配色）的逐帧 PNG，合成后就是 `docs/motion.gif`。
-- 动效：都在 `console/motion.go`。位移走弹簧（中途再点会顺着原速度转向），颜色和透明度走短曲线，系统开了「减少动画」时位移直接到位；卡片入场只升起、不淡入（GPU 渲染下大面积的透明度动画会逐帧闪，深色下很明显）；脉冲和流光只在唤醒、释放、装载、推理时出现，静止时窗口不画帧（`TestIdleWindowIsStill` 守着）。动画中间帧截图：`cd console && SNAP_DIR=<目录> go test -run MotionSnapshots`。
-- 图标：`cd console && go run ./cmd/makeicon`，用 MyGo 的画笔生成 `resources/icon.png` 和 `tray.png`。
+- 截图自检：`cd console && nsh test tests/snapshots.test.tsx --target windows --headless`（macOS 为 `--target macos`），用真实渲染输出深色、浅色、多种尺寸、各种状态的 PNG 到 `.nsh/snapshots`。
+- 主页动图：`cd console && nsh test tests/frames.test.tsx --target windows --headless` 输出一次完整使用过程（唤醒、加载模型、切换配色）的逐帧 PNG 到 `.nsh/frames`，合成后就是 `docs/motion.gif`。
+- 动效：参数都在 `console/src/ui/motion.ts`，每个状态变化用什么动效、减少动画时怎样，列在 [console/DESIGN.md](console/DESIGN.md)。位移走弹簧（中途再点会顺着原速度转向），颜色走短曲线；脉冲、流光和光晕只在唤醒、释放、装载、抢机器时出现，静止时窗口不画帧。
+- 图标：`console/resources/icon.png` 和 `tray.png`，界面里的小图标是 `console/src/icons/` 下的 SVG。
 - 改了 `server/` 要重新唤醒才会生效：在「连接」页点「重新部署服务端」，会复用同一台机器，:8081 上的模型和 MCP 转发都不会中断。
 
 ## 许可

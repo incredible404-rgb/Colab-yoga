@@ -18,7 +18,7 @@ Waking a runtime starts billing; switching models interrupts live chats; releasi
 ## Install
 
 1. Prefer the release: download `Colab-yoga-<version>-windows-amd64.zip` (Windows) or `Colab-yoga-<version>-darwin-arm64.zip` (macOS Apple Silicon) and its `.sha256` from https://github.com/incredible404-rgb/Colab-yoga/releases, check the hash, unpack anywhere, and run `Colab-yoga.exe` or open `Colab-yoga.app` (on macOS, run `xattr -cr Colab-yoga` first if Gatekeeper blocks it). Done when the tray / menu-bar icon shows. No Python install is needed; keep the folder whole. If the Releases page has no zip yet, install from source (step 2).
-2. From source: `git clone` the repo, then `py -3 tools/install.py` on Windows (needs Go 1.27+, PowerShell 7, Python 3.10+ with pip) or `python3 tools/install.py` on macOS arm64 (needs Go 1.27+). Done when it prints `bridge verified OK`.
+2. From source: `git clone` the repo, then `py -3 tools/install.py` on Windows (needs PowerShell 7 and Python 3.10+ with pip) or `python3 tools/install.py` on macOS 14+ arm64. Done when it prints `bridge verified OK`.
 3. Loading models needs `colab_kernel_runners.json` (exported by colab-gpu-llm-service's `colab_kernel.py --all` into `%LOCALAPPDATA%\Colab-yoga\` on Windows or `~/Library/Application Support/Colab-yoga/` on macOS; it holds API keys). No file needs copying by hand. Without it the console still binds, wakes and releases, but lists no models and cannot start one.
 4. The local MCP (needs Node.js and Pi) and Magpie are optional; when absent their cards stay quiet, which is not a fault. The local MCP listens only on `127.0.0.1` and the configured `local_tailscale_ip`; `mcp_bridge.configured` false in `GET /api/status` means forwarding is off by choice.
 

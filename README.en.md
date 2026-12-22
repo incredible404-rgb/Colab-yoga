@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-[![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml) [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/colab-yoga)
+[![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml)
 
 A system tray console for self-hosted LLMs on paid Google Colab GPUs: wake or release the instance in one click, keep an eye on your balance and on whether each endpoint is reachable, and let it shut down on its own when nobody is using it.
 
@@ -22,13 +22,14 @@ The model runtime itself (`colab_kernel` startup script, model catalog, Chinese 
 - Status and usage: balance, burn rate, VRAM, inference slots, and connectivity for web chat, API, Magpie, and local MCP.
 - Local MCP: automatic start on wake, recovery checks every 60 seconds while a GPU session is active, and safe shutdown when the last session ends.
 - Manual fallback: the MCP card's **Start** button also works with no GPU. It runs in the background, prevents duplicate clicks, and shows failures with a retry action, using the existing components and motion.
-- Native UI: system tray, dark and light palettes, spring motion, press feedback, reduced motion, and no redraws while idle.
+- Grab: when Colab has no free GPU, keep asking until it has one, then deploy at once and send a system notification; stop any time.
+- Native UI: system tray, dark and light palettes, spring motion, rolling digits, press feedback, reduced motion, and no redraws while idle.
 
 ## Components
 
 | Directory | Runs on | Role |
 |---|---|---|
-| `console/` | Local machine | `Colab-yoga.exe` (Windows) / `Colab-yoga.app` (macOS): native UI built with Go + [MyGo](https://github.com/egoist/mygo), resident in the system tray / menu bar |
+| `console/` | Local machine | `Colab-yoga.exe` (Windows) / `Colab-yoga.app` (macOS): native UI built with TypeScript + [nsh](https://nsh.dev) (Native Shell), resident in the system tray / menu bar |
 | `bridge/` | Local machine | `colab_yoga_bridge.py`: Google account auth, wake, endpoint discovery, release, and background keepalive (`keeper`) |
 | `server/` | Colab VM | `colab_yoga_server.py`: HTTP API, idle watchdog, and MCP forwarding; `vm_boot.py`: executed inside the VM kernel on wake |
 | `tools/` | Local machine | `install.py`: checks, build, runtime and dependency setup, installation, shortcuts, and config migration; `package.py`: builds the portable release zip |
@@ -59,8 +60,10 @@ Two ways, and neither depends on another application's install directory: Colab-
 
 ### Option 2: install from source
 
-- **Windows 10/11 x64**: [Go](https://go.dev/dl/) 1.27+; [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) (`pwsh`, used for shortcuts and process handling); and [python.org](https://www.python.org/downloads/windows/) Python 3.10+ with pip.
-- **macOS Apple Silicon (`arm64`)**: [Go](https://go.dev/dl/) 1.27+ (or `GOTOOLCHAIN=auto`) and `python3` (the bundled standalone CPython 3.12.10 brings its own `pip`, verified by SHA-256).
+- **Windows 10/11 x64**: [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) (`pwsh`, used for shortcuts and process handling); and [python.org](https://www.python.org/downloads/windows/) Python 3.10+ with `pip` (it only runs the installer and `pip`; the console's own 3.12 runtime is downloaded by the installer).
+- **macOS 14+ Apple Silicon (`arm64`)**: `python3` (the bundled standalone CPython 3.12.10 brings its own `pip`, verified by SHA-256).
+
+The installer downloads the pinned nsh that builds the UI and checks its SHA-256; no compiler toolchain is needed.
 
 ```bash
 git clone https://github.com/incredible404-rgb/Colab-yoga.git
@@ -73,7 +76,7 @@ python3 tools/install.py
 
 That one command:
 
-- runs the checks (syntax, `go vet`, Go tests, and the unit tests for bridge and server), then builds `Colab-yoga.exe` / `Colab-yoga.app`;
+- runs the checks (syntax, `nsh check`, the console tests, and the unit tests for bridge and server), then builds `Colab-yoga.exe` / `Colab-yoga.app`;
 - downloads a pinned standalone CPython 3.12.10 into `<install>/runtime` (`%LOCALAPPDATA%\Programs\Colab-yoga\runtime` on Windows, `~/Library/Application Support/Programs/Colab-yoga/runtime` on macOS) and verifies its SHA-256; an existing `runtime/` is not downloaded again (offline, point `--embed-zip <file>` at the same archive);
 - installs the dependencies into `site-packages/` from [bridge/requirements.txt](bridge/requirements.txt): pinned versions, every wheel hash-checked, binary wheels only, targeting CPython 3.12 (`win_amd64` or `macosx_arm64`);
 - places `bridge/` and `server/`, creates shortcuts (Start menu + desktop `.lnk` on Windows, `~/Applications/Colab-yoga.app` symlink on macOS), and smoke-tests the bridge with the bundled runtime.
@@ -124,10 +127,10 @@ Wake starts the local bridge automatically and reuses a running instance. If it 
 
 ## Development
 
-The source can live anywhere. Requires Go 1.27+ (the MyGo CLI version is pinned in `console/go.mod`).
+The source can live anywhere. The console is the TypeScript in `console/`, checked and built with the nsh release pinned in `tools/install.py`; to run `nsh` yourself, install the same release from [nsh.dev](https://nsh.dev/docs/installation).
 
 ```bash
-# Run all checks: AST, go vet, go test, and unit tests for bridge and server (prepares the runtime, dependencies and the server test venv on first run)
+# Run all checks: AST, nsh check, console tests, and unit tests for bridge and server (prepares the runtime, dependencies and the server test venv on first run)
 py -3 tools/install.py --check
 # Check, build, install locally, and reopen the running console
 py -3 tools/install.py
@@ -135,10 +138,10 @@ py -3 tools/install.py
 
 Once installed you can also run the installer with the bundled runtime: `runtime/python.exe -X utf8 tools/install.py` (it has no pip of its own, so this only works while the dependencies are already in place).
 
-- Visual snapshot self-check: `cd console && SNAP_DIR=<dir> go test -run Snapshots` outputs PNG snapshots across dark/light themes, window sizes, and UI states.
-- README animation: `cd console && FRAMES_DIR=<dir> go test -run ReadmeFrames` writes the frames of one whole session (wake, load a model, switch theme); assembled, they are `docs/motion.gif`.
-- Motion lives in `console/motion.go`: movement rides springs (a second click mid-flight turns with its velocity), colors and opacity ease on short curves, and movement jumps to its place when the desktop asks for less motion. Cards rise into place without fading in: on the GPU a large area whose opacity animates flickers frame to frame, plainly so on the dark theme. Pulses and shimmers run only during wake, release, model load and inference; an idle window draws no frames (guarded by `TestIdleWindowIsStill`). Mid-animation screenshots: `cd console && SNAP_DIR=<dir> go test -run MotionSnapshots`.
-- Icons: `cd console && go run ./cmd/makeicon` renders `resources/icon.png` and `tray.png` using MyGo's canvas API.
+- Visual snapshot self-check: `cd console && nsh test tests/snapshots.test.tsx --target windows --headless` (`--target macos` on a Mac) renders PNGs of dark/light themes, window sizes and UI states into `.nsh/snapshots`.
+- README animation: `cd console && nsh test tests/frames.test.tsx --target windows --headless` writes the frames of one whole session (wake, load a model, switch theme) into `.nsh/frames`; assembled, they are `docs/motion.gif`.
+- Motion: its parameters live in `console/src/ui/motion.ts`, and [console/DESIGN.md](console/DESIGN.md) lists what every state change does, with and without reduced motion. Movement rides springs (a second click mid-flight turns with its velocity) and colors ease on short curves; pulses, bands of light and the aura appear only during a wake, a release, a load or a grab, and an idle window draws no frames.
+- Icons: `console/resources/icon.png` and `tray.png`; the small ones in the UI are the SVGs in `console/src/icons/`.
 - Changes under `server/` take effect on the next wake or via **Redeploy Server** on the **Connection** page, which reuses the running VM without interrupting the model or MCP forwarding on `:8081`.
 
 ## License

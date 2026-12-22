@@ -16,7 +16,7 @@ Colab-yoga manages a Colab GPU runtime for any model exported to it. It knows no
 
 ### Set up and check
 
-Prerequisites are in the README under "Install from source" (Go, and a Python 3.10+ on Windows; Go on macOS).
+Prerequisites are in the README under "Install from source" (Python 3.10+ and PowerShell 7 on Windows; `python3` on macOS).
 
 ```bash
 git clone https://github.com/incredible404-rgb/Colab-yoga.git
@@ -24,7 +24,7 @@ cd Colab-yoga
 python tools/install.py --root <a temp dir> --check
 ```
 
-`--check` prepares the bundled runtime in that temp dir and runs everything CI runs: syntax, `go vet`, `go test`, and the bridge and server tests. `--root` keeps it away from a real install. Drop `--check` to also build the console and lay out a full install there.
+`--check` prepares the bundled runtime in that temp dir and runs everything CI runs: syntax, `nsh check`, the console tests, and the bridge and server tests. `--root` keeps it away from a real install. Drop `--check` to also build the console and lay out a full install there.
 
 ### Pull requests
 
@@ -61,7 +61,7 @@ Colab-yoga 管理一台 Colab GPU 运行时，对导出给它的任何模型一�
 
 ### 环境与检查
 
-前置条件见 README「从源码安装」（Windows 需要 Go 和 Python 3.10+；macOS 需要 Go）。
+前置条件见 README「从源码安装」（Windows 需要 Python 3.10+ 和 PowerShell 7；macOS 需要 `python3`）。
 
 ```bash
 git clone https://github.com/incredible404-rgb/Colab-yoga.git
@@ -69,7 +69,7 @@ cd Colab-yoga
 python tools/install.py --root <临时目录> --check
 ```
 
-`--check` 会在这个临时目录里准备自带运行时，并跑 CI 跑的全部内容：语法、`go vet`、`go test`、bridge 与 server 测试。`--root` 让它不碰真实安装。去掉 `--check` 会继续构建管理台并在该目录组出完整安装。
+`--check` 会在这个临时目录里准备自带运行时，并跑 CI 跑的全部内容：语法、`nsh check`、管理台测试、bridge 与 server 测试。`--root` 让它不碰真实安装。去掉 `--check` 会继续构建管理台并在该目录组出完整安装。
 
 ### Pull request
 

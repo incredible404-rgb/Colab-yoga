@@ -10,7 +10,7 @@ exactly as long as it is used. LLM only: no video, image, ComfyUI or Gradio API 
 
 | Dir | Runs on | What |
 |---|---|---|
-| `console/` | this PC / Mac | `Colab-yoga.exe` (Windows) / `Colab-yoga.app` (macOS), Go + MyGo native UI, tray / menu-bar icon |
+| `console/` | this PC / Mac | `Colab-yoga.exe` (Windows) / `Colab-yoga.app` (macOS), TypeScript on nsh (Native Shell), native UI, tray / menu-bar icon |
 | `bridge/` | this PC / Mac | `colab_yoga_bridge.py`, run by the bundled Python: Google account, wake, URL and token recovery, release, the detached keeper |
 | `server/` | the Colab VM | `colab_yoga_server.py` (HTTP API + idle watchdog + MCP forwarder), `vm_boot.py` (what wake runs in the VM kernel) |
 | `tools/` | this PC / Mac | `install.py`: check, build, lay out the install dir, shortcuts, migration; `package.py`: build portable release zip |
@@ -19,6 +19,7 @@ exactly as long as it is used. LLM only: no video, image, ComfyUI or Gradio API 
 
 ```
 Colab-yoga.exe  (or Colab-yoga.app on macOS)
+nsh\, dxcompiler.dll                      Windows: what the exe loads - the console's code and assets, Direct3D's shader compiler
 runtime\python.exe, runtime\pythonw.exe   Windows: python.org embeddable CPython 3.12.10 (python312._pth: python312.zip, ".", "..", "..\site-packages")
 runtime/bin/python3                        macOS arm64: python-build-standalone CPython 3.12.10 (colab_yoga.pth: "../../../..", "../../../../site-packages")
 site-packages/                             the packages pinned in bridge/requirements.txt (51 wheels)
@@ -32,7 +33,7 @@ The release zip is the same tree under a `Colab-yoga/` folder (plus README.txt, 
 without `colab_kernel_runners.json`). The binary uses its own directory (or the folder holding
 `Colab-yoga.app` on macOS) as the install when `bridge/colab_yoga_bridge.py` is beside it, so an
 unzipped package runs where it was unpacked; otherwise it falls back to `<LocalDir>/Programs/Colab-yoga`
-(a dev build run from `console/dist`). Config and state stay in `%LOCALAPPDATA%\Colab-yoga` on
+(a dev build run from `console/.nsh/out`). Config and state stay in `%LOCALAPPDATA%\Colab-yoga` on
 Windows and `~/Library/Application Support/Colab-yoga` on macOS either way.
 
 Self-contained setup (`tools/install.py`, `tools/package.py`): nothing is copied from another
@@ -157,8 +158,7 @@ enough; it is not a defence against the tunnel operator, who relays the traffic.
 The methods, bodies, answers, authentication and the status fields are written down once, in
 [`skills/colab-yoga/references/api.md`](../skills/colab-yoga/references/api.md): it sits in the
 skill folder so an agent that has only the skill, or the release zip, can read it. Keep it
-there and change it together with `server/colab_yoga_server.py` and the console's `Status`
-struct (`console/backend.go`); this file does not repeat it.
+there and change it together with `server/colab_yoga_server.py` and the console's `StatusFields` (`console/src/core/status.ts`); this file does not repeat it.
 
 What `/api/status` costs: GPU/RAM/disk telemetry and the :8081 identity probe are cached for
 about 2 s and shared by concurrent polls (one computation, not one per request); the GPU is
