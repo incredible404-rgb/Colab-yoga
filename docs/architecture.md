@@ -195,9 +195,9 @@ until it is restarted.
   `<app>\runtime\pythonw.exe -X utf8 <bridge> keeper` detached.
 - The keeper (`colab_yoga_bridge.py keeper`, detached pythonw) runs one short kernel
   execution every 30 s, which is what stops Colab reclaiming a CLI runtime after 21–35 min.
-  In that execution it reads `/health` inside the VM; at `idle_remaining_seconds == 0` it
-  releases the runtime via the official API. It stops if the server is gone for 20 min, the
-  assignment disappears, or after 24 h. When a colab_keepalive.py daemon (Track A) already
+  In that execution it reads `/health` inside the VM. What it does with the machine follows
+  the owner's choice (below); it ends when the assignment disappears, and in idle mode also when
+  the server has been gone for 20 min. When a colab_keepalive.py daemon (Track A) already
   covers the runtime it does not stop at once: it skips its own heartbeat and the in-VM
   status read for that cycle, and because it then sees no server status it exits with
   `server_unreachable` once 20 min have passed since it last read one, leaving the daemon
@@ -207,6 +207,42 @@ until it is restarted.
   Magpie and MCP chats keep the runtime. It samples every 5 s, so a chat resets the idle
   countdown within 5 s; the console polls the status every 2.5 s and counts the seconds down
   locally in between, re-anchoring on each poll (for at most 60 s without one).
+
+### How long a machine is kept
+
+The owner chooses, per machine: `idle` (released after 15, 30 or 60 minutes without use, what a
+new machine starts with), `until` (a time) or `hold` (until they release it; an optional line in
+CU only reminds). `bridge/keep_policy.py` holds the rules and `keep.json` the choices, by endpoint,
+plus one for the next machine, which is used up by it. The bridge command `keep` writes it, the
+console through that command; the keeper carries it out, console or not.
+
+- A machine held is never given back by this program: not for a dead server, a lost network, an
+  unreadable `keep.json` or its age. `decide()` answers `beat` whenever it does not know better.
+  Colab's own limit (about 12 h, up to about 24 h on Pro+) still ends it.
+- The server's watchdog releases by itself, so it is set to match: the minutes in idle mode, else
+  0. It starts with what `/content/colab_yoga_idle` says, which a wake uploads before the boot, so
+  a server started anew does not count by its default; the keeper corrects it when it differs. One
+  that will not be told is stopped before it can release a held machine, and started again.
+- A new machine is bound to its choice as it is allocated, and `wake` then prints
+  `WAKE_MACHINE:{"endpoint", "accel"}`. A deployment that fails gives the machine back only in idle
+  mode, and a wake for another GPU type refuses while a machine is held or kept until a time.
+- A machine whose choice is not on file (from before 0.8.1) is taken as its server is set.
+- When the VM answers and its server does not, twice in a row, the keeper runs `vm_boot.py` again:
+  at once, after 90 s, 10 min, then every 30 min; in idle mode three times at most, since every
+  start resets the idle clock. The model on :8081 is not touched. `wake.json` marks a
+  wake under way, which restarts the server itself.
+- A release that fails is tried again with the next beat; the keeper does not leave a machine
+  that still bills.
+- On Windows a scheduled task, `Colab-yoga keeper`, runs `keeper_guard` every 5 minutes, which
+  starts a keeper that died; the keeper sets it while there is a machine and removes it with the
+  machine. A task not renewed for 48 hours deletes itself. A keeper writes `rev` into `keeper.json`: a console or wake that needs a newer one
+  replaces it. macOS has no such guard: there the console restarts the keeper.
+- Reminders (`due()`): the CU line and every 50 CU after it; 1, 2, 4, 8… hours without use; 30 and
+  10 minutes before `until`; 11 and 23 hours of age; 10 minutes without a heartbeat; the end of a
+  machine nobody released. The keeper writes them to `reminders.json` and starts
+  `Colab-yoga --background` (tray only), and the console shows those it has not shown yet.
+- A redeploy asks for the type the machine has, whatever is chosen for the next one: another type
+  would release it first.
 
 ## Billing
 

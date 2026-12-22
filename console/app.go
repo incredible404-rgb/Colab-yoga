@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,14 +37,15 @@ const histLen = 48
 // follow, and only those whose value differs redraw. What a widget writes itself (the text
 // of a field, whether a question is open) is a signal of its own.
 type App struct {
-	rev    *ui.Signal[int]
-	live   bool         // running under mygo (false in tests)
-	win    *mygo.Window // nil while only the tray icon shows
-	tray   *mygo.Tray
-	paths  Paths
-	set    *Settings
-	server *Server
-	bridge *Bridge
+	rev      *ui.Signal[int]
+	live     bool         // running under mygo (false in tests)
+	win      *mygo.Window // nil while only the tray icon shows
+	tray     *mygo.Tray
+	trayHeld bool // the tray icon carries the mark of a machine held
+	paths    Paths
+	set      *Settings
+	server   *Server
+	bridge   *Bridge
 
 	// persisted (settings.json)
 	serverURL              string
@@ -73,6 +76,17 @@ type App struct {
 	access            Access
 	accessEpoch       uint64
 	keeper            Keeper
+	keep              keepBook   // how long each machine is kept
+	keepBusy          bool       // a choice is being written down
+	keepWant          *keepOrder // the one to write next
+	reminder          reminder   // the keeper's latest word on the machine held, until answered
+	remindSeen        int        // the last reminder passed on
+	serverHere        string     // the version of the server this console deploys
+	untilText         *ui.Signal[string]
+	capText           *ui.Signal[string]
+	askQuit           *ui.Signal[bool]
+	leaveAfterRelease bool // chosen on the way out
+	left              bool // the console was told to quit (tests read it)
 	hist              [3][]float64
 	histAt            time.Time // when the last samples came, for the charts to slide them in
 	logs              []string
@@ -135,7 +149,8 @@ func newApp(p Paths) *App {
 		tsURL: ui.NewSignal(""), mcpURL: ui.NewSignal(""), mcpRoot: ui.NewSignal(""),
 		urlDraft: ui.NewSignal(""), authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
-		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel()}
+		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel(),
+		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false)}
 	m := a.set.Load()
 	a.serverURL = str(m, "colabServerURL", "")
 	a.tsURL.Set(str(m, "accessTailscaleURL", ""))
@@ -148,6 +163,12 @@ func newApp(p Paths) *App {
 	a.mcpRoot.Set(root)
 	a.gpu = str(m, "wakeGPUChoiceV2", "G4")
 	a.idleMin = int(num(m, "idleTimeoutMinutes", 30))
+	if !slices.Contains(idleChoices, a.idleMin) {
+		a.idleMin = 30 // 0 was "off", which now belongs to one machine
+	}
+	a.keep = readKeep(p.Keep)
+	a.remindSeen = int(num(m, "reminderSeen", 0))
+	a.serverHere = serverVersionHere(p)
 	a.themeName = str(m, "consoleTheme", "dark")
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
@@ -470,7 +491,7 @@ func (a *App) updateTray() {
 	if a.tray == nil {
 		return
 	}
-	tip := a.name()
+	tip, held := a.name(), false
 	switch {
 	case a.grab != nil:
 		tip += " · " + a.grab.grabStatus()
@@ -480,10 +501,24 @@ func (a *App) updateTray() {
 	case a.acct.Active > 0:
 		rate, _, _ := a.burnRate(a.now())
 		tip += fmt.Sprintf(" · 计费中 %.2f CU/h · 余额 %s CU", rate, thousands(a.balance()))
+		held = a.kept().Mode == keepHold
+		if held {
+			tip += " · 一直留着"
+		}
 	default:
 		tip += fmt.Sprintf(" · 不在计费 · 余额 %s CU", thousands(a.balance()))
 	}
 	a.tray.SetToolTip(tip)
+	if held != a.trayHeld {
+		a.trayHeld = held
+		icon := trayIcon
+		if held {
+			icon = heldIcon(trayIcon)
+		}
+		if err := a.tray.SetIcon(icon, false); err != nil {
+			a.logf("托盘图标没换成：%s", err)
+		}
+	}
 }
 
 // ─── Google account (bridge auth_url / auth_code / auth_logout) ───────────────
@@ -643,12 +678,17 @@ func (a *App) finishMCPStart(res mcpStart) {
 }
 
 func (a *App) ensureKeeper() {
-	k := readKeeper(a.paths.Keeper)
-	var spawn bool
+	k, keep, reminders := readKeeper(a.paths.Keeper), readKeep(a.paths.Keep), readReminders(a.paths.Reminders)
+	var spawn, old bool
 	done := make(chan struct{})
 	a.apply(func() {
 		a.keeper = k
-		spawn = !k.Alive && a.acct.LoggedIn && a.acct.Active > 0 && a.connected &&
+		if !a.keepBusy {
+			a.keep = keep
+		}
+		a.passOn(reminders)
+		old = k.Alive && k.Rev < keeperRev // from before an update: it does not know keep.json
+		spawn = (!k.Alive || old) && a.acct.LoggedIn && a.acct.Active > 0 && a.connected &&
 			time.Since(a.lastKeeperSpawn) > 90*time.Second
 		if spawn {
 			a.lastKeeperSpawn = time.Now()
@@ -659,7 +699,12 @@ func (a *App) ensureKeeper() {
 	if !spawn {
 		return
 	}
-	err := a.bridge.SpawnKeeper()
+	var err error
+	if old {
+		_, err = a.bridge.RunJSON(60*time.Second, "keeper_guard")
+	} else {
+		err = a.bridge.SpawnKeeper()
+	}
 	a.apply(func() {
 		if err != nil {
 			a.logf("启动后台保活失败：%s", err)
@@ -831,26 +876,6 @@ func (a *App) unload(id string) {
 	})
 }
 
-func (a *App) setIdle(mins int) {
-	a.idleMin = mins
-	_ = a.set.Set(map[string]any{"idleTimeoutMinutes": mins})
-	url := a.serverURL
-	if url == "" || !a.connected {
-		return
-	}
-	a.once("idle", func() {
-		st, err := a.server.Post(url, "/api/config_idle", map[string]any{"idle_timeout_minutes": mins})
-		a.apply(func() {
-			if err == nil {
-				a.applyStatus(st)
-			} else {
-				a.flash("改自动释放时间失败：" + shortErr(err))
-				a.noteAuth(err)
-			}
-		})
-	})
-}
-
 func (a *App) release() {
 	if a.releasing {
 		return
@@ -875,6 +900,8 @@ func (a *App) release() {
 
 func (a *App) finishRelease(m map[string]any, err error) {
 	a.releasing = false
+	leave := a.leaveAfterRelease
+	a.leaveAfterRelease = false
 	if err != nil {
 		a.notify("释放失败", shortErr(err))
 		return
@@ -905,7 +932,12 @@ func (a *App) finishRelease(m map[string]any, err error) {
 	a.acct.Burn = 0
 	a.accessEpoch++
 	a.access = Access{}
+	a.reminder = reminder{}
+	a.updateTray()
 	a.flash("已释放全部实例，当前扣费 0.00 CU/h")
+	if leave {
+		a.leave()
+	}
 }
 
 func (a *App) wake() { a.startWake(nil) }
@@ -919,6 +951,9 @@ func (a *App) startWake(grab *grabRun) {
 	a.wakeAt, a.wakeStage, a.wakeLine, a.wakeErr = a.now(), 0, "", ""
 	a.redeploying = a.acct.Active > 0
 	gpu := a.gpu
+	if a.redeploying && slices.Contains(gpuChoices, a.acct.Accel) {
+		gpu = a.acct.Accel // another type would give this machine back first
+	}
 	args, limit := []string{"wake", "--gpu", gpu}, 15*time.Minute
 	var started func(io.WriteCloser)
 	if grab == nil {
@@ -942,6 +977,8 @@ func (a *App) startWake(grab *grabRun) {
 				switch {
 				case strings.HasPrefix(line, "WAKE_GRAB:"):
 					a.noteGrab(line)
+				case strings.HasPrefix(line, "WAKE_MACHINE:"):
+					a.gotMachine(strings.TrimPrefix(line, "WAKE_MACHINE:"))
 				case strings.HasPrefix(line, "WAKE_URL:"):
 					a.setServerURL(strings.TrimSpace(strings.TrimPrefix(line, "WAKE_URL:")), false)
 					a.wakeStage, a.wakeLine = len(wakeStages)-1, "云端服务已就绪"
@@ -999,6 +1036,18 @@ func (a *App) startWake(grab *grabRun) {
 		})
 		a.refreshAccount()
 	}()
+}
+
+// gotMachine takes note of the machine a wake works on: from here on it bills, and what is
+// chosen for it is about this one. The account is read again only when the wake is over.
+func (a *App) gotMachine(line string) {
+	var m struct{ Endpoint, Accel string }
+	if json.Unmarshal([]byte(line), &m) != nil || m.Endpoint == "" {
+		return
+	}
+	a.acct.Active, a.acct.Endpoint, a.acct.Accel = max(1, a.acct.Active), m.Endpoint, m.Accel
+	a.keep = readKeep(a.paths.Keep)
+	a.updateTray()
 }
 
 func (a *App) setGPU(g string) {

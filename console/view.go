@@ -444,6 +444,9 @@ func (a *App) keepButton() {
 		if rem := left(); rem >= 0 {
 			return fmt.Sprintf("续时 %d:%02d", rem/60, rem%60)
 		}
+		if a.kept().Mode == keepUntil {
+			return "续 1 小时"
+		}
 		return "续时"
 	}), button{
 		look: func() look {
@@ -456,15 +459,27 @@ func (a *App) keepButton() {
 			if !a.connected {
 				return "没有连上的实例，不需要续时"
 			}
+			if a.kept().Mode == keepHold {
+				return "已设为一直留着，不需要续时"
+			}
 			return ""
 		},
 		tip: func() string {
 			if left() >= 0 {
 				return "快被自动释放了：点一下重置闲置倒计时"
 			}
+			if c := a.kept(); c.Mode == keepUntil {
+				return "从" + dayTime(c.Until, a.now()) + "再往后延 1 小时"
+			}
 			return "重置闲置自动释放倒计时"
 		},
-		do: a.touch,
+		do: func() {
+			if c := a.kept(); c.Mode == keepUntil {
+				a.setKeep(keepChoice{Mode: keepUntil, Until: c.Until.Add(time.Hour)})
+				return
+			}
+			a.touch()
+		},
 	}, s.MinWidth(keepWidth)).Label("续时")
 }
 
@@ -488,7 +503,7 @@ func (a *App) nav() {
 func (a *App) navList() {
 	ui.ScrollView().Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
 		a.navRow("dashboard", "仪表盘", "算力 · 模型 · 接入")
-		a.navRow("connection", "连接", "实例 · 服务地址 · 自动释放")
+		a.navRow("connection", "连接", "实例 · 留多久 · 服务地址")
 
 		ui.Row().Style(s.Margin(18, 0, 6, 4), s.Gap(4), s.Align(s.Center)).Children(func() {
 			title("模型", 18, s.Grow(1))
@@ -796,6 +811,7 @@ func logLines(lines []string) []logLine {
 // with an Undo.
 func (a *App) dialogs() {
 	a.addDialog()
+	a.quitDialog()
 	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。",
 		ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "释放", OnClick: a.on(a.release)})
 	// With nothing serving there is nothing to switch from: it is a first load.

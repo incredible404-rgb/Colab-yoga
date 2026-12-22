@@ -183,6 +183,21 @@ class CuBurnTest(unittest.TestCase):
             self.assertEqual(srv.estimate_cu_burn_rate(name), rate, name)
 
 
+class IdleSettingTest(unittest.TestCase):
+    def test_a_server_started_anew_keeps_to_what_it_was_set_to(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(srv, "IDLE_FILE", os.path.join(tmp, "idle")), \
+                mock.patch.object(srv, "IDLE_TIMEOUT_MINUTES", 0):
+            srv.save_idle_setting()
+            srv.IDLE_TIMEOUT_MINUTES = 30
+            srv.load_idle_setting()
+            self.assertEqual(srv.IDLE_TIMEOUT_MINUTES, 0)
+            with open(srv.IDLE_FILE, "w", encoding="utf-8") as f:
+                f.write("x")
+            srv.IDLE_TIMEOUT_MINUTES = 30
+            srv.load_idle_setting()
+            self.assertEqual(srv.IDLE_TIMEOUT_MINUTES, 30)
+
+
 class RunnersShaTest(unittest.TestCase):
     def test_names_the_list_by_content_and_follows_a_new_one(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1396,8 +1411,8 @@ class ApiTokenTest(BoundStatusTestCase):
                 mock.patch.object(srv, 'get_hardware_snapshot', side_effect=AssertionError('private telemetry')):
             response = self.bare().get('/health')
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(set(response.json()), {'ok', 'idle_remaining_seconds', 'idle_timeout_minutes',
-                                               'is_downloading', 'is_loading_vram', 'llm_online'})
+        self.assertEqual(set(response.json()), {'ok', 'idle_seconds', 'idle_remaining_seconds',
+                                               'idle_timeout_minutes', 'is_downloading', 'is_loading_vram', 'llm_online'})
         self.assertTrue(response.json()['ok'])
         self.assertNotIn(marker, response.text)
         self.assertNotIn(TEST_TOKEN, response.text)

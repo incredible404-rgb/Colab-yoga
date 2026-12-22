@@ -15,6 +15,7 @@ import (
 
 func (a *App) dashboard() {
 	a.pageHeader("仪表盘", a.dashboardSubtitle)
+	a.reminderBar()
 	// Two cards side by side, wrapping under each other when the window is narrow. The
 	// model card comes first: a wake and a model load show their progress in it, and in a
 	// small window the second card is below the fold.
@@ -219,32 +220,23 @@ func (a *App) spentReading() reading {
 }
 
 func (a *App) idleBlock() {
-	text := func() string {
-		st := a.status
-		switch {
-		case !a.reporting() && a.idleMin > 0:
-			return fmt.Sprintf("连上后闲置 %d 分钟自动释放", a.idleMin)
-		case !a.reporting() || st.IdleTimeoutMin <= 0:
-			return "自动释放已关闭，用完记得手动释放"
-		}
-		rem := int(a.idleRemainingAt(a.now()))
-		return fmt.Sprintf("闲置 %d 分 %02d 秒后自动释放（网页 / Magpie / MCP 的对话都算在用）", rem/60, rem%60)
-	}
+	text := func() string { text, _ := a.keepLine(); return text }
 	frac := func() float64 {
-		if !a.reporting() || a.status.IdleTimeoutMin <= 0 {
-			return 0
-		}
+		_, f := a.keepLine()
 		// In steps of about two DIPs: a bar that crept on every second would never rest.
-		return math.Ceil(200*a.idleRemainingAt(a.now())/(a.status.IdleTimeoutMin*60)) / 200
+		return math.Ceil(200*max(0, f)) / 200
 	}
 	ui.Column().Style(s.Gap(10), s.PaddingTop(16), hairline, themeMotion).Children(func() {
-		words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"))
+		words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true))
 		a.gauge(frac, func() s.Color {
-			if frac() < 0.2 {
+			switch held := a.kept().Mode == keepHold; {
+			case held && frac() >= 1:
+				return pal.Warning
+			case !held && frac() < 0.2:
 				return pal.Danger
 			}
 			return pal.Accent
-		}, "距离自动释放")
+		}, "留多久")
 	})
 }
 

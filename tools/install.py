@@ -749,6 +749,8 @@ def stop_keeper(paths: InstallPaths, dry_run: bool):
             print(f"[dry-run] keeper: would stop PID {pid}")
             return
         if sys.platform == "win32":
+            # Its guard would start it again in the middle of the copy; the next keeper sets a new one.
+            subprocess.run(["schtasks", "/Delete", "/TN", "Colab-yoga keeper", "/F"], capture_output=True)
             subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
         else:
             try:

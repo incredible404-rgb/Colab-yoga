@@ -32,6 +32,7 @@ import threading
 import argparse
 from functools import partial
 
+import keep_policy
 import requests
 from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
@@ -544,6 +545,7 @@ def cmd_stop_all():
                 pass
 
         stop_keeper()
+        guard_remove()
         clear_server_token()
 
         try:
@@ -931,6 +933,15 @@ def _upload_server_token(contents, token: str) -> None:
             pass
 
 
+def _keep_alive() -> None:
+    """Have a keeper running, and say so when that took doing."""
+    result = ensure_keeper()
+    if result == "failed":
+        print("WAKE_LOG: ⚠️ 后台保活没能启动：请手动运行 colab_yoga_bridge.py keeper，否则实例约 21-35 分钟后会被回收。", flush=True)
+    elif result == "started":
+        print("WAKE_LOG: 已启动后台保活（独立进程，关掉这个命令也不会中断）", flush=True)
+
+
 def _on_wake_url(token: str) -> None:
     """The server is up. Before the URL line reaches the console or an agent: store the
     token it needs for POST calls, and make sure a keeper is keeping the runtime alive (the
@@ -939,11 +950,7 @@ def _on_wake_url(token: str) -> None:
         save_server_token(token)
     except Exception as e:
         print(f"WAKE_LOG: ⚠️ 本机保存控制令牌失败：{type(e).__name__}", flush=True)
-    result = ensure_keeper()
-    if result == "failed":
-        print("WAKE_LOG: ⚠️ 后台保活没能启动：请手动运行 colab_yoga_bridge.py keeper，否则实例约 21-35 分钟后会被回收。", flush=True)
-    elif result == "started":
-        print("WAKE_LOG: 已启动后台保活（独立进程，关掉这个命令也不会中断）", flush=True)
+    _keep_alive()
 
     if not local_mcp_tunnel_configured():
         return  # no reverse tunnel: the local MCP is optional and starts only by hand
@@ -978,7 +985,52 @@ def _release_fresh_session(session: SessionState, stopped: bool = False) -> str:
     return left
 
 
-def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None,
+def _say_machine(sess) -> None:
+    """From this line on the console shows the machine, and sets how long this one is kept."""
+    print("WAKE_MACHINE:" + json.dumps({"endpoint": sess.endpoint, "accel": sess.accelerator}), flush=True)
+
+
+def _to_be_kept(sess) -> bool:
+    """Whether this machine's owner wants it kept, idle or not. Not knowing counts as yes: the
+    question is asked before giving it back."""
+    try:
+        if keep_policy.of(keep_policy.load(keep_path()), sess.endpoint) is None:
+            _adopt_choice(sess)
+        choice = keep_policy.of(keep_policy.load(keep_path()), sess.endpoint)
+    except ValueError:
+        return True
+    return choice is None or choice["mode"] != "idle"
+
+
+def _after_failed_deploy(fresh) -> str:
+    """What becomes of a machine this wake allocated and could not deploy to: one its owner chose to
+    keep is kept, and any other goes back. Returns what to add to the error."""
+    if fresh is None:
+        return ""
+    if _to_be_kept(fresh):
+        ensure_keeper()
+        return "。机器按你的选择留着，还在计费：点「重新部署」再试，不要了就点「释放」"
+    return _release_fresh_session(fresh)
+
+
+def cmd_wake(*args, **kwargs) -> bool:
+    """_wake, marked as under way: it restarts the server itself, so the keeper leaves that be."""
+    mark = _wake_mark_path()
+    try:
+        with open(mark, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid()}, f)
+    except OSError:
+        pass
+    try:
+        return _wake(*args, **kwargs)
+    finally:
+        try:
+            os.remove(mark)
+        except OSError:
+            pass
+
+
+def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None,
              grab: threading.Event = None) -> bool:
     """
     Wake/reuse Colab GPU VM, upload colab_yoga_server.py & runners, execute vm_boot.py.
@@ -1003,6 +1055,7 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
     server_py_path = os.path.abspath(server_py_path)
 
     fresh_session = None  # set only when this call allocated the instance
+    got_url = False
     try:
         session_name = "easycolab"
         print("WAKE_LOG: 🔍 正在检查账号下已有的 Colab 实例...", flush=True)
@@ -1042,6 +1095,13 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
                     print(f"WAKE_ERROR: 账号下还有一台 {cur_acc or 'CPU'} 在计费。抢机器不会先放掉它；"
                           f"确定要换成 {requested_accel.value}，先点「释放」再抢。", flush=True)
                     return False
+                if target_session.endpoint in ep_map:
+                    proxy = ep_map[target_session.endpoint].runtime_proxy_info
+                    target_session.token, target_session.url = proxy.token, proxy.url
+                if target_session.endpoint in ep_map and _to_be_kept(target_session):
+                    print(f"WAKE_ERROR: 账号下的 {cur_acc or 'CPU'} 设了要留着，不会为换成 {requested_accel.value} 释放它；"
+                          "确定不要了，先点「释放」。", flush=True)
+                    return False
                 print(
                     f"WAKE_LOG: 🔄 当前已分配实例型号为 [{cur_acc or 'CPU'}]，正在释放并切换为您选择的 [{requested_accel.value}]...",
                     flush=True,
@@ -1079,8 +1139,17 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
             fresh_session = target_session
             if grab is not None and grab.is_set():
                 raise GrabStopped("已停止抢机器")  # stopped as Colab said yes: it goes back below
+            _bind_choice(target_session.endpoint)
+            _say_machine(target_session)
             if not _wait_for_runtime_ready(target_session, timeout_s=50):
                 print("WAKE_LOG: ⏳ 容器仍在初始化，继续尝试连接内核...", flush=True)
+
+        if fresh_session is None:
+            _say_machine(target_session)
+            # The server is about to start anew: learn what this machine was set to before that is
+            # lost, and have a keeper that knows of it.
+            _adopt_choice(target_session)
+            _keep_alive()
 
         print("WAKE_LOG: 正在上传 Colab-yoga 服务端代码 (colab_yoga_server.py)...", flush=True)
         contents = ContentsClient(target_session)
@@ -1099,6 +1168,8 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
                 contents.upload(runners_path, "content/colab_kernel_runners.json")
             except Exception:
                 pass
+
+        _upload_idle(contents, _choice_of(target_session.endpoint))
 
         # A fresh bearer for the server's control API, delivered as a file the server reads
         # at start. Never printed, never put in the code sent to the kernel (the runtime
@@ -1125,7 +1196,6 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
             state.store.add(target_session)
 
         hook_called = False
-        got_url = False
         boot_errors: list[str] = []  # printed after a fresh instance is released, not before
 
         def _handle_output_item(out):
@@ -1180,18 +1250,25 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
                 _handle_output_item(out)
 
         if got_url:  # the server is up and its URL went out; late errors are only reported
+            _tell_vm(target_session, _choice_of(target_session.endpoint))
             for line in boot_errors:
                 print(line, flush=True)
             return True
         if not boot_errors:
             boot_errors.append("WAKE_ERROR: 部署脚本已结束，但没有拿到服务地址（WAKE_URL）")
-        left = _release_fresh_session(fresh_session) if fresh_session is not None else ""
+        left = _after_failed_deploy(fresh_session)
         for line in boot_errors:
             print(line + left, flush=True)
         return False
 
     except Exception as e:
-        left = _release_fresh_session(fresh_session, isinstance(e, GrabStopped)) if fresh_session is not None else ""
+        if got_url:  # it is up; only the line to it broke
+            print(f"WAKE_LOG: ⚠️ 部署已完成，之后的连接断了：{type(e).__name__}", flush=True)
+            return True
+        if isinstance(e, GrabStopped):
+            left = _release_fresh_session(fresh_session, True) if fresh_session is not None else ""
+        else:
+            left = _after_failed_deploy(fresh_session)
         print(f"WAKE_ERROR: {e}{left}", flush=True)
         return False
 
@@ -1279,8 +1356,8 @@ def cmd_discover_url():
 
 KEEPER_BEAT_S = 30
 KEEPER_ASSIGN_CHECK_S = 120
-KEEPER_SERVER_GRACE_S = 20 * 60
-KEEPER_MAX_HOURS = 24
+KEEPER_REV = 2  # raised when an older keeper would not follow what a newer console writes
+KEEPER_REVIVE_S = (90, 600, 1800)  # restarts of a dead server: after the first, second, third+ try
 
 _KEEPER_CODE = r"""
 import json, os, re, subprocess, urllib.request
@@ -1294,11 +1371,35 @@ try:
     _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     _res = _opener.open('http://127.0.0.1:7860/health', timeout=15).read()
     _d = json.loads(_res)
-    _o.update(idle_remaining=_d.get('idle_remaining_seconds'), idle_timeout=_d.get('idle_timeout_minutes'),
+    _o.update(idle_seconds=_d.get('idle_seconds'), idle_remaining=_d.get('idle_remaining_seconds'), idle_timeout=_d.get('idle_timeout_minutes'),
               llm_online=_d.get('llm_online'))
 except Exception as _e:
     _o['status_error'] = type(_e).__name__
 print('EC_KEEPER:' + json.dumps(_o))
+"""
+
+
+# Sets the server's automatic release, and the file it starts with. With _kill a server that will not
+# be told is stopped (the model goes on serving): the keeper starts it again, and then it knows.
+_TELL_VM_CODE = r"""
+import json, subprocess, urllib.request
+_m, _kill = __MINUTES__, __KILL__
+_o = {'ok': False}
+try:
+    open('/content/colab_yoga_idle', 'w').write(str(_m))
+except OSError:
+    pass
+try:
+    _req = urllib.request.Request('http://127.0.0.1:7860/api/config_idle', method='POST',
+        data=json.dumps({'idle_timeout_minutes': _m}).encode(), headers={'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + open('/content/colab_yoga_token').read().strip()})
+    _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    _o['ok'] = json.loads(_opener.open(_req, timeout=20).read()).get('idle_timeout_minutes') == _m
+except Exception as _e:
+    _o['error'] = type(_e).__name__
+if not _o['ok'] and _kill:
+    subprocess.run(['pkill', '-f', 'python.*/content/colab_yoga_server.py'])
+print('EC_IDLE:' + json.dumps(_o))
 """
 
 
@@ -1311,6 +1412,26 @@ def _colab_yoga_config_dir() -> str:
 
 def keeper_state_path() -> str:
     return os.path.join(_colab_yoga_config_dir(), "keeper.json")
+
+
+def keep_path() -> str:
+    return os.path.join(_colab_yoga_config_dir(), "keep.json")
+
+
+def reminders_path() -> str:
+    return os.path.join(_colab_yoga_config_dir(), "reminders.json")
+
+
+def _wake_mark_path() -> str:
+    return os.path.join(_colab_yoga_config_dir(), "wake.json")
+
+
+def _waking() -> bool:
+    try:
+        with open(_wake_mark_path(), "r", encoding="utf-8") as f:
+            return _pid_alive(int(json.load(f).get("pid") or 0))
+    except Exception:
+        return False
 
 
 def server_token_path() -> str:
@@ -1362,13 +1483,35 @@ def _pid_alive(pid: int) -> bool:
         return e.errno == errno.EPERM
 
 
+def _pid_started(pid: int):
+    """When the process began (Unix time); None when that is not to be had."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = ctypes.c_void_p
+    h = k32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return None
+    times = [ctypes.c_uint64() for _ in range(4)]
+    ok = k32.GetProcessTimes(ctypes.c_void_p(h), *(ctypes.byref(t) for t in times))
+    k32.CloseHandle(ctypes.c_void_p(h))
+    return times[0].value / 1e7 - 11644473600 if ok else None
+
+
 def keeper_status() -> dict:
     try:
         with open(keeper_state_path(), "r", encoding="utf-8") as f:
             st = json.load(f)
     except Exception:
         return {"alive": False}
-    st["alive"] = not st.get("exit_reason") and _pid_alive(int(st.get("pid") or 0))
+    pid = int(st.get("pid") or 0)
+    st["alive"] = not st.get("exit_reason") and _pid_alive(pid)
+    if st["alive"] and st.get("started"):
+        # After a restart of the PC the number may be another program's. A keeper writes down its
+        # start within moments of it.
+        began = _pid_started(pid)
+        st["alive"] = began is None or abs(began - float(st["started"])) < 120
     return st
 
 
@@ -1585,16 +1728,253 @@ def _tfe_keep_alive(endpoint: str) -> None:
         pass
 
 
-def keeper_decide(now: float, vm, last_server_ok: float) -> str:
-    """'beat' | 'release' (server's idle limit reached) | 'stop' (server gone too long)."""
-    if vm and vm.get("app_alive") and vm.get("idle_remaining") is not None:
-        tmo = vm.get("idle_timeout")
-        if isinstance(tmo, (int, float)) and tmo > 0 and vm["idle_remaining"] <= 0:
-            return "release"
-        return "beat"
-    if now - last_server_ok > KEEPER_SERVER_GRACE_S:
-        return "stop"
-    return "beat"
+# ─── How long the machine is kept (keep_policy.py has the rules) ──────────────
+
+def _choice_of(endpoint: str):
+    """The owner's choice for this machine; None when there is none or it cannot be read."""
+    try:
+        return keep_policy.of(keep_policy.load(keep_path()), endpoint)
+    except ValueError:
+        return None
+
+
+def _store_choice(endpoint: str, choice: dict, live=None) -> None:
+    """Write the choice for endpoint ("" for the next machine). With live, the account's endpoints,
+    the choices of machines that are gone are dropped."""
+    try:
+        data = keep_policy.load(keep_path())
+    except ValueError:
+        data = {"machines": {}, "next": None}
+    if endpoint:
+        data["machines"][endpoint] = choice
+    else:
+        data["next"] = choice
+    if live is not None:
+        data["machines"] = {e: c for e, c in data["machines"].items() if e in live or e == endpoint}
+    keep_policy.save(keep_path(), data)
+
+
+def _bind_choice(endpoint: str) -> None:
+    """A machine just allocated takes the choice made for the next one, which is used up by that,
+    else the default: released after so many minutes without use."""
+    now = time.time()
+    try:
+        data = keep_policy.load(keep_path())
+    except ValueError:
+        data = {"machines": {}, "next": None}
+    choice = data["next"] if keep_policy.valid(data["next"]) else None
+    if choice and choice["mode"] == "until" and choice["until"] <= now + 60:
+        choice = None  # the time went by while there was no machine
+    if choice is None:
+        try:
+            with open(os.path.join(_colab_yoga_config_dir(), "settings.json"), "r", encoding="utf-8") as f:
+                minutes = json.load(f).get("idleTimeoutMinutes")
+        except Exception:
+            minutes = None
+        choice = {"mode": "idle", "minutes": minutes if minutes in keep_policy.IDLE_MINUTES else keep_policy.DEFAULT_MINUTES}
+    data["machines"] = {endpoint: {**choice, "set_at": now, "since": now}}
+    data["next"] = None
+    try:
+        keep_policy.save(keep_path(), data)
+    except OSError as e:
+        print(f"WAKE_LOG: ⚠️ 没能记下这台机器留多久：{type(e).__name__}", flush=True)
+
+
+def _vm_says(sess, code: str, mark: str, timeout: int = 40):
+    """Run code in the VM and return the JSON object it prints after mark; None without one."""
+    found = None
+    for out in _exec_on_session(sess, code, timeout=timeout):
+        for line in str(out.get("text") or "").splitlines():
+            if line.startswith(mark):
+                found = json.loads(line[len(mark):])
+    return found
+
+
+def _adopt_choice(sess) -> None:
+    """Take over what a machine was set to before keep.json knew it."""
+    if _choice_of(sess.endpoint):
+        return
+    try:
+        vm = _vm_says(sess, _KEEPER_CODE, "EC_KEEPER:") or {}
+        choice = keep_policy.adopted(vm.get("idle_timeout"), time.time())
+        if choice is None and vm and not vm.get("url") and not vm.get("app_alive"):
+            choice = keep_policy.choice("idle", time.time())  # never had a server: nobody set it to stay
+        # A server that says nothing: better kept, and reminded of, than given back by a guess.
+        _store_choice(sess.endpoint, choice or {"mode": "hold", "cap_cu": None, "set_at": time.time()})
+    except Exception as e:
+        print(f"WAKE_LOG: ⚠️ 没能读到这台机器原来的释放设置：{type(e).__name__}", flush=True)
+        _store_choice(sess.endpoint, {"mode": "hold", "cap_cu": None, "set_at": time.time()})
+
+
+def _upload_idle(contents, choice) -> None:
+    """The setting the server is to start with: without it, a server started anew would count by its
+    own default until somebody told it."""
+    if choice is None:
+        return
+    fd, tmp = tempfile.mkstemp(prefix="colab-yoga-idle-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(str(int(keep_policy.vm_minutes(choice))))
+        contents.upload(tmp, "content/colab_yoga_idle")
+    except Exception as e:
+        print(f"WAKE_LOG: ⚠️ 没能预先下发释放设置，启动后再设：{type(e).__name__}", flush=True)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _tell_vm(sess, choice, kill: bool = False) -> bool:
+    """Have the server's own automatic release follow the choice."""
+    if choice is None:
+        return False
+    try:
+        code = _TELL_VM_CODE.replace("__MINUTES__", str(int(keep_policy.vm_minutes(choice)))).replace("__KILL__", str(bool(kill)))
+        return bool((_vm_says(sess, code, "EC_IDLE:", timeout=60) or {}).get("ok"))
+    except Exception:
+        return False
+
+
+def _revive_server(sess) -> str:
+    """Start the management server again on a machine that lost it. The model keeps running.
+    Returns the new address, "" when it did not come up."""
+    path = os.path.join(_install_dir(), "server", "vm_boot.py")
+    with open(path, "r", encoding="utf-8") as f:
+        code = f.read()
+    for out in _exec_on_session(sess, code, timeout=300):
+        for line in str(out.get("text") or "").splitlines():
+            if line.startswith("WAKE_URL:"):
+                return line[len("WAKE_URL:"):].strip()
+    return ""
+
+
+def cmd_keep(mode: str, endpoint: str = "", minutes=None, until=None, cap_cu=None) -> dict:
+    """Set how long a machine is kept; endpoint "" is the next one to come. The keeper follows
+    within half a minute: it alone releases and tells the VM."""
+    now = time.time()
+    try:
+        choice = keep_policy.choice(mode, now, minutes, until, cap_cu)
+        if endpoint:
+            old = _choice_of(endpoint) or {}
+            if old.get("since"):
+                choice["since"] = old["since"]
+            if mode == "hold":
+                choice["spent_before"] = _spent_on(endpoint)[0] or 0
+        _store_choice(endpoint, choice)
+    except (ValueError, OSError) as e:
+        return {"ok": False, "error": str(e)}
+    if endpoint:
+        ensure_keeper()  # it may have given up on the machine while that was in idle mode
+    return {"ok": True, "endpoint": endpoint, "choice": choice}
+
+
+def _spent_on(endpoint: str):
+    """(CU charged to this machine, when its billing began, CU per hour), None for what is unknown."""
+    try:
+        led = ledger_load()
+        ses = led.get("session") or {}
+        if ses.get("endpoint") and ses["endpoint"] != endpoint:
+            return None, None, None
+        return (max(0.0, float(ses["start_balance"]) - float(led["balance"])), float(ses["start_ts"]),
+                float(led.get("official_rate") or 0) or None)
+    except Exception:
+        return None, None, None
+
+
+def _remind(endpoint: str, found: list) -> None:
+    """Record reminders for the console, and start it in the tray when it is not running: a running
+    one ignores the second launch and reads the file itself."""
+    if not found:
+        return
+    book = keep_policy.reminders_load(reminders_path())
+    keep_policy.record(book, endpoint, found, time.time())
+    keep_policy.save(reminders_path(), book)
+    _open_console_in_tray()
+
+
+def _open_console_in_tray() -> None:
+    app = os.path.join(_install_dir(), "Colab-yoga.exe" if sys.platform == "win32" else "Colab-yoga.app")
+    if not os.path.exists(app):
+        return
+    try:
+        if sys.platform == "win32":
+            _spawn_detached([app, "--background"], cwd=_install_dir())
+        else:
+            subprocess.Popen(["open", "-g", "-a", app, "--args", "--background"])
+    except OSError:
+        pass
+
+
+def _remind_due(endpoint: str, choice, last_beat: float, idle_seconds) -> None:
+    """Give the reminders that are due for this machine."""
+    now = time.time()
+    book = keep_policy.reminders_load(reminders_path())
+    fresh = book.get("endpoint") != endpoint
+    if fresh:
+        book.update(endpoint=endpoint, sent={}, last_active=None)  # a server before 1.3 does not say
+    if isinstance(idle_seconds, (int, float)):
+        book["last_active"] = now - idle_seconds if fresh else max(float(book.get("last_active") or 0), now - idle_seconds)
+    keep_policy.save(reminders_path(), book)
+    spent, began, rate = _spent_on(endpoint)
+    facts = {"spent": spent, "rate": rate, "since": (choice or {}).get("since") or began,
+             "last_active": book["last_active"], "last_beat": last_beat}
+    _remind(endpoint, keep_policy.due(now, choice, facts, book["sent"]))
+
+
+# ─── The keeper's guard (Windows): a scheduled task that starts a keeper that died ────────────
+GUARD_TASK = "Colab-yoga keeper"
+GUARD_RENEW_S = 12 * 3600
+GUARD_LIFE_S = 48 * 3600  # a task nobody renews (the app folder was deleted) deletes itself
+GUARD_XML = """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Keeps the Colab GPU you hold alive. Removed when no GPU is left.</Description></RegistrationInfo>
+  <Triggers><TimeTrigger><StartBoundary>2020-01-01T00:00:00</StartBoundary>
+    <EndBoundary>{end}</EndBoundary><Repetition><Interval>PT5M</Interval></Repetition></TimeTrigger></Triggers>
+  <Settings><DeleteExpiredTaskAfter>PT0S</DeleteExpiredTaskAfter><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT5M</ExecutionTimeLimit></Settings>
+  <Actions><Exec><Command>{python}</Command><Arguments>-s -X utf8 "{bridge}" keeper_guard</Arguments>
+    <WorkingDirectory>{cwd}</WorkingDirectory></Exec></Actions>
+</Task>
+"""
+
+
+def _guard_wanted() -> bool:
+    """Only for a real install: a checkout or a test must not leave a task on the machine."""
+    return sys.platform == "win32" and os.path.isfile(os.path.join(_install_dir(), "Colab-yoga.exe"))
+
+
+def _schtasks(*args) -> bool:
+    try:
+        return subprocess.run(["schtasks", *args], capture_output=True, creationflags=0x08000000, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def guard_install() -> bool:
+    if not _guard_wanted():
+        return False
+    from xml.sax.saxutils import escape
+    end = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + GUARD_LIFE_S))
+    xml = GUARD_XML.format(end=end, python=escape(_keeper_python()), bridge=escape(os.path.abspath(__file__)), cwd=escape(_install_dir()))
+    path = os.path.join(_colab_yoga_config_dir(), "keeper-guard.xml")
+    try:
+        with open(path, "w", encoding="utf-16") as f:
+            f.write(xml)
+        return _schtasks("/Create", "/TN", GUARD_TASK, "/XML", path, "/F")
+    except OSError:
+        return False
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def guard_remove() -> None:
+    if _guard_wanted():
+        _schtasks("/Delete", "/TN", GUARD_TASK, "/F")
 
 
 def cmd_keeper():
@@ -1602,7 +1982,7 @@ def cmd_keeper():
     if cur.get("alive") and int(cur.get("pid") or 0) != os.getpid():
         print(json.dumps({"ok": True, "already_running": True, "pid": cur.get("pid")}))
         return
-    st = {"pid": os.getpid(), "started": time.time(), "beats": 0, "beat_fails": 0, "exit_reason": ""}
+    st = {"pid": os.getpid(), "rev": KEEPER_REV, "started": time.time(), "beats": 0, "beat_fails": 0, "exit_reason": ""}
     _keeper_save(st)
     try:
         logged_in = _has_valid_token()
@@ -1611,11 +1991,14 @@ def cmd_keeper():
         _keeper_save(st)
         return
     if not logged_in:
+        guard_remove()  # a sign-in starts a keeper again
         st["exit_reason"] = "not_logged_in"
         _keeper_save(st)
         return
-    start = time.time()
-    last_server_ok = start
+    last_server_ok = last_beat = time.time()
+    vm_said = None  # the last answer of the VM's server
+    revived_at, revives, server_missing, untold = 0.0, 0, 0, 0
+    guard_at = 0.0
     last_assign_check = 0.0
     next_ledger = 0.0
     sess = None
@@ -1631,9 +2014,6 @@ def cmd_keeper():
     try:
         while True:
             cycle = time.time()
-            if cycle - start > KEEPER_MAX_HOURS * 3600:
-                st["exit_reason"] = "max_hours"
-                break
             if sess is None or cycle - last_assign_check >= KEEPER_ASSIGN_CHECK_S:
                 local, assigns, synced = _safe_sync_sessions(with_status=True)
                 if synced:
@@ -1651,21 +2031,28 @@ def cmd_keeper():
                     sess.token, sess.url, sess.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
                     state.store.add(sess)
                     st["endpoint"] = sess.endpoint
+                    if cycle >= guard_at:  # it runs out by itself unless renewed
+                        guard_at = cycle + GUARD_RENEW_S
+                        guard_install()
             if sess is None:
                 next_ledger = _keeper_wait(time.time() + KEEPER_BEAT_S, "", next_ledger)
                 continue
 
+            try:
+                choice, unreadable = keep_policy.of(keep_policy.load(keep_path()), sess.endpoint), ""
+            except ValueError as e:
+                choice, unreadable = None, str(e)  # keep the machine, change nothing on it
             vm = None
-            if _track_a_covers(sess.endpoint):
+            # The other project's daemon keeps the beat; its server still has to follow the choice.
+            covered = _track_a_covers(sess.endpoint) and (
+                choice is None or choice["mode"] == "idle" and time.time() - float(choice.get("set_at") or 0) > 600)
+            if covered:
                 st["last_detail"] = "track_a_daemon_covers"
             else:
                 try:
-                    for out in _exec_on_session(sess, _KEEPER_CODE):
-                        for line in str(out.get("text") or "").splitlines():
-                            if line.startswith("EC_KEEPER:"):
-                                vm = json.loads(line[len("EC_KEEPER:"):])
+                    vm = _vm_says(sess, _KEEPER_CODE, "EC_KEEPER:")
                     st["beats"] += 1
-                    st["last_beat_ts"] = time.time()
+                    st["last_beat_ts"] = last_beat = time.time()
                     st["last_detail"] = "ok"
                 except Exception as e:
                     st["beat_fails"] += 1
@@ -1673,18 +2060,61 @@ def cmd_keeper():
                 _tfe_keep_alive(sess.endpoint)
             if vm and vm.get("app_alive") and vm.get("idle_remaining") is not None:
                 last_server_ok = time.time()
+                server_missing = 0
+                if time.time() - revived_at > 3600:
+                    revives = 0
+                vm_said = vm
                 st.update(server_url=vm.get("url"), idle_remaining=vm.get("idle_remaining"),
                           llm_online=vm.get("llm_online"))
-            decision = keeper_decide(time.time(), vm, last_server_ok)
+            try:  # again: a beat can take a while, and a choice made meanwhile is the one to follow
+                choice, unreadable = keep_policy.of(keep_policy.load(keep_path()), sess.endpoint), ""
+            except ValueError as e:
+                choice, unreadable = None, str(e)
+            if unreadable:
+                st["last_detail"] = f"keep_error {unreadable[:120]}"
+            elif choice is None and vm is not None and not _waking():
+                choice = keep_policy.adopted(vm.get("idle_timeout"), time.time())
+                if choice:
+                    try:
+                        _store_choice(sess.endpoint, choice)
+                    except OSError as e:  # the file is held for a moment: with the next beat
+                        st["last_detail"] = f"keep_error {type(e).__name__}"
+            st["mode"] = choice["mode"] if choice else ""
+            decision = keep_policy.decide(time.time(), choice, vm, last_server_ok)
             if decision == "release":
                 try:
                     state.client.unassign(sess.endpoint)
-                    state.prune_session(sess.name)
-                except Exception as e:
+                except Exception as e:  # still there and billing: try again with the next beat
                     st["last_detail"] = f"unassign_error {str(e)[:120]}"
-                st["exit_reason"] = "idle_release"
-                break
+                else:
+                    try:
+                        state.prune_session(sess.name)
+                    except Exception:
+                        pass
+                    st["exit_reason"] = "until_release" if choice["mode"] == "until" else "idle_release"
+                    break
+            elif choice and vm and vm.get("app_alive") and vm.get("idle_timeout") not in (None, keep_policy.vm_minutes(choice)):
+                # Told, and in vain: stop it before it gives a held machine back, or in idle mode
+                # lets one bill on that it no longer watches.
+                near = choice["mode"] != "idle" and 0 <= (vm.get("idle_remaining") or 0) < 600
+                untold = 0 if _tell_vm(sess, choice, kill=near or untold >= 10) else untold + 1
+            if vm is not None and vm.get("idle_remaining") is None and not covered and not _waking():
+                # The machine answers and its server does not. Twice in a row, it is started again.
+                server_missing += 1
+                wait = KEEPER_REVIVE_S[min(revives, len(KEEPER_REVIVE_S)) - 1] if revives else 0
+                # Every start gives the idle clock a new one. A server that keeps dying must not keep
+                # a machine in idle mode billing that way.
+                worth = not (choice and choice["mode"] == "idle" and revives >= 3)
+                if server_missing >= 2 and worth and time.time() - revived_at >= wait:
+                    revives, revived_at = revives + 1, time.time()
+                    try:
+                        st["last_detail"] = "server_restarted" if _revive_server(sess) else "server_restart_failed"
+                    except Exception as e:
+                        st["last_detail"] = f"server_restart_failed {str(e)[:100]}"
+                    _tell_vm(sess, choice)
+            _remind_due(sess.endpoint, choice, time.time() if covered else last_beat, (vm or {}).get("idle_seconds"))
             if decision == "stop":
+                guard_remove()  # it would start the next keeper, and the wait, all over
                 st["exit_reason"] = "server_unreachable"
                 break
             # A live session is confirmed here (sess came from the account's assignments).
@@ -1699,7 +2129,13 @@ def cmd_keeper():
     except Exception as e:
         st["exit_reason"] = f"crash {str(e)[:160]}"
     finally:
-        if st.get("exit_reason") in ("idle_release", "no_assignment"):
+        if st.get("exit_reason") in ("idle_release", "until_release", "no_assignment"):
+            guard_remove()
+            if st.get("endpoint"):  # it had a machine
+                why = st["exit_reason"]
+                if why == "no_assignment" and st.get("mode") == "idle" and vm_said and (vm_said.get("idle_remaining") or 0) <= 180:
+                    why = "idle_release"  # the VM's own watchdog came first
+                _remind(st["endpoint"], [r for r in (keep_policy.ended(why),) if r])
             ledger_poll(st.get("endpoint") or "")  # the release settlement, and the session's end
             if mcp_check is not None:
                 mcp_check.join(LOCAL_MCP_TIMEOUT_S)  # a start still in flight must not outlive the stop
@@ -1734,8 +2170,15 @@ def spawn_keeper() -> bool:
     bundled = os.path.abspath(py).startswith(os.path.join(install_dir, "runtime") + os.sep)
     cmd = [py] + (["-s"] if bundled else []) + ["-X", "utf8", bridge, "keeper"]
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-    kwargs = dict(cwd=install_dir, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                  stderr=subprocess.DEVNULL, close_fds=True)
+    try:
+        return _spawn_detached(cmd, cwd=install_dir, env=env)
+    except OSError:
+        return False
+
+
+def _spawn_detached(cmd: list, **kwargs) -> bool:
+    """Start a process that outlives this one, outside this process's job when Windows allows."""
+    kwargs.update(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     if sys.platform == "win32":
         base = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
         for flags in (base | 0x01000000, base):  # CREATE_BREAKAWAY_FROM_JOB is refused inside some jobs
@@ -1745,18 +2188,18 @@ def spawn_keeper() -> bool:
             except OSError:
                 continue
         return False
-    try:
-        subprocess.Popen(cmd, start_new_session=True, **kwargs)
-        return True
-    except OSError:
-        return False
+    subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    return True
 
 
 def ensure_keeper() -> str:
     """'running' when a live keeper already exists (keeper.json, judged like the console's
     readKeeper: no exit_reason and the pid alive), else 'started' or 'failed'."""
-    if keeper_status().get("alive"):
-        return "running"
+    st = keeper_status()
+    if st.get("alive"):
+        if int(st.get("rev") or 1) >= KEEPER_REV:
+            return "running"
+        stop_keeper()  # from before an update; the machine lives on without a beat for these seconds
     return "started" if spawn_keeper() else "failed"
 
 
@@ -2067,6 +2510,13 @@ def main(argv=None):
     p_add.add_argument("link")
     p_add.add_argument("--choice", default="", help="A choice id from model_inspect; default: the recommended one")
     sub.add_parser("model_remove", help="Take a model added with model_add off the list").add_argument("slug")
+    p_keep = sub.add_parser("keep", help="How long the machine is kept: until idle, until a time, or until released")
+    p_keep.add_argument("mode", choices=["idle", "until", "hold"])
+    p_keep.add_argument("--endpoint", default="", help="The machine (auth_status, sessions[].endpoint); without it, the next one")
+    p_keep.add_argument("--minutes", type=int, default=None, help="idle: 15, 30 or 60 minutes without use")
+    p_keep.add_argument("--until", type=float, default=None, help="until: a Unix time")
+    p_keep.add_argument("--cap", type=float, default=None, help="hold: remind after this many more CU (never releases)")
+    sub.add_parser("keeper_guard", help="Start the keeper if it died (the scheduled task's job)")
     sub.add_parser("push_runners", help="Send this PC's model list to the running instance")
 
     args = parser.parse_args(argv)
@@ -2100,6 +2550,10 @@ def main(argv=None):
         print(json.dumps(cmd_model("add", "--choice=" + args.choice, "--", args.link), ensure_ascii=False), flush=True)
     elif args.cmd == "model_remove":
         print(json.dumps(cmd_model("remove", "--", args.slug), ensure_ascii=False), flush=True)
+    elif args.cmd == "keep":
+        print(json.dumps(cmd_keep(args.mode, args.endpoint, args.minutes, args.until, args.cap), ensure_ascii=False), flush=True)
+    elif args.cmd == "keeper_guard":
+        print(json.dumps({"ok": True, "keeper": ensure_keeper()}), flush=True)
     elif args.cmd == "push_runners":
         print(json.dumps(cmd_push_runners(), ensure_ascii=False), flush=True)
 

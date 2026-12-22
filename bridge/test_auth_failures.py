@@ -17,6 +17,10 @@ from keyring.backend import KeyringBackend
 from keyring.errors import KeyringError, PasswordDeleteError
 import colab_yoga_bridge as cb
 
+# Nothing here may write to the real %LOCALAPPDATA%\Colab-yoga: a test that cares patches its own.
+_SANDBOX = tempfile.mkdtemp(prefix="colab-yoga-test-")
+cb._colab_yoga_config_dir = lambda: _SANDBOX
+
 
 class MemoryKeyring(KeyringBackend):
     """In-process keyring: no test may reach Windows Credential Manager or the macOS Keychain."""
