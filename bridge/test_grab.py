@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -239,11 +240,47 @@ class StdinCancelTests(unittest.TestCase):
 
     def test_only_a_grab_listens(self) -> None:
         seen = []
+        self.addCleanup(setattr, sys, "stdout", sys.stdout)
         with mock.patch.object(cb, "cmd_wake", lambda gpu, **kw: seen.append(kw.get("grab")) or True):
             cb.main(["wake", "--gpu", "G4"])
             cb.main(["wake", "--gpu", "G4", "--grab"])
         self.assertIsNone(seen[0])
         self.assertFalse(seen[1].is_set())
+
+
+# A grab as the console runs it, with a Colab that says no for a while and then yes.
+GRAB_PROCESS = """
+import sys, time, types
+sys.path.insert(0, sys.argv[1])
+import colab_yoga_bridge as cb
+gone = sys.argv[2]
+def assign(*a, **k):
+    print('asked', flush=True)
+    time.sleep(1.5)
+    return types.SimpleNamespace(endpoint='late', runtime_proxy_info=types.SimpleNamespace(token='t', url='u', expires_at=lambda: None))
+cb.state = types.SimpleNamespace(sync_sessions=lambda: ({}, []), prune_session=lambda n: None,
+    client=types.SimpleNamespace(assign=assign, unassign=lambda ep: open(gone, 'w').write(ep)),
+    store=types.SimpleNamespace(add=lambda s: None, list=lambda: []), history=None)
+cb.SessionState = lambda **k: types.SimpleNamespace(**k)
+cb._has_valid_token = lambda: True
+cb.ledger_poll = lambda *a: None
+cb._wait_for_runtime_ready = lambda s, timeout_s=0: True
+cb.run_cli(['wake', '--gpu', 'G4', '--grab', '--stdin-cancel'])
+"""
+
+
+class ConsoleGoneTests(unittest.TestCase):
+    def test_a_machine_that_comes_after_the_console_went_is_given_back(self) -> None:
+        gone = Path(tempfile.mkdtemp()) / "released"
+        grab = subprocess.Popen([sys.executable, "-X", "utf8", "-c", GRAB_PROCESS, str(Path(cb.__file__).parent), str(gone)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        for line in grab.stdout:
+            if line.startswith(b"asked"):
+                break
+        grab.stdin.close()  # as when the console's process ends: both pipes go at once
+        grab.stdout.close()
+        self.assertEqual(grab.wait(20), 1)
+        self.assertEqual(gone.read_text(), "late")
 
 
 if __name__ == "__main__":
