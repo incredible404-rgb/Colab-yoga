@@ -118,6 +118,17 @@ enough; it is not a defence against the tunnel operator, who relays the traffic.
   allocated, then prints `WAKE_ERROR:` and exits 1; a reused instance is left running. A
   successful one exits 0 after `WAKE_URL:`. The console takes the outcome from those two
   line prefixes and does not notify twice for the exit code.
+- `wake --grab` asks for the GPU until Colab has one. Colab holds a request it cannot fill for
+  about 30 s and answers 503, so the next request follows at once; refusals that come sooner
+  (412, 5xx, no network) are spaced 3 s, a 429 doubles that up to 2 minutes, and 400, 401 and
+  403 end it. One request at a time, all naming the same notebook, so a lost answer cannot
+  become a second machine. It gives up after 6 hours, or when the account gets an instance
+  some other way, and unlike a plain wake it never releases an instance of another type.
+  Each refusal prints `WAKE_GRAB: {"attempt", "waited_s", "next_s", "reason"}`; the line
+  `WAKE_LOG: ✅ 成功分配 …` says a machine came and billing began. With `--stdin-cancel` a line
+  `cancel` on stdin, or its end, stops it: the request in flight is waited for (up to 45 s) and
+  a machine it brings goes back, then `WAKE_ERROR:` and exit 1. Once the machine is being
+  deployed to, cancel does nothing.
 - Wake never kills llama-server :8081 or the MCP forwarder. It kills an older server of either
   name (`/content/colab_yoga_server.py`, legacy `/content/app.py`) so only one idle watchdog runs.
 - The Colab session name in `~/.config/colab-cli/sessions.json` is `easycolab`, shared with
