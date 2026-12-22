@@ -4,7 +4,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -114,12 +116,12 @@ func TestStoppingAGrabTellsTheBridgeAndIsNoFailure(t *testing.T) {
 	}
 }
 
-func TestReleaseAndSignOutWaitForTheGrabToEnd(t *testing.T) {
-	for name, do := range map[string]func(a *App){"release": (*App).release, "logout": (*App).logout} {
+func TestReleaseAndAccountChangesWaitForTheGrabToEnd(t *testing.T) {
+	for name, do := range map[string]func(a *App){"release": (*App).release, "logout": (*App).logout, "another account": (*App).startBinding} {
 		a := fakeApp(t)
 		stateGrabbing(a)
 		do(a)
-		if !a.grab.stopping || a.grab.then == nil || a.releasing {
+		if !a.grab.stopping || a.grab.then == nil || a.releasing || a.authBusy {
 			t.Errorf("%s: the grab must be stopped first: %+v releasing=%v", name, a.grab, a.releasing)
 		}
 	}
@@ -142,6 +144,42 @@ func TestGrabReadsTheBridge(t *testing.T) {
 	if a.grab != nil || !strings.Contains(a.logs[len(a.logs)-1], "抢到 G4 了") {
 		t.Errorf("a machine that came must be told: grab=%v logs=%q", a.grab, a.logs)
 	}
+}
+
+// TestAGrabStartsWhileTheLastWakeReadsTheAccount: the account is read for up to a minute after
+// a wake failed, with the card already offering the grab. One started then must really run.
+func TestAGrabStartsWhileTheLastWakeReadsTheAccount(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLAB_YOGA_FAKE_BRIDGE", "slow account")
+	a := fakeApp(t)
+	stateIdle(a)
+	a.paths.Python, a.paths.Bridge, a.paths.AppDir = exe, "bridge.py", filepath.Dir(exe)
+	a.bridge, a.disableBackground = &Bridge{p: a.paths}, false
+	// Every apply on one goroutine at a time, as the main thread does in the running console.
+	var state sync.Mutex
+	a.serial = &state
+	get := func(fn func() bool) bool { state.Lock(); defer state.Unlock(); return fn() }
+	until := func(what string, fn func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !get(fn); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("never: %s", what)
+			}
+		}
+	}
+	get(func() bool { a.wake(); return true })
+	until("the wake fails", func() bool { return a.wakeFailed() })
+	get(func() bool { a.startGrab(); return a.grab != nil })
+	until("the bridge of the grab runs", func() bool { return a.grab != nil && a.grab.stdin != nil })
+	get(func() bool { a.stopGrab(); return true })
+	until("the grab ends", func() bool { return !a.waking && a.grab == nil })
+	if a.wakeErr != "" {
+		t.Errorf("a grab stopped as asked is no failure: %q", a.wakeErr)
+	}
+	time.Sleep(1200 * time.Millisecond) // the account reads still under way end before the test does
 }
 
 // TestGrabRunsTheBridgeToTheEnd runs a grab through a real process that speaks as the bridge
@@ -190,6 +228,18 @@ func init() {
 // fakeBridge is what the test binary does when run in the bridge's place.
 func fakeBridge(mode string) int {
 	say := func(lines ...string) { _, _ = os.Stdout.WriteString(strings.Join(lines, "\n") + "\n") }
+	if mode == "slow account" {
+		switch grab := slices.Contains(os.Args, "--grab"); {
+		case slices.Contains(os.Args, "auth_status"):
+			time.Sleep(time.Second)
+			say(`{"ok": true, "logged_in": true, "active_assignments": 0}`)
+			return 0
+		case !grab:
+			say("WAKE_ERROR: Service Unavailable")
+			return 1
+		}
+		mode = "stop"
+	}
 	say(`WAKE_GRAB: {"attempt": 1, "waited_s": 30, "next_s": 0, "reason": "Colab 暂时没有空闲机器"}`)
 	if mode == "stop" {
 		if b, _ := io.ReadAll(os.Stdin); string(b) != "cancel\n" {

@@ -17,11 +17,15 @@ import (
 // grabLimit is past the bridge's own limit of 6 hours: a bridge that hangs is ended.
 const grabLimit = 7 * time.Hour
 
+// grabStopped is the bridge's word for a grab stopped with nothing left behind.
+const grabStopped = "已停止抢机器"
+
 // grabRun is a grab that has no machine yet.
 type grabRun struct {
 	gpu      string
 	tries    int            // requests Colab refused so far
 	reason   string         // why it refused the last one
+	next     int            // seconds until the next, when Colab wants them slower
 	stdin    io.WriteCloser // the bridge listens here for cancel
 	stopping bool           // asked to stop; the request in flight still has to come back
 	then     func()         // what waits for the grab to be over
@@ -84,13 +88,14 @@ func (g *grabRun) bridgeStarted(in io.WriteCloser) {
 // noteGrab takes in one refusal the bridge reports.
 func (a *App) noteGrab(line string) {
 	var r struct {
-		Attempt int    `json:"attempt"`
-		Reason  string `json:"reason"`
+		Attempt int     `json:"attempt"`
+		Next    float64 `json:"next_s"`
+		Reason  string  `json:"reason"`
 	}
 	if a.grab == nil || json.Unmarshal([]byte(strings.TrimPrefix(line, "WAKE_GRAB:")), &r) != nil {
 		return
 	}
-	a.grab.tries, a.grab.reason = r.Attempt, r.Reason
+	a.grab.tries, a.grab.reason, a.grab.next = r.Attempt, r.Reason, int(r.Next)
 	if r.Attempt == 1 || r.Attempt%20 == 0 { // hours of refusals would push all else out of the log
 		a.logf("抢 %s：第 %d 次没抢到（%s）", a.grab.gpu, r.Attempt, r.Reason)
 	}
@@ -100,8 +105,8 @@ func (a *App) noteGrab(line string) {
 // grabbed: Colab gave the machine, and billing began.
 func (a *App) grabbed() {
 	g := a.grab
-	if g.stopping {
-		return // it goes back at once
+	if g.stopping && (a.wakeStage < 2 || g.then != nil) {
+		return // it goes back at once; if deployment began before the stop was heard, it stays
 	}
 	a.grab = nil
 	a.notify("抢到 "+g.gpu+" 了", "已开始计费，正在部署服务端。")
@@ -117,6 +122,9 @@ func (g *grabRun) grabLine() string {
 		return "正在停止：等 Colab 回完这一次申请，最多 45 秒。"
 	case g.tries == 0:
 		return "正在向 Colab 申请。没有空闲机器时，它约半分钟才回话。"
+	}
+	if g.next > 5 {
+		return fmt.Sprintf("第 %d 次没抢到：%s。%d 秒后再申请。", g.tries, g.reason, g.next)
 	}
 	return fmt.Sprintf("第 %d 次没抢到：%s。已接着申请。", g.tries, g.reason)
 }
