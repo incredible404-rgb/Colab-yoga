@@ -79,6 +79,7 @@ type App struct {
 	mcpStartErr       string           // why the last manual start failed; cleared by the next start or a success
 	wakeAt            time.Time        // when the wake in flight began
 	grab              *grabRun         // the wake in flight still asks for a machine; nil once it has one
+	grabs             int              // machines grabbed so far, for the view to mark each
 	redeploying       bool             // the wake in flight reuses a runtime that was already assigned
 	wakeStage         int              // index into wakeStages
 	wakeLine          string           // the bridge's latest line, as the card shows it

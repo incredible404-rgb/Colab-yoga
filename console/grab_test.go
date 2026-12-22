@@ -15,7 +15,7 @@ import (
 func stateGrabbing(a *App) {
 	stateIdle(a)
 	a.waking, a.wakeAt, a.wakeStage, a.wakeLine = true, a.now().Add(-125*time.Second), 0, ""
-	a.grab = &grabRun{gpu: "G4", tries: 4, reason: "Colab 暂时没有空闲机器"}
+	a.grab = &grabRun{gpu: "G4", tries: 4, reason: "Colab 暂时没有空闲机器", asked: a.now().Add(-12 * time.Second)}
 }
 
 // pipeEnd keeps what is written to the bridge.
@@ -75,6 +75,43 @@ func TestGrabFromTheMenuAndTheConnectionPage(t *testing.T) {
 	}
 	if tt.Frame(); hasTextPart(tt, "部署中") {
 		t.Errorf("with no machine yet nothing is being deployed; texts %q", tt.Texts())
+	}
+}
+
+// TestTheRingClosesBeforeTheStagesTakeOver: a machine that came is marked for a moment, and
+// the stages of the deployment follow.
+func TestTheRingClosesBeforeTheStagesTakeOver(t *testing.T) {
+	a := fakeApp(t)
+	stateGrabbing(a)
+	tt := show(t, a, 1440, 900)
+	tt.Advance(time.Second)
+	if !tt.HasExactText("5") || hasTextPart(tt, "启动内核") {
+		t.Errorf("a grab shows the request it is at and no stages yet; texts %q", tt.Texts())
+	}
+	a.wakeStage = 1
+	a.grabbed()
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	if !hasTextPart(tt, "抢到了") || tt.HasExactText("5") {
+		t.Errorf("a machine that came is marked; texts %q", tt.Texts())
+	}
+	tt.Advance(grabWon + time.Second)
+	if hasTextPart(tt, "抢到了，") || !hasTextPart(tt, "启动内核") {
+		t.Errorf("then the stages take over; texts %q", tt.Texts())
+	}
+}
+
+func TestGrabProgressNeverFillsWhileColabHoldsTheRequest(t *testing.T) {
+	last := float32(-1)
+	for _, run := range []time.Duration{0, 10 * time.Second, 29 * time.Second, 31 * time.Second, 45 * time.Second, 5 * time.Minute} {
+		p := grabProgress(run)
+		if p < last || p >= 1 {
+			t.Errorf("%v: %.3f after %.3f", run, p, last)
+		}
+		last = p
+	}
+	if grabProgress(-time.Second) != 0 {
+		t.Error("a request yet to set out shows nothing")
 	}
 }
 

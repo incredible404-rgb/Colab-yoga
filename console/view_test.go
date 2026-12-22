@@ -506,7 +506,7 @@ func TestEveryStateComesToRest(t *testing.T) {
 		job   bool
 	}{
 		{"online", func(*App) {}, false}, {"loading", stateLoading, true}, {"no model", stateNoModel, false},
-		{"idle", stateIdle, false}, {"waking", stateWaking, true}, {"wake failed", stateWakeFailed, false},
+		{"idle", stateIdle, false}, {"grabbing", stateGrabbing, true}, {"waking", stateWaking, true}, {"wake failed", stateWakeFailed, false},
 		{"lost", stateLost, true}, {"online again", func(*App) {}, false},
 		{"waking anew", stateWaking, true}, {"idle again", stateIdle, false},
 		{"local MCP failed", func(a *App) { stateIdle(a); a.mcpStartErr = "端口 3426 被其他程序占用" }, false},
@@ -520,7 +520,7 @@ func TestEveryStateComesToRest(t *testing.T) {
 			for _, st := range states {
 				fresh := fakeApp(t)
 				a.status, a.connected, a.acct, a.access, a.keeper, a.hist = fresh.status, true, fresh.acct, fresh.access, fresh.keeper, fresh.hist
-				a.serverURL, a.switching, a.waking, a.wakeErr, a.mcpStartErr, a.page = fresh.serverURL, "", false, "", "", page
+				a.grab, a.serverURL, a.switching, a.waking, a.wakeErr, a.mcpStartErr, a.page = nil, fresh.serverURL, "", false, "", "", page
 				st.setup(a)
 				tt.Frame()
 				tt.Advance(4 * time.Second)
