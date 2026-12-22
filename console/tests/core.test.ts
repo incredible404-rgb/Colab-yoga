@@ -165,7 +165,7 @@ describe("account and schedule", () => {
 test("numbers, names and errors as they are shown", () => {
   expect([thousands(1234567.891), thousands(-1234.5), thousands(12)]).toEqual(["1,234,567.89", "-1,234.50", "12.00"]);
   expect(hms(3725)).toBe("01:02:05");
-  expect([maskEmail("someone@x.com"), maskEmail("me@x.com")]).toEqual(["som…@x.com", "me@x.com"]);
+  expect([maskEmail("someone@example.com"), maskEmail("me@example.com")]).toEqual(["som…@example.com", "me@example.com"]);
   expect([regionOf("gpu-g4-s-asso1c0-3i88"), regionOf("gpu-g4-s-zzz9a-1"), regionOf("")]).toEqual(["新加坡 asso1", "zzz9", ""]);
   expect(shortGPU("NVIDIA RTX PRO 6000 Blackwell Server Edition")).toBe("RTX PRO 6000");
   expect(shortError(new Error("Network request failed: io: … (os error 10061)"))).toBe("拒绝连接");
