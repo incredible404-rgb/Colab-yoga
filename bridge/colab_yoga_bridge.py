@@ -25,6 +25,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import hashlib
 import json
 import time
 import threading
@@ -1935,6 +1936,92 @@ def cmd_mcp_start() -> dict:
     return {"ok": True, "state": mcp["state"], "error": ""}
 
 
+# ─── Adding a model ───────────────────────────────────────────────────────────
+# colab-gpu-llm-service owns the models and what it takes to boot one. Its add_model.py, next to
+# the local MCP helper, looks at a Hugging Face link, registers a model and exports the runners;
+# this file only runs it and hands its answer on.
+ADD_MODEL_TIMEOUT_S = 180  # the headers of up to some twenty files over a slow line, then the export
+
+
+def add_model_script_path():
+    """add_model.py beside the local MCP helper; None when that project is not here, "" when it
+    is but older than the script."""
+    helper = local_mcp_script_path()
+    if helper is None:
+        return None
+    path = os.path.join(os.path.dirname(helper), "add_model.py")
+    return path if os.path.isfile(path) else ""
+
+
+def cmd_model(*args) -> dict:
+    """Run add_model.py with args and return the JSON object it ends with. "state" says why there
+    is none to run: absent or outdated."""
+    script = add_model_script_path()
+    if script is None:
+        return {"ok": False, "state": "absent",
+                "error": "没找到 colab-gpu-llm-service。模型由它登记：先装好它，并运行一次 colab_kernel.py --all。"}
+    if not script:
+        return {"ok": False, "state": "outdated",
+                "error": "本机的 colab-gpu-llm-service 版本太旧，还不能添加模型。在它的目录里运行 git pull 更新。"}
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    if not env.get("HF_TOKEN"):
+        try:
+            with open(os.path.join(_colab_yoga_config_dir(), "settings.json"), "r", encoding="utf-8") as f:
+                token = json.load(f).get("hfToken")
+        except Exception:
+            token = None
+        if isinstance(token, str) and token.strip():
+            env["HF_TOKEN"] = token.strip()
+    kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
+    try:
+        done = subprocess.run([_local_mcp_python(), "-X", "utf8", script, *args], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=ADD_MODEL_TIMEOUT_S,
+                              env=env, **kwargs)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "等太久了没有结果，检查网络后再试一次。"}
+    except OSError as e:
+        return {"ok": False, "error": f"添加模型的脚本启动不了（{type(e).__name__}）。"}
+    for line in reversed(done.stdout.decode("utf-8", errors="replace").splitlines()):
+        if line.strip().startswith("{"):
+            try:
+                result = json.loads(line)
+            except ValueError:
+                break
+            if isinstance(result, dict):
+                result["ok"] = result.get("ok") is True and done.returncode == 0
+                return result
+    tail = done.stderr.decode("utf-8", errors="replace").strip().splitlines()[-1:]
+    return {"ok": False, "error": "添加模型的脚本出错了" + (f"：{tail[0][:160]}" if tail else "。")}
+
+
+def cmd_push_runners() -> dict:
+    """Put this PC's model list on the running instance, whose copy dates from the wake. The
+    server reads it at every load, so nothing is restarted. "state": sent, or idle without an
+    instance."""
+    path = resolve_runners_path()
+    if not os.path.isfile(path):
+        return {"ok": False, "error": "本机还没有模型清单。"}
+    try:
+        with open(path, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()[:16]
+        sessions, assignments, synced = _safe_sync_sessions(with_status=True)
+        if not synced:
+            return {"ok": False, "error": "现在查不到 Colab 实例。"}
+        by_endpoint = {a.endpoint: a for a in assignments}
+        session = next((s for s in sessions.values() if s.endpoint in by_endpoint), None)
+        if session is None:
+            return {"ok": True, "state": "idle"}
+        proxy = by_endpoint[session.endpoint].runtime_proxy_info
+        session.token, session.url, session.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
+        state.store.add(session)
+        ContentsClient(session).upload(path, "content/colab_kernel_runners.json")
+    except AuthUnavailableError:
+        return {"ok": False, "error": "现在连不上 Google 账号。"}
+    except Exception as e:
+        return {"ok": False, "error": f"上传中断（{type(e).__name__}）。"}
+    return {"ok": True, "state": "sent", "runners_sha": sha}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Colab-yoga Bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1975,6 +2062,12 @@ def main(argv=None):
     sub.add_parser("discover_url")
     sub.add_parser("keeper")
     sub.add_parser("mcp_start")
+    sub.add_parser("model_inspect", help="What a Hugging Face link offers and what fits the GPU").add_argument("link")
+    p_add = sub.add_parser("model_add", help="Register a model from a Hugging Face link and export the model list")
+    p_add.add_argument("link")
+    p_add.add_argument("--choice", default="", help="A choice id from model_inspect; default: the recommended one")
+    sub.add_parser("model_remove", help="Take a model added with model_add off the list").add_argument("slug")
+    sub.add_parser("push_runners", help="Send this PC's model list to the running instance")
 
     args = parser.parse_args(argv)
     if args.cmd == "auth_status":
@@ -2001,6 +2094,14 @@ def main(argv=None):
         cmd_keeper()
     elif args.cmd == "mcp_start":
         print(json.dumps(cmd_mcp_start(), ensure_ascii=False), flush=True)
+    elif args.cmd == "model_inspect":
+        print(json.dumps(cmd_model("inspect", "--", args.link), ensure_ascii=False), flush=True)
+    elif args.cmd == "model_add":
+        print(json.dumps(cmd_model("add", "--choice=" + args.choice, "--", args.link), ensure_ascii=False), flush=True)
+    elif args.cmd == "model_remove":
+        print(json.dumps(cmd_model("remove", "--", args.slug), ensure_ascii=False), flush=True)
+    elif args.cmd == "push_runners":
+        print(json.dumps(cmd_push_runners(), ensure_ascii=False), flush=True)
 
 
 def run_cli(argv=None):

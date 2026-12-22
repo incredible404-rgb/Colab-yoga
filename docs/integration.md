@@ -18,7 +18,8 @@ may be relied on. colab-gpu-llm-service's AGENTS.md points here.
 
 | What | Where | Rule |
 |---|---|---|
-| Runners file | `colab_kernel_runners.json` exported by `colab_kernel.py` into the Colab-yoga install or `%LOCALAPPDATA%\Colab-yoga` (`~/Library/Application Support/Colab-yoga`) | Fields `slug`, `alias`, `title`, `name`, `tags`, `note`, `root_dir`, `files`, `code`. Colab-yoga knows no model of its own; see "The model list" in [architecture.md](architecture.md). |
+| Adding a model | `add_model.py inspect\|add\|remove` next to `local_mcp.py` | The last stdout line is JSON with `ok`, else `error` in the user's language. `inspect` answers `repo`, `recommended`, `choices[]` (`id`, `quant`, `size_gb`, `need_gb`, `fits`, `context`, `why`) or `suggestions[]` (`repo`, `downloads`); `add <link> --choice=<id>` and `remove <slug>` answer `slug`, `name`, `magpie` and export the runners file themselves. `HF_TOKEN` is taken from the environment. |
+| Runners file | `colab_kernel_runners.json` exported by `colab_kernel.py` into the Colab-yoga install or `%LOCALAPPDATA%\Colab-yoga` (`~/Library/Application Support/Colab-yoga`) | Fields `slug`, `alias`, `title`, `name`, `tags`, `note`, `root_dir`, `files`, `code`, and `added` (true) on a model the user added from a link. Colab-yoga knows no model of its own; see "The model list" in [architecture.md](architecture.md). |
 | Local MCP helper | `local_mcp.py start\|status\|stop`, found through `COLAB_LOCAL_MCP_SCRIPT`, `local_mcp_bridge.json` (`script`) or the agent skill folders | The last stdout line is JSON without a token. Config and token stay in `~/.config/colab-cli/local-mcp.json`. |
 | Keep-alive daemon state | `~/.config/colab-cli/keepalive-<session>.json` (`pid`, `endpoint`) | Colab-yoga's keeper treats a live `pid` on the same endpoint as covered and stands down; `stop_all` ends that `pid`. |
 

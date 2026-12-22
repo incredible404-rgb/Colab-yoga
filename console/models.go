@@ -7,6 +7,8 @@ package main
 // its alias and the summed size. The console knows no model of its own.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +23,7 @@ type Model struct {
 	SizeGB          float64
 	Tags            []string
 	Note            string
+	Added           bool // from a link, in this console: it can be taken off the list again
 }
 
 // Runner is what the console reads from one runners entry. The entry's script (`code`,
@@ -31,6 +34,7 @@ type Runner struct {
 	Tags             []string
 	SizeBytes        float64
 	FQDN             string
+	Added            bool
 }
 
 var (
@@ -84,6 +88,7 @@ func readRunners(path string) ([]Runner, error) {
 			Note  string   `json:"note"`
 			Tags  []string `json:"tags"`
 			Code  string   `json:"code"`
+			Added bool     `json:"added"`
 			Files []struct {
 				Size float64 `json:"size"`
 			} `json:"files"`
@@ -92,7 +97,7 @@ func readRunners(path string) ([]Runner, error) {
 			continue
 		}
 		r := Runner{ID: strings.TrimSpace(e.Slug), Alias: strings.TrimSpace(e.Alias), Title: e.Title,
-			Name: strings.TrimSpace(e.Name), Note: e.Note, Tags: e.Tags, FQDN: fqdnIn(e.Code)}
+			Name: strings.TrimSpace(e.Name), Note: e.Note, Tags: e.Tags, FQDN: fqdnIn(e.Code), Added: e.Added}
 		if r.ID == "" {
 			r.ID = strings.TrimSpace(key)
 		}
@@ -112,7 +117,7 @@ func readRunners(path string) ([]Runner, error) {
 func catalogFrom(runners []Runner) []Model {
 	var out []Model
 	for _, r := range runners {
-		m := Model{ID: r.ID, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note}
+		m := Model{ID: r.ID, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Added: r.Added}
 		if m.Name == "" {
 			m.Name = r.Alias
 		}
@@ -166,6 +171,16 @@ func loadCatalog(p Paths, last runnersSig) (models []Model, tsURL string, sig ru
 	return catalogFrom(runners), tailnetURLFrom(runners), sig, true
 }
 
+// fileSHA names a file by its content, as the server does with its copy of the list.
+func fileSHA(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:16]
+}
+
 type runnersSig struct {
 	path    string
 	size    int64
@@ -206,7 +221,8 @@ func (a *App) reloadCatalog() {
 	if !changed {
 		return
 	}
-	a.catalog, a.catalogSig = models, sig
+	a.listChanged = a.catalogSHA != ""
+	a.catalog, a.catalogSig, a.catalogSHA = models, sig, fileSHA(sig.path)
 	if a.tsURL.Peek() == "" && ts != "" {
 		a.tsURL.Set(ts)
 	}

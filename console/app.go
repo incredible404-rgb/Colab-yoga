@@ -49,6 +49,11 @@ type App struct {
 	tsURL, mcpURL, mcpRoot *ui.Signal[string] // edited in place on the connection page
 	catalog                []Model            // from colab_kernel_runners.json
 	catalogSig             runnersSig
+	catalogSHA             string    // names that file's content
+	listChanged            bool      // the file changed while this console ran
+	sentSHA                string    // the list this console last sent to the instance
+	pushedAt               time.Time // when that was last tried
+	add                    *addModel
 	gpu                    string
 	idleMin                int
 	themeName              string // "dark" | "light"
@@ -90,6 +95,7 @@ type App struct {
 	pickID            string           // the model chosen in it
 	discovering       bool
 	switching         string // model id being loaded
+	asking            bool   // the instance has not taken that load yet: a poll says nothing about it
 	releasing         bool
 	userClearedURL    bool
 	idleWarned        bool
@@ -129,7 +135,7 @@ func newApp(p Paths) *App {
 		tsURL: ui.NewSignal(""), mcpURL: ui.NewSignal(""), mcpRoot: ui.NewSignal(""),
 		urlDraft: ui.NewSignal(""), authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
-		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false)}
+		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel()}
 	m := a.set.Load()
 	a.serverURL = str(m, "colabServerURL", "")
 	a.tsURL.Set(str(m, "accessTailscaleURL", ""))
@@ -365,6 +371,7 @@ func (a *App) applyStatus(st *Status) {
 	a.tokenStale = false
 	a.statusAt = a.now()
 	a.wakeErr = ""
+	a.syncList()
 	push := func(i int, used, total float64) {
 		if total <= 0 {
 			return
@@ -384,7 +391,7 @@ func (a *App) applyStatus(st *Status) {
 	if st.TaskMessage != "" && strings.ContainsAny(st.TaskMessage, "失败异常") {
 		a.logsAlert = !a.logsOpen
 	}
-	if a.switching != "" && !st.IsLoading && !st.IsDownloading {
+	if a.switching != "" && !a.asking && !st.IsLoading && !st.IsDownloading {
 		id := a.switching
 		a.switching = ""
 		if st.LLM != nil && st.LLM.Online && st.LLM.ModelID == id {
@@ -602,6 +609,7 @@ func (a *App) applyAccess(epoch uint64, acc Access) {
 	}
 	a.access = acc
 	a.reloadCatalog() // a runners file exported while the console runs shows up here
+	a.syncList()
 }
 
 // startMCP starts the local MCP by hand, from its card. The bridge's mcp_start runs in the
@@ -774,19 +782,23 @@ func (a *App) switchTo(id string) {
 	if url == "" || !a.connected || a.switching != "" {
 		return
 	}
-	a.switching, a.switchAt = id, a.now()
+	a.switching, a.switchAt, a.asking = id, a.now(), true
 	doing := "正在加载 "
 	if _, _, online := a.servedModel(); online {
 		doing = "正在切换到 "
 	}
 	a.flash(doing + a.modelName(id) + "，下载并装载要几分钟")
 	ctx := a.ctxK * 1024
-	hf := a.hfToken
+	hf, other := a.hfToken, a.listDiffers()
 	a.once("switch", func() {
+		if other { // the model may be one the instance has not heard of
+			a.pushList()
+		}
 		st, err := a.server.Post(url, "/api/load_model", map[string]any{
 			"model_id": id, "context_length": ctx, "hf_token": hf,
 		})
 		a.apply(func() {
+			a.asking = false
 			if err != nil {
 				a.switching = ""
 				a.notify(a.modelName(id)+" 加载失败", shortErr(err))

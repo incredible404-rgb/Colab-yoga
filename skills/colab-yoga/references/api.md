@@ -27,6 +27,7 @@ The token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`,
 `GET /api/status` (and the POSTs that return it) answer one object. The console's `Status` struct reads exactly these:
 
 - `server_version`
+- `runners_sha`: names the model list the instance loads from (first 16 hex digits of the file's SHA-256; "" without one). Not this PC's file: run `push_runners`
 - `gpu_name`, `vram_used_gb`, `vram_total_gb`, `ram_used_gb`, `ram_total_gb`, `disk_used_gb`, `disk_total_gb`
 - `uptime_seconds` (since the runtime's first Jupyter "Kernel started"), `session_cu_used`, `cu_burn_rate_per_hour` (both from a per-GPU price table, an estimate; what was actually charged is in `ledger.json`, see SKILL.md)
 - `idle_timeout_minutes`, `idle_remaining_seconds` (-1 when the automatic release is off)
