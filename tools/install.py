@@ -830,6 +830,19 @@ def relaunch_console(paths: InstallPaths, was_running: bool):
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
             )
         else:
+            # Through Explorer, as a double click does: a direct child stays in this process's
+            # job, and a coding agent's host ends that whole job when its session is over.
+            explorer = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"
+            try:
+                subprocess.Popen([str(explorer), str(paths.target_exe)], close_fds=True)
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    if get_gui_pids(CONSOLE_EXES):
+                        return
+                    time.sleep(0.5)
+            except OSError:
+                pass
+            # No desktop to ask: start it directly. A second copy only shows the first one's window.
             flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             subprocess.Popen([str(paths.target_exe)], cwd=str(paths.target_install), creationflags=flags, close_fds=True)
 
