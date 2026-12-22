@@ -748,6 +748,26 @@ def _cancel_from_stdin() -> threading.Event:
     return cancel
 
 
+class _Unheard:
+    """stdout of a grab. Whoever started it may be gone, and a line nobody reads must not keep
+    a machine that just came from being given back."""
+
+    def __init__(self, out):
+        self._out = out
+
+    def write(self, text):
+        try:
+            return self._out.write(text)
+        except (OSError, ValueError):
+            return len(text)
+
+    def flush(self):
+        try:
+            self._out.flush()
+        except (OSError, ValueError):
+            pass
+
+
 def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Event = None) -> SessionState:
     """A new instance, recorded under session_name. With grab, asks until there is one or the
     event is set."""
@@ -1945,6 +1965,7 @@ def main(argv=None):
         kw = {"server_py_path": args.server_py, "app_py_path": args.app_py}
         if args.grab:
             kw["grab"] = _cancel_from_stdin() if args.stdin_cancel else threading.Event()
+            sys.stdout = _Unheard(sys.stdout)
         return 0 if cmd_wake(args.gpu, **kw) else 1
     elif args.cmd == "stop_all":
         cmd_stop_all()
