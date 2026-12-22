@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 )
@@ -60,7 +61,7 @@ func TestAccountRefreshFailurePreservesBillingAndOffersRebindingWhenRequired(t *
 	a := fakeApp(t)
 	before := a.acct
 	a.applyAccountResult(map[string]any{"ok": false, "error": "network unavailable", "retryable": true})
-	if a.acct != before {
+	if !reflect.DeepEqual(a.acct, before) {
 		t.Fatal("temporary verification failure must preserve the whole known account")
 	}
 }

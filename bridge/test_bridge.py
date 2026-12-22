@@ -543,6 +543,7 @@ class AuthStatusTests(unittest.TestCase):
         # The barrier only opens when all three are waiting at once; run one after another
         # they would time out and the status would come back as an error.
         body = self._run()
+        self.assertEqual([x["left"] for x in body.pop("credits")], [12.345])
         self.assertEqual(body, {
             "ok": True, "logged_in": True, "email": "me@example.com", "paid_balance": 12.35,
             "burn_rate_hourly": 1.7, "active_assignments": 1,

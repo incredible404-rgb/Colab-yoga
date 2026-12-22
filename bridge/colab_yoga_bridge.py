@@ -34,6 +34,7 @@ from functools import partial
 
 # The bundled Windows Python searches only what its ._pth lists, not the folder of the script it runs.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import credit_lots
 import keep_policy
 import requests
 from google.auth.exceptions import RefreshError, TransportError
@@ -465,6 +466,7 @@ def cmd_auth_status():
     email = None
     try:
         client = state.client  # build the authorized session once, before the calls fan out
+        asked = time.time()
         (info_ok, info), (sync_ok, synced), (mail_ok, mail) = _run_together(
             client.get_consumption_user_info, _safe_sync_sessions, _get_account_email)
         email = mail if mail_ok else None
@@ -503,6 +505,7 @@ def cmd_auth_status():
             "burn_rate_hourly": round(float(info.consumption_rate_hourly), 2),
             "active_assignments": int(info.assignments_count),
             "sessions": sess_list,
+            "credits": credits_record(email, float(info.paid_compute_units_balance), asked),
         }))
     except Exception as e:
         print(json.dumps({
@@ -1625,6 +1628,45 @@ def ledger_record(balance: float, active: int, official_rate: float, endpoint: s
         return None
 
 
+def credits_path() -> str:
+    return os.path.join(os.path.dirname(ledger_state_path()), "credits.json")
+
+
+def credits_record(email: str, balance: float, at: float) -> list:
+    """Fold a reading into the account's lots (credit_lots.py) and return them, soonest to expire
+    first. Only auth_status does: it alone knows whose balance it read. Never raises, as ledger_record."""
+    if not email:
+        return []
+    try:
+        accounts, key = credit_lots.load(credits_path()), credit_lots.account_key(email)
+        accounts[key] = credit_lots.observe(accounts.get(key), at, balance)
+        credit_lots.save(credits_path(), accounts)
+        return accounts[key]["lots"]
+    except Exception:
+        return []
+
+
+def cmd_credits(lots: list) -> dict:
+    """Say when the units on the account arrived, for what nobody was watching: DATE=CU each."""
+    try:
+        arrivals = [credit_lots.parse(x) for x in lots]
+        if not _has_valid_token():
+            return {"ok": False, "error": "尚未登录 Google Colab CLI"}
+        email = _get_account_email()
+        if not email:
+            return {"ok": False, "error": "现在读不到是哪个 Google 账号，稍后再试。"}
+        balance = float(state.client.get_consumption_user_info().paid_compute_units_balance)
+        book = credit_lots.told(time.time(), balance, arrivals)
+        accounts = credit_lots.load(credits_path())
+        accounts[credit_lots.account_key(email)] = book
+        credit_lots.save(credits_path(), accounts)
+        return {"ok": True, "paid_balance": round(balance, 2), "credits": book["lots"]}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": f"没读到余额，什么都没改（{type(e).__name__}）。"}
+
+
 def ledger_poll(endpoint: str = ""):
     """One ccu-info read folded into ledger.json; None when the read failed."""
     try:
@@ -2518,6 +2560,9 @@ def main(argv=None):
     p_keep.add_argument("--minutes", type=int, default=None, help="idle: 15, 30 or 60 minutes without use")
     p_keep.add_argument("--until", type=float, default=None, help="until: a Unix time")
     p_keep.add_argument("--cap", type=float, default=None, help="hold: remind after this many more CU (never releases)")
+    p_credits = sub.add_parser("credits", help="Say when the compute units on the account arrived, so their expiry is known")
+    p_credits.add_argument("--lot", action="append", required=True, metavar="YYYY-MM-DD=CU",
+                           help="One arrival; repeat for every one since the oldest named")
     sub.add_parser("keeper_guard", help="Start the keeper if it died (the scheduled task's job)")
     sub.add_parser("push_runners", help="Send this PC's model list to the running instance")
 
@@ -2554,6 +2599,8 @@ def main(argv=None):
         print(json.dumps(cmd_model("remove", "--", args.slug), ensure_ascii=False), flush=True)
     elif args.cmd == "keep":
         print(json.dumps(cmd_keep(args.mode, args.endpoint, args.minutes, args.until, args.cap), ensure_ascii=False), flush=True)
+    elif args.cmd == "credits":
+        print(json.dumps(cmd_credits(args.lot), ensure_ascii=False), flush=True)
     elif args.cmd == "keeper_guard":
         print(json.dumps({"ok": True, "keeper": ensure_keeper()}), flush=True)
     elif args.cmd == "push_runners":
