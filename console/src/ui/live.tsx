@@ -9,7 +9,7 @@ import { drift, follow, spring, springTo, tint } from "./motion";
  * is work of unknown length: a band of light sweeps along it. */
 export function Gauge(props: { value: number; tone: Tone | "ram"; label: string }) {
   const width = signal(0);
-  const at = follow(() => clamp01(props.value), "glide");
+  const at = follow(() => clamp01(props.value), "glide", 0.01);
   const fill = () => ({ ram: "bg-chart-ram", clay: "bg-clay", destructive: "bg-destructive", success: "bg-success", warning: "bg-warning", info: "bg-info", idle: "bg-idle" })[props.tone];
   return (
     <View
@@ -40,9 +40,9 @@ export function Spark(props: { at: number; values: number[]; color: "chart-vram"
     first = false;
     if (!plays) return;
     slide.set(1);
-    void slide.timing(0, { duration: 700, easing: Easing.bezier(0.2, 0, 0, 1) });
+    void slide.timing(0, { duration: 700, easing: Easing.bezier(0.2, 0, 0, 1), frameRate: 60 });
     ripple.set(0);
-    void ripple.timing(1, { duration: 900, easing: Easing.out(Easing.cubic) });
+    void ripple.timing(1, { duration: 900, easing: Easing.out(Easing.cubic), frameRate: 60 });
   });
   const draw = (cx: CanvasRenderingContext2D, { width, height }: { width: number; height: number }) => {
     const color = token(props.color);

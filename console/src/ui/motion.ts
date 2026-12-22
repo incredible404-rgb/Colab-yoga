@@ -16,7 +16,7 @@ export const tint = () => (still() ? "" : "transition-colors duration-200");
 export const feel = () => (still() ? "" : "transition duration-150 ease-settle");
 export const drift = () => (still() ? "" : "transition duration-300 ease-settle");
 
-/** Makes `change` with every easing off: the new theme arrives as a whole under the iris, where
+/** Makes `change` with every easing off: the new theme arrives as a whole under its curtain, where
  * colors easing each at its own pace would show dark cards on a light page on the way. */
 export function atOnce(change: () => void): void {
   still.set(true);
@@ -26,8 +26,9 @@ export function atOnce(change: () => void): void {
 
 /** Critically damped or nearly so for what is structural, looser for what acknowledges a press. */
 export const spring = {
-  /** Bars, gauges, digits: arrives without passing its mark. */
-  glide: { stiffness: 210, damping: 29, mass: 1 },
+  /** Bars, gauges, digits: arrives without passing its mark. They move every second of a
+   * session, small and slow enough that more frames would only cost power. */
+  glide: { stiffness: 210, damping: 29, mass: 1, frameRate: 60 },
   /** A selection or the next step moving to its new place: passes it by a hair. */
   fly: { stiffness: 380, damping: 31, mass: 1 },
   /** A card taking its place. */
@@ -50,15 +51,17 @@ export function springTo(value: AnimatedValue, to: number, name: SpringName): vo
   else void value.spring(to, spring[name]);
 }
 
-/** An animated value that springs to whatever `read` gives. */
-export function follow(read: () => number, name: SpringName): AnimatedValue {
-  let first = true;
+/** An animated value that springs to whatever `read` gives. A step smaller than `least` is
+ * placed at once: a countdown's bar moves a hair every second, and springing each hair would
+ * keep the window drawing without end. */
+export function follow(read: () => number, name: SpringName, least = 0): AnimatedValue {
+  let at: number | null = null;
   const value = createAnimatedValue(0);
   effect(() => {
     const to = read();
-    if (first) value.set(to);
+    if (at === null || Math.abs(to - at) < least) value.set(to);
     else springTo(value, to, name);
-    first = false;
+    at = to;
   });
   return value;
 }

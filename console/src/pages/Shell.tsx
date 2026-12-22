@@ -1,5 +1,6 @@
-import { createMotion, effect, type JSX, reduceMotion, Scroll, type ScrollRef, setColorScheme, ShaderTransition, signal, Text, View } from "nsh";
+import { createAnimatedValue, createMotion, Easing, effect, type JSX, reduceMotion, Scroll, type ScrollRef, setColorScheme, Shader, signal, Text, token, View, type ViewRef } from "nsh";
 import { Dialog } from "nsh/base";
+import theme from "../../theme.json";
 import { useConsole } from "../context";
 import type { Toast } from "../store";
 import { Button } from "../ui/controls";
@@ -15,35 +16,61 @@ import { TopBar } from "./TopBar";
  * it is the sign-in page alone. */
 export function Shell() {
   const c = useConsole();
-  effect(() => {
-    const theme = c.theme();
-    atOnce(() => setColorScheme(theme));
-  });
   return (
-    <ShaderTransition class="flex-1" source={reduceMotion() ? undefined : IRIS} value={c.theme()} duration={reduceMotion() ? 0 : 640}>
-      <View class="flex-1 bg-background">
-        <If when={c.signingIn()} else={<Main />}><SignIn /></If>
-        <Toasts />
-        <Ask />
-      </View>
-    </ShaderTransition>
+    <View class="flex-1 bg-background">
+      <If when={c.signingIn()} else={<Main />}><SignIn /></If>
+      <Toasts />
+      <Ask />
+      <ThemeCurtain />
+    </View>
   );
 }
 
-// The new theme opens out from the button that asked for it, at the foot of the left rail, its
-// edge lit for a moment.
-const IRIS = /* wgsl */ `
+// The new theme's ground opens out from the button that asked for it, at the foot of the left
+// rail, its edge lit; once it covers the window the theme changes under it and it lifts.
+const CURTAIN = /* wgsl */ `
+struct Uniforms { ground: vec4f, edge: vec4f, open: f32, veil: f32 }
 fn shade(uv: vec2f) -> vec4f {
   let origin = vec2f(247.0, nsh.size.y - 29.0);
-  let p = uv * nsh.size;
-  let far = distance(origin, vec2f(nsh.size.x, 0.0)) + 40.0;
-  let e = 1.0 - pow(1.0 - nsh.progress, 2.0);
-  let d = distance(p, origin) - far * e;
-  let inside = smoothstep(1.5, -1.5, d);
-  let edge = exp(-pow(d / 26.0, 2.0)) * (1.0 - e) * 0.5;
-  let c = mix(sample_from(uv), sample_to(uv), inside);
-  return vec4f(mix(c.rgb, vec3f(0.85, 0.47, 0.34), edge), 1.0);
+  let far = distance(origin, vec2f(nsh.size.x, 0.0)) + 60.0;
+  let d = distance(uv * nsh.size, origin) - far * uniforms.open;
+  let inside = smoothstep(1.0, -1.0, d);
+  let lit = exp(-pow(d / 22.0, 2.0)) * (1.0 - uniforms.open) * 0.7;
+  let color = mix(uniforms.ground.rgb, uniforms.edge.rgb, lit);
+  return vec4f(color, max(inside, lit) * uniforms.veil);
 }`;
+
+function ThemeCurtain() {
+  const c = useConsole();
+  const ground = signal<string | null>(null);
+  const opening = createAnimatedValue(0);
+  const veil = createAnimatedValue(1);
+  let shown = c.theme();
+  setColorScheme(shown);
+  effect(() => {
+    const next = c.theme();
+    if (next === shown) return;
+    shown = next;
+    void (async () => {
+      if (!reduceMotion()) {
+        opening.set(0);
+        veil.set(1);
+        ground.set(theme.cssVars[next].background);
+        await opening.timing(1, { duration: 380, easing: Easing.bezier(0.45, 0, 0.35, 1) });
+      }
+      if (next !== c.theme()) return; // asked back on the way: the later run has the curtain
+      atOnce(() => setColorScheme(next));
+      if (!ground()) return;
+      await veil.timing(0, { duration: 240, easing: "easeOut" });
+      if (next === c.theme()) ground.set(null);
+    })();
+  });
+  return (
+    <If when={ground()}>
+      {(g) => <Shader class="absolute inset-0 pointer-events-none" source={CURTAIN} uniforms={{ ground: g(), edge: token("clay"), open: opening, veil }} accessibilityElementsHidden />}
+    </If>
+  );
+}
 
 function Main() {
   const c = useConsole();
@@ -83,7 +110,7 @@ const DRAWER = 400;
 function Logs() {
   const c = useConsole();
   const at = follow(() => (c.logsOpen() ? 1 : 0), "glide");
-  let drawer: import("nsh").ViewRef | undefined;
+  let drawer: ViewRef | undefined;
   const width = signal(c.logsOpen() ? DRAWER : 0);
   effect(() => {
     const to = c.logsOpen() ? DRAWER : 0;

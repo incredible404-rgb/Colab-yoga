@@ -9,7 +9,8 @@ import { packageDir, pathsFor } from "../src/core/paths";
 import { parseStatus } from "../src/core/status";
 import { newerThan, tagIn, versionNumbers } from "../src/core/update";
 import { cleanWakeLine, readWakeLine, wakeStageOf } from "../src/core/wake";
-import { parseAccount, schedule } from "../src/store";
+import { createConsole, parseAccount, schedule } from "../src/store";
+import { fakeHost } from "./fakeHost";
 
 describe("paths", () => {
   test("the install is the folder that holds the app", () => {
@@ -170,4 +171,29 @@ test("numbers, names and errors as they are shown", () => {
   expect(shortError(new Error("Network request failed: io: … (os error 10061)"))).toBe("拒绝连接");
   expect(shortError(new Error("timeout"))).toBe("超时");
   expect(() => parseObject("[]")).toThrow();
+});
+
+test("quitting stops a grab and waits for it, and asks before it cuts off a deployment", async () => {
+  const until = async (what: () => boolean) => {
+    for (let i = 0; i < 100 && !what(); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(what()).toBe(true);
+  };
+  const { host, calls } = fakeHost("scarce");
+  const c = await createConsole(host);
+  let gone = 0;
+  const go = () => void gone++;
+  void c.startGrab();
+  await until(() => (c.wake()?.grab?.attempt ?? 0) > 1);
+  void c.quit(go);
+  expect([c.wake()?.grab?.stopping, gone]).toEqual([true, 0]);
+  await until(() => gone === 1);
+  expect(c.wake()).toBe(null);
+
+  void c.startWake();
+  await c.quit(go);
+  expect(gone).toBe(1);
+  expect(c.ask()?.title).toContain("仍要退出");
+  c.ask()!.run();
+  expect(gone).toBe(2);
+  expect(calls.bridge.filter((b) => b.startsWith("wake"))).toEqual(["wake --gpu G4 --grab --stdin-cancel", "wake --gpu G4"]);
 });

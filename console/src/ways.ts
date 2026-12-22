@@ -46,7 +46,7 @@ export const mcpSummary = (c: Console) => mcpWords[mcpState(c)];
 type Said = [tone: Tone, note: string];
 
 /** Nothing runs that a way in could reach: what is down then is only what a wake will bring up. */
-const noRuntime = (c: Console) => !c.connected() && !c.wake() && c.account().active === 0 && !c.access().llama.ok;
+const noRuntime = (c: Console) => !c.connected() && (!c.wake() || !!c.wake()?.grab) && c.account().active === 0 && !c.access().llama.ok;
 
 function tailnetSaid(c: Console, ok: string): Said {
   const { at, llama } = c.access();
