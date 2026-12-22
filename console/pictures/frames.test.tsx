@@ -1,13 +1,13 @@
 // One whole session, frame by frame, in .nsh/frames: what docs/motion.gif is made from, and how
 // to look at a motion on its way.
-//   nsh test tests/frames.test.tsx --target windows --headless
+//   nsh test pictures/frames.test.tsx --target windows --headless
 // Only a real platform draws, so without --target it stops as soon as it has opened.
 import { open, test } from "nsh/test";
 
 const FPS = 20;
 
 test("frames of a session", async () => {
-  const app = await open("./Harness.tsx", {
+  const app = await open("../tests/Harness.tsx", {
     platform: "windows", width: 1240, height: 775, clock: { time: new Date("2026-01-01T20:00:00+08:00") }, storage: { scene: "none" },
   });
   const picture = (n: number) => app.window("main").screenshot(`.nsh/frames/${String(n).padStart(4, "0")}.png`);

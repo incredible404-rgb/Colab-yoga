@@ -33,7 +33,7 @@ function Runtime() {
         <Metric size="big" label="GPU" value={c.account().accel || "—"} />
       </View>
       <View class="gap-2">
-        <Text class="text-note text-muted-foreground">唤醒时申请的 GPU</Text>
+        <Text class="text-note text-muted-foreground">{c.wake() ? `下次唤醒时申请的 GPU（这次是 ${c.wake()!.gpu}）` : "唤醒时申请的 GPU"}</Text>
         <Segmented label="GPU 型号" value={c.gpu()} options={GPUS.map((g) => ({ value: g, label: g }))} onChange={c.setGpu} />
       </View>
       <View class="flex-row gap-2">

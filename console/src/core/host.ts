@@ -20,6 +20,8 @@ export interface WakeRun {
   /** Asks a grab to stop. It ends by itself, so a machine it was just given is not left behind,
    * billing with nobody keeping it. */
   cancel(): void;
+  /** Says a grab has its machine: from here on it is a wake like any other, with a wake's limit. */
+  landed(): void;
 }
 
 export interface Host {

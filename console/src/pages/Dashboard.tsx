@@ -67,8 +67,8 @@ function ModelCard() {
   // at the next step in the top bar, the stages of the job in flight, or the model being served.
   const headline = () => {
     switch (state()) {
-      case "grabbing": return `正在抢 ${c.gpu()}`;
-      case "waking": return c.wake()?.redeploying ? "正在重新部署服务端" : `正在唤醒 ${c.gpu()}`;
+      case "grabbing": return `正在抢 ${c.wake()!.gpu}`;
+      case "waking": return c.wake()?.redeploying ? "正在重新部署服务端" : `正在唤醒 ${c.wake()!.gpu}`;
       case "loading": return c.switching() ? `正在装载 ${c.modelName(c.switching()!.id)}` : "正在装载模型"; // begun by another client, it names no model
       case "serving": return c.served()!.model?.name ?? c.served()!.alias;
       case "failed": return "唤醒失败";
@@ -126,7 +126,7 @@ function GrabProgress() {
   const next = () => Math.max(0, Math.ceil(((grab()?.nextAt ?? 0) - c.now()) / 1000));
   const line = () => {
     if (grab()?.stopping) return "正在停止，等手上这次申请返回（最多 45 秒）";
-    return next() > 0 ? `${next()} 秒后再试` : "正在等 Colab 答复，没有空机时一次约 30 秒";
+    return next() > 0 ? `${next()} 秒后再申请` : "正在等 Colab 答复，没有空机时一次约 30 秒";
   };
   return (
     <View class="gap-3.5">

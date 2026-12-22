@@ -1,8 +1,8 @@
 // Pictures of the real window, for looking at, in .nsh/snapshots:
-//   nsh test tests/snapshots.test.tsx --target windows --headless
+//   nsh test pictures/snapshots.test.tsx --target windows --headless
 // Only a real platform draws, so without --target each stops as soon as it has opened.
 import { open, test } from "nsh/test";
-import type { SceneName } from "./fakeHost";
+import type { SceneName } from "../tests/fakeHost";
 
 const views: { name: string; scene: SceneName; theme?: string; page?: string; width?: number; height?: number; ms?: number; press?: string[]; then?: string[]; after?: number }[] = [
   { name: "none-dark", scene: "none" },
@@ -11,6 +11,7 @@ const views: { name: string; scene: SceneName; theme?: string; page?: string; wi
   { name: "empty-dark", scene: "empty" },
   { name: "waking-dark", scene: "none", press: ["role:button[唤醒 G4]"], ms: 5600 },
   { name: "grab-dark", scene: "scarce", press: ["role:button[唤醒 G4]"], ms: 4000, then: ["role:button[抢 G4]"], after: 5500 },
+  { name: "mcp-dark", scene: "mcpTaken", press: ["role:button[MCP 桥：启动]"], ms: 1500 },
   { name: "failed-dark", scene: "wakeFails", press: ["role:button[唤醒 G4]"], ms: 4000 },
   { name: "loading-light", scene: "empty", theme: "light", press: ["role:button[加载模型]", "role:button[加载上次使用]"], ms: 8000 },
   { name: "picker-dark", scene: "empty", press: ["role:button[加载模型]"] },
@@ -24,7 +25,7 @@ const views: { name: string; scene: SceneName; theme?: string; page?: string; wi
 
 for (const v of views) {
   test(v.name, async () => {
-    const app = await open("./Harness.tsx", {
+    const app = await open("../tests/Harness.tsx", {
       platform: "windows",
       width: v.width ?? 1440,
       height: v.height ?? 900,

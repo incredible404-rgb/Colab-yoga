@@ -796,6 +796,17 @@ def get_gui_pids(exe_names: list[str]) -> list[int]:
 CONSOLE_EXES = ["Colab-yoga.exe"]
 
 
+def console_job_running() -> str:
+    """The bridge command a console is running that must not end halfway: its processes end with
+    the console, and a machine just given would be left billing."""
+    if sys.platform == "win32":
+        out = run_ps1("Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | ForEach-Object CommandLine").stdout
+    else:
+        out = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+    found = re.search(r"colab_yoga_bridge\.py\"? (wake|stop_all)\b", out)
+    return found.group(1) if found else ""
+
+
 def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool) -> bool:
     """Close running consoles before their binary is replaced. The keeper is a separate
     process and keeps the GPU alive."""
@@ -804,6 +815,9 @@ def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool) -> bool
     running_pids = get_gui_pids(CONSOLE_EXES)
     if not running_pids:
         return False
+    job = console_job_running()
+    if job:
+        raise SystemExit(f"console: '{job}' is running. Let it finish or stop it in the console, then run this again.")
     print(f"console: closing running instances (PIDs: {running_pids})...")
     if sys.platform == "win32":
         for pid in running_pids:

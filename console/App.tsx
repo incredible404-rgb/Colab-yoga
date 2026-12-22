@@ -86,6 +86,8 @@ mount(App);
 
 const c = await createConsole(await systemHost(import.meta.url));
 // Where this copy runs from, so colab-gpu-llm-service can find an unzipped package.
-await c.host.writeFile(`${c.host.paths.configDir}/install.json`, `${JSON.stringify({ appDir: c.host.paths.appDir }, null, 2)}\n`);
+// Best effort: the console works without it.
+await c.host.writeFile(`${c.host.paths.configDir}/install.json`, `${JSON.stringify({ appDir: c.host.paths.appDir }, null, 2)}\n`)
+  .catch((e: unknown) => console.warn(`install.json: ${String(e)}`));
 ready.set(c);
 await c.start();

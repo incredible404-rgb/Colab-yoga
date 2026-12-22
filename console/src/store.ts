@@ -34,6 +34,8 @@ export interface Account {
 }
 
 export interface Wake {
+  /** What it asked for: the choice may change while a grab goes on for hours. */
+  gpu: Gpu;
   startedAt: number;
   stage: number;
   /** The bridge's latest progress line. */
@@ -425,6 +427,8 @@ export async function createConsole(host: Host) {
 
   const startBinding = () =>
     once("绑定", async () => {
+      if (wake()?.grab) flash("先停止抢机器：抢到的会算在现在这个账号上");
+      await endGrab();
       const m = await authCommand("auth_url", [], "没有返回授权链接");
       if (typeof m === "string") return flash(`生成授权链接失败：${m}`);
       binding.set(true);
@@ -490,9 +494,13 @@ export async function createConsole(host: Host) {
   const ensureKeeper = () =>
     once("后台保活", async () => {
       const file = await host.readFile(paths.keeper);
-      const st = file ? parseObject(file.text) : {};
-      const ended = !file || str(st, "exit_reason") !== "";
-      keeperAlive.set(!ended && Date.now() - file.modifiedAt < KEEPER_STALE);
+      let ended = true; // also when the file does not parse: keeper_start knows better, by its pid
+      try {
+        if (file) ended = str(parseObject(file.text), "exit_reason") !== "";
+      } catch (e) {
+        log(`keeper.json 读不出来：${shortError(e)}`);
+      }
+      keeperAlive.set(!ended && Date.now() - file!.modifiedAt < KEEPER_STALE);
       const wanted = account().loggedIn && account().active > 0 && connected();
       if (keeperAlive() || !wanted || Date.now() - lastKeeperStart < 90_000) return;
       lastKeeperStart = Date.now();
@@ -511,7 +519,9 @@ export async function createConsole(host: Host) {
       const [models, slots] = up ? await host.getDirect([`${ts}/v1/models`, `${ts}/slots`]) : [health!, health!];
       return readLlama(health!, models!, slots!);
     };
-    const local = async () => readMcp((await host.getDirect([`${mcp.trim().replace(/\/+$/, "")}/health`]))[0]!);
+    // Its health is at the root of its address, whatever path was typed after the port.
+    const root = /^\s*(https?:\/\/[^/\s]+)/.exec(mcp)?.[1] ?? "http://127.0.0.1:3426";
+    const local = async () => readMcp((await host.getDirect([`${root}/health`]))[0]!);
     const [l, m, magpie] = await Promise.all([llama(), local(), host.magpie(ts)]);
     return { at: Date.now(), llama: l, mcp: m, magpie };
   };
@@ -579,12 +589,17 @@ export async function createConsole(host: Host) {
     });
 
   let stopWake = () => {};
+  /** The last grab ended with a machine it could not give back, or could not tell. */
+  let leftSomething = false;
+  const settled = async (busy: () => boolean) => {
+    while (busy()) await new Promise((r) => setTimeout(r, 100));
+  };
   /** Stops a grab and waits until it has: the try in hand is answered first, up to 45 s. What
-   * gives a machine back must not run beside what is about to get one. */
+   * gives a machine back, or changes the account, must not run beside what is about to get one. */
   const endGrab = async () => {
     if (!wake()?.grab) return;
     stopWake();
-    while (wake()?.grab) await new Promise((r) => setTimeout(r, 100));
+    await settled(() => !!wake()?.grab);
   };
   const startWake = (grab = false) =>
     once("唤醒", async () => {
@@ -592,7 +607,7 @@ export async function createConsole(host: Host) {
       batch(() => {
         now.set(Date.now());
         wake.set({
-          startedAt: Date.now(), stage: 0, line: "", redeploying: account().active > 0,
+          gpu: wanted, startedAt: Date.now(), stage: 0, line: "", redeploying: account().active > 0,
           grab: grab ? { attempt: 1, reason: "", nextAt: 0, stopping: false } : null,
         });
         wakeFailure.set(null);
@@ -620,7 +635,9 @@ export async function createConsole(host: Host) {
           const shown = e.shown;
           if (!shown) return;
           const stage = Math.max(wake()?.stage ?? 0, wakeStageOf(shown));
-          if (wake()?.grab && stage > 0) notify(`抢到 ${wanted} 了`, `第 ${tries} 次分到，已开始计费，正在部署服务端。`);
+          const got = wake()?.grab;
+          if (got && stage > 0) run.landed();
+          if (got && stage > 0 && !got.stopping) notify(`抢到 ${wanted} 了`, `第 ${tries} 次分到，已开始计费，正在部署服务端。`);
           wake.update((w) => w && { ...w, line: shown, stage, grab: stage > 0 ? null : w.grab });
         }
       });
@@ -644,9 +661,11 @@ export async function createConsole(host: Host) {
         wake.set(null);
       });
       if (ended) {
-        flash(`已停止抢 ${wanted}，共试了 ${tries} 次`);
-        // The last try may have been answered with a machine after all; the bridge says so.
-        if (reason.includes("计费")) notify("抢机器已停止", reason);
+        // Only this very line says that nothing is left. Any other tells of a machine that may be
+        // billing: one that could not be given back, or a try whose answer got lost.
+        leftSomething = reason !== "已停止抢机器";
+        if (leftSomething) notify("抢机器停了，但请看一眼账单", reason);
+        else flash(`已停止抢 ${wanted}，共试了 ${tries} 次`);
       } else if (reason) {
         notify("唤醒失败", reason);
       }
@@ -678,11 +697,11 @@ export async function createConsole(host: Host) {
 
   const release = () =>
     once("释放", async () => {
-      await endGrab();
-      releasing.set(true);
+      releasing.set(true); // before anything is waited for: quitting looks at it
       log("正在释放全部云端实例…");
-      const url = serverURL();
       try {
+        await endGrab();
+        const url = serverURL();
         // Best effort: it lets the server say goodbye. stop_all is what ends the billing.
         if (url) await call(url, "/api/disconnect", {}).catch(() => {});
         finishRelease(await host.bridge("stop_all", [], 90_000));
@@ -780,16 +799,23 @@ export async function createConsole(host: Host) {
       ask.set({ title: "退出 Google 账号？", body: "退出后查不到账本、也不能唤醒或释放实例；已在运行的实例会继续计费。", yes: "确认退出", danger: true, run: () => void logout() }),
     startGrab: () => startWake(true),
     stopGrab: () => stopWake(),
-    /** Quits at once, unless a wake is running: a grab is stopped first, and a deployment, which
-     * the runtime would cut off with the app, is asked about. */
+    /** Quits at once when nothing is under way. The runtime ends its processes with the app, so a
+     * release is seen through, a grab is stopped first, and a deployment is asked about. It stays
+     * when a machine is left billing: with the app gone nobody would say so. */
     async quit(quit: () => void) {
-      if (!wake()) return quit();
+      if (releasing()) {
+        shown.set(true);
+        toast("正在释放，完成就退出");
+        await settled(releasing);
+        if (account().active > 0) return;
+      }
       if (wake()?.grab) {
         shown.set(true);
         toast("正在停止抢机器，停好就退出（最多 45 秒）");
         await endGrab();
-        if (!wake()) return quit();
+        if (!wake() && leftSomething) return;
       }
+      if (!wake()) return quit();
       shown.set(true);
       ask.set({ title: "唤醒还没完成，仍要退出？", body: "退出会中断唤醒。已经申请到的 GPU 可能留在账号下继续计费，要重新打开 Colab-yoga 才能释放。", yes: "仍要退出", danger: true, run: quit });
     },

@@ -22,6 +22,9 @@ export interface Scene {
   wakeError: string | null;
   /** How many tries of a grab Colab refuses. */
   refusals: number;
+  /** What the bridge says last when a grab is stopped. */
+  stopLine: string;
+  mcpError: string;
   slotsBusy: number;
   idleRemaining: number;
   updateTag: string;
@@ -36,7 +39,7 @@ const MODELS = {
 
 const base: Scene = {
   loggedIn: true, active: false, server: false, serving: null, runners: true, mcp: false, forwards: false,
-  wakeError: null, refusals: 3, slotsBusy: 0, idleRemaining: 1500, updateTag: "", settings: {},
+  wakeError: null, refusals: 3, stopLine: "已停止抢机器", mcpError: "", slotsBusy: 0, idleRemaining: 1500, updateTag: "", settings: {},
 };
 
 export const scenes = {
@@ -48,6 +51,7 @@ export const scenes = {
   lost: { ...base, active: true },
   wakeFails: { ...base, wakeError: "Colab 暂时没有可用的 G4，请稍后再试" },
   scarce: { ...base, wakeError: "Colab 暂时没有可用的 G4，请稍后再试", refusals: 1000 },
+  mcpTaken: { ...base, mcpError: "端口 3426 被其他程序占用" },
   noRunners: { ...base, active: true, server: true, runners: false },
 } satisfies Record<string, Scene>;
 
@@ -158,6 +162,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       return { ok: true, state: "started" };
     },
     mcp_start: () => {
+      if (scene.mcpError) return { ok: false, state: "failed", error: scene.mcpError };
       scene.mcp = true;
       return { ok: true, state: "started", error: "" };
     },
@@ -226,7 +231,10 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
         for (let n = 1; grab && n <= scene.refusals; n++) {
           onLine(`WAKE_GRAB: ${JSON.stringify({ attempt: n, waited_s: n * 2, next_s: 2, reason: "没有可用的后端（503）" })}`);
           for (let ms = 0; ms < 2000 && !cancelled; ms += 100) await wait(100);
-          if (cancelled) throw new Error("bridge exited with 1");
+          if (cancelled) {
+            onLine(`WAKE_ERROR: ${scene.stopLine}`);
+            throw new Error("bridge exited with 1");
+          }
         }
         const lines: [number, string][] = [
           [0, `WAKE_LOG: 🚀 申请分配 ${gpu} 云端虚拟机...`],
@@ -250,7 +258,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
         onLine(`WAKE_URL: ${URL}`);
         await wait(700);
       };
-      return { done: run(), cancel: () => (cancelled = true) };
+      return { done: run(), cancel: () => (cancelled = true), landed: () => {} };
     },
     magpie: async () => ({ installed: true, providerId: "colab", providerName: "Colab", off: false, gatewayUp: true, models: Object.values(MODELS).map((m) => m.alias) }),
     notify: (title, body) => void calls.notified.push(`${title}：${body}`),

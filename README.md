@@ -4,13 +4,15 @@
 
 [![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml)
 
+> **这是 nsh 架构版分支。** 管理台界面用 [nsh](https://nsh.dev)（Native Shell，TypeScript）重写，动效随之升级；`main` 分支仍是 Go + MyGo 版。两版共用同样的 `bridge/`、`server/`、设置和状态文件，可以互换。本分支在 Windows 上实测过，macOS 还没有在真机上验证。
+
 常驻系统托盘的 Colab GPU 管理台：一键唤醒、释放 Google Colab 付费 GPU 上的大模型实例，随时查看余额和各入口是否连通，没人用时自动关停。
 
 在 Google Colab 付费 GPU（默认 G4 · RTX PRO 6000 96 GB）上跑自己的大模型，并通过 Tailscale 把 llama-server :8081 提供给网页对话、Magpie 和本机 MCP 桥。对话不经过 Colab-yoga，它只负责管理 GPU：花了多少钱、跑的是哪个模型、每个入口通不通，以及让实例在有人用时一直活着、没人用时自动释放。
 
 ![Colab-yoga 界面与非线性动效](docs/motion.gif)
 
-| 深色模式（默认） | 浅色模式（Oklab 平滑切换） |
+| 深色模式（默认） | 浅色模式 |
 |---|---|
 | ![深色模式仪表盘](docs/dashboard-dark.png) | ![浅色模式仪表盘](docs/dashboard-light.png) |
 
@@ -138,8 +140,8 @@ py -3 tools/install.py
 
 装好之后，也可以直接用安装目录里的运行时跑：`runtime/python.exe -X utf8 tools/install.py`（它自己没有 pip，只在依赖已经就位时可用）。
 
-- 截图自检：`cd console && nsh test tests/snapshots.test.tsx --target windows --headless`（macOS 为 `--target macos`），用真实渲染输出深色、浅色、多种尺寸、各种状态的 PNG 到 `.nsh/snapshots`。
-- 主页动图：`cd console && nsh test tests/frames.test.tsx --target windows --headless` 输出一次完整使用过程（唤醒、加载模型、切换配色）的逐帧 PNG 到 `.nsh/frames`，合成后就是 `docs/motion.gif`。
+- 截图自检：`cd console && nsh test pictures/snapshots.test.tsx --target windows --headless`（macOS 为 `--target macos`），用真实渲染输出深色、浅色、多种尺寸、各种状态的 PNG 到 `.nsh/snapshots`。
+- 主页动图：`cd console && nsh test pictures/frames.test.tsx --target windows --headless` 输出一次完整使用过程（唤醒、加载模型、切换配色）的逐帧 PNG 到 `.nsh/frames`，合成后就是 `docs/motion.gif`。
 - 动效：参数都在 `console/src/ui/motion.ts`，每个状态变化用什么动效、减少动画时怎样，列在 [console/DESIGN.md](console/DESIGN.md)。位移走弹簧（中途再点会顺着原速度转向），颜色走短曲线；脉冲、流光和光晕只在唤醒、释放、装载、抢机器时出现，静止时窗口不画帧。
 - 图标：`console/resources/icon.png` 和 `tray.png`，界面里的小图标是 `console/src/icons/` 下的 SVG。
 - 改了 `server/` 要重新唤醒才会生效：在「连接」页点「重新部署服务端」，会复用同一台机器，:8081 上的模型和 MCP 转发都不会中断。

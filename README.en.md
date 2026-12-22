@@ -4,13 +4,15 @@
 
 [![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml)
 
+> **This is the nsh architecture branch.** The console is rewritten on [nsh](https://nsh.dev) (Native Shell, TypeScript), with new motion; `main` is still the Go + MyGo version. Both share the same `bridge/`, `server/`, settings and state files and are interchangeable. This branch has been run on Windows; macOS is not verified on a real machine yet.
+
 A system tray console for self-hosted LLMs on paid Google Colab GPUs: wake or release the instance in one click, keep an eye on your balance and on whether each endpoint is reachable, and let it shut down on its own when nobody is using it.
 
 Run your own large language models on paid Google Colab GPUs (default: G4 · RTX PRO 6000 96 GB) and expose `llama-server :8081` over Tailscale to web chat, Magpie, and the local MCP bridge. Chat traffic does not pass through Colab-yoga; Colab-yoga only manages the GPU: how much it costs, which model is running, whether each entrypoint is reachable, keeping the instance alive while in use, and releasing it automatically when idle.
 
 ![Colab-yoga UI & Non-linear Motion](docs/motion.gif)
 
-| Dark theme (default) | Light theme (Oklab crossfade) |
+| Dark theme (default) | Light theme |
 |---|---|
 | ![Dark dashboard](docs/dashboard-dark.png) | ![Light dashboard](docs/dashboard-light.png) |
 
@@ -138,8 +140,8 @@ py -3 tools/install.py
 
 Once installed you can also run the installer with the bundled runtime: `runtime/python.exe -X utf8 tools/install.py` (it has no pip of its own, so this only works while the dependencies are already in place).
 
-- Visual snapshot self-check: `cd console && nsh test tests/snapshots.test.tsx --target windows --headless` (`--target macos` on a Mac) renders PNGs of dark/light themes, window sizes and UI states into `.nsh/snapshots`.
-- README animation: `cd console && nsh test tests/frames.test.tsx --target windows --headless` writes the frames of one whole session (wake, load a model, switch theme) into `.nsh/frames`; assembled, they are `docs/motion.gif`.
+- Visual snapshot self-check: `cd console && nsh test pictures/snapshots.test.tsx --target windows --headless` (`--target macos` on a Mac) renders PNGs of dark/light themes, window sizes and UI states into `.nsh/snapshots`.
+- README animation: `cd console && nsh test pictures/frames.test.tsx --target windows --headless` writes the frames of one whole session (wake, load a model, switch theme) into `.nsh/frames`; assembled, they are `docs/motion.gif`.
 - Motion: its parameters live in `console/src/ui/motion.ts`, and [console/DESIGN.md](console/DESIGN.md) lists what every state change does, with and without reduced motion. Movement rides springs (a second click mid-flight turns with its velocity) and colors ease on short curves; pulses, bands of light and the aura appear only during a wake, a release, a load or a grab, and an idle window draws no frames.
 - Icons: `console/resources/icon.png` and `tray.png`; the small ones in the UI are the SVGs in `console/src/icons/`.
 - Changes under `server/` take effect on the next wake or via **Redeploy Server** on the **Connection** page, which reuses the running VM without interrupting the model or MCP forwarding on `:8081`.

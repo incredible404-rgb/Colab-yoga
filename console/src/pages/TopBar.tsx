@@ -90,7 +90,7 @@ export function runtimeLine(c: ReturnType<typeof useConsole>): { tone: Tone; tex
   const where = [acct.accel, model && shortGPU(model), regionOf(acct.endpoint)].filter(Boolean).map((s) => ` · ${s}`).join("");
   const w = c.wake();
   if (c.releasing()) return say("warning", "正在释放实例…");
-  if (w?.grab) return say("warning", `正在抢 ${c.gpu()} · 第 ${w.grab.attempt} 次`, w.grab.reason || "Colab 有空闲机器就会分到");
+  if (w?.grab) return say("warning", `正在抢 ${w.gpu} · 第 ${w.grab.attempt} 次`, w.grab.reason || "Colab 有空闲机器就会分到");
   if (w) return say("warning", WAKE_DOING[w.stage]!, w.line || WAKE_DOING[w.stage]);
   if (c.connected()) return say("success", `在线${where}`);
   if (acct.active > 0) return say("warning", `实例在计费，正在找回服务地址${where}`);

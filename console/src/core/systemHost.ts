@@ -34,10 +34,13 @@ const atRoot = (() => {
     });
 })();
 
+/** A wake takes a few minutes at most; past this its process is ended. */
+const WAKE_LIMIT = 15 * 60_000;
+
 /** Every word of a command line that goes through the shell. The console's own words are fixed;
  * this holds for what came from outside (an authorization code, a typed address). */
 function plainWord(word: string): string {
-  if (!/^[\w\-.:/~+=@[\]]+$/.test(word)) throw new Error(`参数里有不允许的字符：${word.slice(0, 40)}`);
+  if (!/^[\w\-.:/~+=@[\]]+$/.test(word)) throw new Error("参数里有不允许的字符"); // not which: it may be a secret
   return word;
 }
 
@@ -50,7 +53,8 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
   const bundled = beside !== "" && (await exists(`${beside}/bridge/colab_yoga_bridge.py`));
   // A build run from the source tree has no bridge beside it: it uses the standard install's.
   const paths = pathsFor(local, bundled ? beside : standardInstall(local), env);
-  const proxied = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"].some((name) => env[name]);
+  // Any of them holds for plain http too, as the runtime's client reads them.
+  const proxied = ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].some((name) => env[name]);
 
   // The runtime starts only programs its manifest names, and the bundled Python is wherever the
   // package was unpacked. The system's shell is named there and starts it by a path relative to
@@ -177,15 +181,20 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
       let cancel = () => {
         cancelled = true; // before it has started
       };
+      let landed = () => {};
       const done = atRoot(() => new Promise<void>((resolve, reject) => {
-        // A wake takes a few minutes at most; past the limit the process is ended. A grab takes
-        // as long as it takes, and is only ever asked to stop.
-        const run = shell(paths.appDir, bridgeWords("wake", ["--gpu", gpu, ...(grab ? ["--grab", "--stdin-cancel"] : [])]), grab ? undefined : 15 * 60_000);
+        // A grab takes as long as it takes and is only ever asked to stop.
+        const run = shell(paths.appDir, bridgeWords("wake", ["--gpu", gpu, ...(grab ? ["--grab", "--stdin-cancel"] : [])]), grab ? undefined : WAKE_LIMIT);
         const child = process.spawn(run.command, run.args, { ...run.options, lines: true, stdin: grab ? "pipe" : undefined });
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        landed = () => {
+          limit ??= setTimeout(() => child.kill(), WAKE_LIMIT);
+        };
         const line = (text: string) => {
           if (text.trim()) onLine(text.trim());
         };
         child.on("stdout", line).on("stderr", line).on("exit", (exit) => {
+          clearTimeout(limit);
           if (exit.code === 0) resolve();
           else reject(new Error(exit.error ?? `bridge exited with ${exit.code ?? exit.signal}`));
         });
@@ -198,7 +207,7 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
           if (cancelled) cancel();
         }
       }));
-      return { done, cancel: () => cancel() };
+      return { done, cancel: () => cancel(), landed: () => landed() };
     },
     async magpie(tsURL): Promise<MagpieProbe> {
       const file = await readFile(`${home}/.config/magpie/providers.json`);

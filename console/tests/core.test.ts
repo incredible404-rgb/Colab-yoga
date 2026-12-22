@@ -9,8 +9,8 @@ import { packageDir, pathsFor } from "../src/core/paths";
 import { parseStatus } from "../src/core/status";
 import { newerThan, tagIn, versionNumbers } from "../src/core/update";
 import { cleanWakeLine, readWakeLine, wakeStageOf } from "../src/core/wake";
-import { createConsole, parseAccount, schedule } from "../src/store";
-import { fakeHost } from "./fakeHost";
+import { type Console, createConsole, parseAccount, schedule } from "../src/store";
+import { fakeHost, type Scene, type SceneName } from "./fakeHost";
 
 describe("paths", () => {
   test("the install is the folder that holds the app", () => {
@@ -173,11 +173,41 @@ test("numbers, names and errors as they are shown", () => {
   expect(() => parseObject("[]")).toThrow();
 });
 
-test("quitting stops a grab and waits for it, and asks before it cuts off a deployment", async () => {
-  const until = async (what: () => boolean) => {
-    for (let i = 0; i < 100 && !what(); i++) await new Promise((r) => setTimeout(r, 50));
-    expect(what()).toBe(true);
+const until = async (what: () => boolean) => {
+  for (let i = 0; i < 100 && !what(); i++) await new Promise((r) => setTimeout(r, 50));
+  expect(what()).toBe(true);
+};
+
+test("quitting waits for a release, and stays when a grab may have left a machine", async () => {
+  const quits = async (scene: SceneName, begin: (c: Console) => void, change: Partial<Scene> = {}) => {
+    const fake = fakeHost(scene);
+    Object.assign(fake.scene, change);
+    const c = await createConsole(fake.host);
+    begin(c);
+    let gone = false;
+    await c.quit(() => void (gone = true));
+    return { gone, calls: fake.calls };
   };
+  const released = await quits("serving", (c) => void c.release());
+  expect([released.gone, released.calls.bridge.includes("stop_all")]).toEqual([true, true]);
+  const lost = await quits("scarce", (c) => void c.startGrab(), { stopLine: "已停止抢机器。刚分到的那台没能退回，还在计费，请点「释放」" });
+  expect(lost.gone).toBe(false);
+  expect(lost.calls.notified).toEqual(["抢机器停了，但请看一眼账单：已停止抢机器。刚分到的那台没能退回，还在计费，请点「释放」"]);
+});
+
+test("a grab keeps the GPU it was started with, and signing in elsewhere ends it first", async () => {
+  const { host, calls } = fakeHost("scarce");
+  const c = await createConsole(host);
+  void c.startGrab();
+  c.setGpu("H100");
+  await until(() => (c.wake()?.grab?.attempt ?? 0) > 1);
+  expect(c.wake()?.gpu).toBe("G4");
+  await c.startBinding();
+  expect(c.wake()).toBe(null);
+  expect(calls.bridge.at(-1)).toBe("auth_url");
+});
+
+test("quitting stops a grab and waits for it, and asks before it cuts off a deployment", async () => {
   const { host, calls } = fakeHost("scarce");
   const c = await createConsole(host);
   let gone = 0;
