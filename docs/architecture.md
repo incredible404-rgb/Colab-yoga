@@ -123,11 +123,12 @@ enough; it is not a defence against the tunnel operator, who relays the traffic.
   about 30 s and answers 503, so the next request follows at once; refusals that come sooner
   (412, 5xx, no network) are spaced 3 s, a 429 doubles that up to 2 minutes, and 400, 401 and
   403 end it. One request at a time, all naming the same notebook, so a lost answer cannot
-  become a second machine. It gives up after 6 hours, or when the account gets an instance
+  become a second machine; however a grab ends, it first asks whether that notebook has one.
+  It gives up after 6 hours, or when the account gets an instance
   some other way, and unlike a plain wake it never releases an instance of another type.
   Each refusal prints `WAKE_GRAB: {"attempt", "waited_s", "next_s", "reason"}`; the line
   `WAKE_LOG: ✅ 成功分配 …` says a machine came and billing began. With `--stdin-cancel` a line
-  `cancel` on stdin, or its end, stops it: the request in flight is waited for (up to 45 s) and
+  `cancel` on stdin, or its end, stops it, as a stdout that nobody reads any more always does: the request in flight is waited for (up to 45 s) and
   a machine it brings goes back, then `WAKE_ERROR:` and exit 1. Once the machine is being
   deployed to, cancel does nothing.
 - Wake never kills llama-server :8081 or the MCP forwarder. It kills an older server of either

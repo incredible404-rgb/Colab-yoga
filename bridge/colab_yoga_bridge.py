@@ -67,6 +67,7 @@ from colab_cli.client import (
     Shape,
     resolve_assign_shape,
     PostAssignmentResponse,
+    Assignment,
     ColabRequestError,
     TooManyAssignmentsError,
 )
@@ -651,6 +652,7 @@ GRAB_EVERY_S = 3.0  # at least this from one request to the next, for refusals t
 GRAB_REQUEST_S = 45  # a request that hangs longer is asked again, and found if it did get one
 GRAB_HINT_AFTER = 8  # refusals before saying what else can be behind them
 GRAB_SLOWEST_S = 120.0  # as far as Colab's own "too many requests" stretches that
+GRAB_LONGEST_WAIT_S = 600.0  # the most a Retry-After is heeded for
 GRAB_LIMIT_S = 6 * 3600  # give up after this long
 GRAB_RECHECK_S = 60.0  # how often to look whether the account got an instance some other way
 
@@ -674,7 +676,7 @@ def _grab_refusal(err: Exception):
         if status in (500, 502, 503, 504):
             return "Colab 暂时没有空闲机器", None
         return None
-    if isinstance(err, (requests.exceptions.ConnectionError, requests.exceptions.Timeout, TransportError)):
+    if isinstance(err, (requests.exceptions.RequestException, TransportError)):
         return "网络不通", None
     return None
 
@@ -693,12 +695,31 @@ def _assign(accel: Accelerator, shape):
 def _grab(accel: Accelerator, shape, cancel: threading.Event):
     """(assignment, shape), asked for until Colab gives a machine. Every request names the same
     notebook: one whose answer got lost is then found by the next, not followed by a second
-    machine."""
+    machine. However the grab ends, it first looks whether that notebook has one after all."""
     os.environ["COLAB_CLI_ASSIGN_RETRIES"] = "0"  # colab-cli would wait 10, 20, 40 s by itself
     os.environ["COLAB_CLI_REQUEST_TIMEOUT"] = str(GRAB_REQUEST_S)
     notebook = _new_uuid()
     start = checked = time.monotonic()
     every, attempt = GRAB_EVERY_S, 0
+    lost = False  # the last request got no answer, which may have been a yes
+
+    def end(why: Exception):
+        """The machine this grab has without knowing, else why is raised."""
+        for tries_left in (2, 1, 0):
+            try:
+                found = state.client._get_assignment(notebook, Variant.GPU, accel, shape)
+                if isinstance(found, Assignment):
+                    return found, shape
+                raise why
+            except Exception as err:
+                if err is why:
+                    raise
+                if tries_left:
+                    time.sleep(2.0)
+        if lost:
+            raise GrabStopped(f"{why}。最后一次申请没收到回音，现在也查不到有没有开出机器：联网后请看账单，有实例在计费就点「释放」")
+        raise why
+
     while not cancel.is_set():
         attempt += 1
         asked = time.monotonic()
@@ -710,32 +731,28 @@ def _grab(accel: Accelerator, shape, cancel: threading.Event):
                 continue
             refusal = _grab_refusal(err)
             if refusal is None:
-                raise
+                return end(err)
+            lost = isinstance(err, requests.exceptions.RequestException)
         why, slow_down = refusal
         now = time.monotonic()
         wait = max(0.0, every - (now - asked))
         if slow_down is not None:
             every = min(every * 2, GRAB_SLOWEST_S)
-            wait = max(every, slow_down)
+            wait = min(max(every, slow_down), GRAB_LONGEST_WAIT_S)
         if now - start > GRAB_LIMIT_S:
-            raise GrabStopped(f"抢了 {GRAB_LIMIT_S // 3600} 小时还没有空闲的 {accel.value}，已停止")
-        if now - checked > GRAB_RECHECK_S:
+            return end(GrabStopped(f"抢了 {GRAB_LIMIT_S // 3600} 小时还没有空闲的 {accel.value}，已停止"))
+        if now - checked > GRAB_RECHECK_S and not lost:
             checked = now
             _, assignments, synced = _safe_sync_sessions(with_status=True)
             if synced and assignments:
-                raise GrabStopped("账号下已经有别处开的实例，已停止抢机器；直接点「重新部署」就能用它")
+                return end(GrabStopped("账号下已经有别处开的实例，已停止抢机器；直接点「重新部署」就能用它"))
         print("WAKE_GRAB: " + json.dumps({"attempt": attempt, "waited_s": round(now - start, 1),
                                           "next_s": round(wait, 1), "reason": why}, ensure_ascii=False), flush=True)
         if attempt == GRAB_HINT_AFTER:
             print("WAKE_LOG: 💡 一直没有空闲机器。如果这个账号从没在网页上用过 Colab，先到 "
                   "https://colab.research.google.com 打开一次并同意条款，否则每次申请都会被拒。", flush=True)
         cancel.wait(wait)
-    # A request whose answer got lost may have been a yes. Whose it is cannot be told from
-    # here, so it is said and not released.
-    _, assignments, synced = _safe_sync_sessions(with_status=True)
-    if synced and assignments:
-        raise GrabStopped("已停止抢机器，但账号下有一台实例在计费；不用它就点「释放」")
-    raise GrabStopped("已停止抢机器")
+    return end(GrabStopped("已停止抢机器"))
 
 
 def _cancel_from_stdin() -> threading.Event:
@@ -758,23 +775,24 @@ def _cancel_from_stdin() -> threading.Event:
 
 
 class _Unheard:
-    """stdout of a grab. Whoever started it may be gone, and a line nobody reads must not keep
-    a machine that just came from being given back."""
+    """stdout of a grab. A line that cannot be written means that whoever started the grab is
+    gone: that ends it, and does not keep a machine that just came from being given back."""
 
-    def __init__(self, out):
-        self._out = out
+    def __init__(self, out, cancel: threading.Event):
+        self._out, self._cancel = out, cancel
 
     def write(self, text):
         try:
             return self._out.write(text)
         except (OSError, ValueError):
+            self._cancel.set()
             return len(text)
 
     def flush(self):
         try:
             self._out.flush()
         except (OSError, ValueError):
-            pass
+            self._cancel.set()
 
 
 def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Event = None) -> SessionState:
@@ -944,18 +962,28 @@ def _on_wake_url(token: str) -> None:
         print(f"WAKE_LOG: ⚠️ 本机 MCP 桥没能启动（{mcp['error']}）。GPU 不受影响；网页里用本机工具会报错，修好后重新 wake 即可。", flush=True)
 
 
-def _release_fresh_session(session: SessionState):
-    """Give back an instance this wake just allocated and could not deploy to, so a failed
-    wake does not leave an idle GPU billing. Never called for a reused instance."""
-    print(f"WAKE_LOG: ↩️ 部署失败，正在释放本次新分配的实例 [{session.accelerator}]，避免空转计费...", flush=True)
-    try:
-        state.client.unassign(session.endpoint)
-    except Exception as e:
-        print(f"WAKE_LOG: ⚠️ 释放新实例失败（{type(e).__name__}），请在 Colab 页面或点「释放」确认它已停。", flush=True)
+def _release_fresh_session(session: SessionState, stopped: bool = False) -> str:
+    """Give back an instance this wake just allocated and could not deploy to (or, stopped,
+    is not to), so it does not sit there billing. Never called for a reused instance. Returns
+    what to add to the error when the instance could not be given back, else ""."""
+    why = "停止时刚好分到一台" if stopped else "部署失败"
+    print(f"WAKE_LOG: ↩️ {why}，正在释放本次新分配的实例 [{session.accelerator}]，避免空转计费...", flush=True)
+    left = ""
+    for tries_left in (2, 1, 0):
+        try:
+            state.client.unassign(session.endpoint)
+            break
+        except Exception as e:
+            if tries_left:
+                time.sleep(2.0)
+                continue
+            print(f"WAKE_LOG: ⚠️ 释放新实例失败（{type(e).__name__}），请在 Colab 页面或点「释放」确认它已停。", flush=True)
+            left = "。刚分到的那台没能退回，还在计费，请点「释放」"
     try:
         state.prune_session(session.name)
     except Exception:
         pass
+    return left
 
 
 def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None,
@@ -1165,16 +1193,14 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
             return True
         if not boot_errors:
             boot_errors.append("WAKE_ERROR: 部署脚本已结束，但没有拿到服务地址（WAKE_URL）")
-        if fresh_session is not None:
-            _release_fresh_session(fresh_session)
+        left = _release_fresh_session(fresh_session) if fresh_session is not None else ""
         for line in boot_errors:
-            print(line, flush=True)
+            print(line + left, flush=True)
         return False
 
     except Exception as e:
-        if fresh_session is not None:
-            _release_fresh_session(fresh_session)
-        print(f"WAKE_ERROR: {str(e)}", flush=True)
+        left = _release_fresh_session(fresh_session, isinstance(e, GrabStopped)) if fresh_session is not None else ""
+        print(f"WAKE_ERROR: {e}{left}", flush=True)
         return False
 
 
@@ -2038,7 +2064,7 @@ def main(argv=None):
         kw = {"server_py_path": args.server_py, "app_py_path": args.app_py}
         if args.grab:
             kw["grab"] = _cancel_from_stdin() if args.stdin_cancel else threading.Event()
-            sys.stdout = _Unheard(sys.stdout)
+            sys.stdout = _Unheard(sys.stdout, kw["grab"])
         return 0 if cmd_wake(args.gpu, **kw) else 1
     elif args.cmd == "stop_all":
         cmd_stop_all()
