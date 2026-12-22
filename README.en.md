@@ -43,7 +43,11 @@ Conventions shared across components (directory layout, APIs, state fields, and 
 3. **Export the model list**: clone [colab-gpu-llm-service](https://github.com/incredible404-rgb/colab-gpu-llm-service), fill in the 4 required fields of `.secrets.json` (`api_key`, `ts_client_id`, `ts_client_secret`, `tailnet_fqdn`), and run `python -X utf8 scripts/colab_kernel.py --all` (`python3` on macOS). It writes `%LOCALAPPDATA%\Colab-yoga\colab_kernel_runners.json` (`~/Library/Application Support/Colab-yoga/colab_kernel_runners.json` on macOS) automatically, and the console lists the models right away.
 4. **Use it**: back in the console, click **Wake G4**, load a model, then chat on the web or call the `/v1` API.
 
-**Adding other models**: click **添加** (Add) beside the model list and paste a Hugging Face link. It lists every version in the repository, says whether the G4 holds it and with how long a context, and recommends one; for a link to original weights it offers GGUF versions others have made. The model shows up in the list at once, and a running G4 gets the new list without being woken again. This only registers the model; the download happens on load. Models you added can be removed in the same window.
+**Adding other models**: click **管理** (Manage) beside the model list and paste a Hugging Face link. It lists every version in the repository, says whether the G4 holds it and with how long a context, and recommends one; for a link to original weights it offers GGUF versions others have made. The model shows up in the list at once, and a running G4 gets the new list without being woken again. This only registers the model; the download happens on load.
+
+**Removing models**: click **移除** in the same window, or right-click a model in the list. It only leaves the list; the one on the G4 has to be unloaded first. A model you added comes back by pasting its link again; one that came with colab-gpu-llm-service stays under **已移除** (Removed) at the foot of the window and can be put back at any time.
+
+**Versions of one base model stand together**: quantisations and fine-tunes are traced through their Hugging Face model cards to the original model and share one card, with nothing to sort by hand.
 
 Without colab-gpu-llm-service, Colab-yoga still signs in, wakes, keeps alive and releases instances on its own; there are just no models to load.
 

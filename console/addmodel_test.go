@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -23,7 +24,7 @@ func answer() map[string]any {
 func TestALinkIsCheckedAndTheBestVersionPicked(t *testing.T) {
 	a := fakeApp(t)
 	tt := show(t, a, 1100, 760)
-	if err := tt.Click("添加模型"); err != nil || !a.add.open.Peek() {
+	if err := tt.Click("管理模型"); err != nil || !a.add.open.Peek() {
 		t.Fatalf("the rail must open the dialog: %v", err)
 	}
 	tt.Advance(time.Second)
@@ -71,8 +72,13 @@ func TestAnAddedModelShowsUpAndCanBeTakenOff(t *testing.T) {
 	if _, ok := tt.Find("移除 M (Q8_0)"); !ok {
 		t.Fatal("a model added here can be removed")
 	}
-	if _, ok := tt.Find("移除 " + a.catalog[0].Name); ok {
-		t.Error("one of the other project's own cannot")
+	a.finishList(map[string]any{"ok": false, "state": "outdated", "error": "旧"}, nil)
+	tt.Frame()
+	own := a.modelByID("qwen38-huihui-v2").Name
+	_ = tt.Click("移除 " + own)
+	tt.Advance(time.Second)
+	if tt.HasText("移除 " + own + "？") {
+		t.Error("one of the other project's own cannot, where that project is too old for it")
 	}
 	a.status.LLM.ModelID, a.status.LLM.Alias = "m-q8-0", "M-Q8_0"
 	tt.Frame()
@@ -89,6 +95,81 @@ func TestAnAddedModelShowsUpAndCanBeTakenOff(t *testing.T) {
 	tt.Advance(time.Second)
 	if !tt.HasText("以后贴同一个链接") {
 		t.Error("removing asks first")
+	}
+}
+
+func TestTheOthersOwnModelsAreRemovedAndPutBack(t *testing.T) {
+	a := fakeApp(t)
+	tt := show(t, a, 1100, 760)
+	m := *a.modelByID("glm53-flash")
+	if err := tt.RightClick(m.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("移除…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !tt.HasText("移除 " + m.Name + "？") {
+		t.Fatal("the row's menu asks first")
+	}
+	if err := tt.Click("移除"); err != nil || a.add.busy != "remove" {
+		t.Fatalf("%v, busy %q", err, a.add.busy)
+	}
+	a.finishRemove(m, map[string]any{"ok": false, "error": "没能写出模型清单。"}, nil)
+	if a.toast != "没能写出模型清单。" || a.modelByID(m.ID) == nil {
+		t.Errorf("with the dialog closed a failure is said in the window: %q", a.toast)
+	}
+	writeRunners(t, a.paths.ConfigDir, shippedRunners[:3])
+	a.finishRemove(m, map[string]any{"ok": true, "slug": m.ID, "magpie": "failed"}, nil)
+	if last := a.logs[len(a.logs)-1]; !strings.Contains(last, m.Alias) {
+		t.Errorf("what is left in Magpie is said: %q", last)
+	}
+	if a.modelByID(m.ID) != nil || len(a.add.removed) != 1 {
+		t.Fatalf("gone from the list, kept to put back: %+v", a.add.removed)
+	}
+
+	a.openManage()
+	a.finishList(map[string]any{"ok": true, "removed": []any{map[string]any{"slug": m.ID, "name": m.Name}}}, nil)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if err := tt.Click("放回 " + m.Name); err != nil || a.add.busy != "restore" {
+		t.Fatalf("%v, busy %q", err, a.add.busy)
+	}
+	writeRunners(t, a.paths.ConfigDir, shippedRunners)
+	a.finishRestore(map[string]any{"ok": true, "slug": m.ID, "name": m.Name}, nil)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if _, offered := tt.Find("放回 " + m.Name); offered || a.modelByID(m.ID) == nil || len(a.add.removed) != 0 {
+		t.Error("back on the list, and no longer among the removed")
+	}
+	if err := tt.Click("移除 " + m.Name); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !hasTextPart(tt, "放回来") {
+		t.Error("the dialog can remove it too, now that the project said so")
+	}
+}
+
+func TestAnOlderHelperLeavesItsOwnModelsAlone(t *testing.T) {
+	a := fakeApp(t)
+	a.add.manages = true
+	a.finishList(map[string]any{"ok": false, "state": "outdated", "error": "旧"}, nil)
+	own, mine := *a.modelByID("glm53-flash"), Model{ID: "x", Added: true}
+	if a.add.err != "" || a.add.noHelper || !strings.Contains(a.cannotRemove(own), "更新") || a.cannotRemove(mine) != "" {
+		t.Errorf("no error for the dialog, only its own stay: %+v", a.add)
+	}
+	a.finishList(map[string]any{"ok": false, "error": "removed_models.json 读不了"}, nil)
+	if a.cannotRemove(own) != "removed_models.json 读不了" {
+		t.Errorf("the reason is the one given: %q", a.cannotRemove(own))
+	}
+	a.finishList(map[string]any{"ok": true}, nil)
+	if a.cannotRemove(own) != "" {
+		t.Errorf("able again: %q", a.cannotRemove(own))
+	}
+	a.status.IsLoading = true // not from here: nobody knows which model
+	if a.cannotRemove(own) == "" || a.cannotRemove(mine) == "" {
+		t.Error("the model being loaded may be this one")
 	}
 }
 
@@ -218,8 +299,12 @@ func TestAddDialogPictures(t *testing.T) {
 			"suggestions": []any{map[string]any{"repo": "unsloth/M-GGUF", "downloads": 40032138.0},
 				map[string]any{"repo": "someone-with-a-long-name/M-35B-A3B-Uncensored-Heretic-GGUF", "downloads": 543.0}}}, nil)
 		snap("offers")
-		a.catalog[1].Added = true
-		a.finishInspect(testLink, answer(), nil)
-		snap("added")
+		a.dropLink()
+		writeRunners(t, a.paths.ConfigDir, family())
+		a.reloadCatalog()
+		a.finishList(map[string]any{"ok": true, "removed": []any{map[string]any{"slug": "x", "name": "Qwen3.8-27B (RVN Heretic BF16)"}}}, nil)
+		snap("list")
+		a.add.open.Set(false)
+		snap("rail")
 	}
 }

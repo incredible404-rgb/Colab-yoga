@@ -25,7 +25,7 @@ func exportCommand(goos string) string {
 func (a *App) noModels() {
 	open := ui.NewSignal(false)
 	ui.Column().Style(s.Gap(10), s.Margin(0, 4, 6, 4), s.Align(s.Start)).Children(func() {
-		words("还没有模型。从 colab-gpu-llm-service 导出一次清单，它们就会列在这里。", 12, pal.Text3, s.Pretty(true))
+		words("还没有模型。点「管理」添加或放回，或从 colab-gpu-llm-service 导出一次清单。", 12, pal.Text3, s.Pretty(true))
 		how := a.button("怎么导出", button{do: func() { open.Set(!open.Peek()) }}, s.Padding(4, 12), s.FontSize(12))
 		ui.Popover(how, open, func(ui.Element) { a.exportSteps() })
 	})

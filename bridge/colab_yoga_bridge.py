@@ -2468,6 +2468,9 @@ def cmd_model(*args) -> dict:
         return {"ok": False, "error": "等太久了没有结果，检查网络后再试一次。"}
     except OSError as e:
         return {"ok": False, "error": f"添加模型的脚本启动不了（{type(e).__name__}）。"}
+    if done.returncode == 2 and not done.stdout.strip():  # argparse: a script from before this command
+        return {"ok": False, "state": "outdated",
+                "error": "本机的 colab-gpu-llm-service 版本太旧，还不会这一步。在它的目录里运行 git pull 更新。"}
     for line in reversed(done.stdout.decode("utf-8", errors="replace").splitlines()):
         if line.strip().startswith("{"):
             try:
@@ -2553,7 +2556,9 @@ def main(argv=None):
     p_add = sub.add_parser("model_add", help="Register a model from a Hugging Face link and export the model list")
     p_add.add_argument("link")
     p_add.add_argument("--choice", default="", help="A choice id from model_inspect; default: the recommended one")
-    sub.add_parser("model_remove", help="Take a model added with model_add off the list").add_argument("slug")
+    sub.add_parser("model_remove", help="Take a model off the list").add_argument("slug")
+    sub.add_parser("model_restore", help="Put back a removed one that came with colab-gpu-llm-service").add_argument("slug")
+    sub.add_parser("model_list", help="The removed models that model_restore can put back")
     p_keep = sub.add_parser("keep", help="How long the machine is kept: until idle, until a time, or until released")
     p_keep.add_argument("mode", choices=["idle", "until", "hold"])
     p_keep.add_argument("--endpoint", default="", help="The machine (auth_status, sessions[].endpoint); without it, the next one")
@@ -2597,6 +2602,10 @@ def main(argv=None):
         print(json.dumps(cmd_model("add", "--choice=" + args.choice, "--", args.link), ensure_ascii=False), flush=True)
     elif args.cmd == "model_remove":
         print(json.dumps(cmd_model("remove", "--", args.slug), ensure_ascii=False), flush=True)
+    elif args.cmd == "model_restore":
+        print(json.dumps(cmd_model("restore", "--", args.slug), ensure_ascii=False), flush=True)
+    elif args.cmd == "model_list":
+        print(json.dumps(cmd_model("list"), ensure_ascii=False), flush=True)
     elif args.cmd == "keep":
         print(json.dumps(cmd_keep(args.mode, args.endpoint, args.minutes, args.until, args.cap), ensure_ascii=False), flush=True)
     elif args.cmd == "credits":

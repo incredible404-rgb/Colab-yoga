@@ -1,8 +1,10 @@
 package main
 
-// Adding a model from a Hugging Face link. colab-gpu-llm-service knows what it takes to boot
-// one: the bridge has it look at the link, register the version picked here and export the
-// list, which shows up in the rail. The running instance keeps the copy of the list it was
+// Managing the model list: adding one from a Hugging Face link, removing one, putting one back.
+// colab-gpu-llm-service knows what it takes to boot a model: the bridge has it look at the
+// link, register the version picked here and export the list, which shows up in the rail. A
+// model added so is forgotten when removed; one that came with that project can be put back.
+// The running instance keeps the copy of the list it was
 // woken with, so the console also sends it the new one (syncList).
 
 import (
@@ -35,7 +37,7 @@ type offer struct {
 type addModel struct {
 	open     *ui.Signal[bool]
 	link     *ui.Signal[string]
-	busy     string // "inspect", "add" or "remove" while the bridge works on it
+	busy     string // "inspect", "add", "remove" or "restore" while the bridge works on it
 	err      string
 	noHelper bool // colab-gpu-llm-service is not here
 	offers   []offer
@@ -44,7 +46,13 @@ type addModel struct {
 	variants []variant
 	best     string
 	pick     string
+	manages  bool   // colab-gpu-llm-service here can remove its own models and put them back
+	refuses  string // why it does not, or not yet; "" before the dialog asked
+	removed  []gone
 }
+
+// gone is a removed model that can be put back.
+type gone struct{ ID, Name string }
 
 func newAddModel() *addModel {
 	return &addModel{open: ui.NewSignal(false), link: ui.NewSignal("")}
@@ -155,29 +163,126 @@ func (a *App) finishAdd(m map[string]any, err error) {
 	add.link.Set("")
 	add.checked, add.variants, add.pick = "", nil, ""
 	add.open.Set(false)
+	a.listed(m, "已加入 %s，在左栏加载")
+}
+
+// listed shows the list with the model of answer m in it, which may have been a removed one.
+func (a *App) listed(m map[string]any, said string) {
+	id := str(m, "slug", "")
+	a.add.removed = slices.DeleteFunc(slices.Clone(a.add.removed), func(g gone) bool { return g.ID == id })
 	a.reloadCatalog()
-	a.flash(fmt.Sprintf("已加入 %s，在左栏加载", str(m, "name", "新模型")))
+	a.flash(fmt.Sprintf(said, str(m, "name", "新模型")))
 	if str(m, "magpie", "") == "failed" {
-		a.logf("新模型没能写进 Magpie 的模型列表，在 Magpie 里手动加上 %s", str(m, "alias", ""))
+		a.logf("它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 %s", str(m, "alias", ""))
 	}
 }
 
-func (a *App) removeModel(id string) {
-	if a.add.busy != "" {
+// openManage opens the dialog and asks what can be put back.
+func (a *App) openManage() {
+	a.add.open.Set(true)
+	if !a.add.manages {
+		a.add.refuses = "稍等，正在读取清单"
+	}
+	a.once("model_list", func() {
+		m, err := a.bridge.RunJSON(pushTimeout, "model_list")
+		a.apply(func() { a.finishList(m, err) })
+	})
+}
+
+// finishList takes up the removed models. Where colab-gpu-llm-service cannot say, as an older
+// one, only the models added here can be removed.
+func (a *App) finishList(m map[string]any, err error) {
+	ok, _ := m["ok"].(bool)
+	a.add.manages, a.add.refuses = ok && err == nil, ""
+	switch {
+	case err != nil:
+		a.add.refuses = "读不到清单：" + shortErr(err)
+	case str(m, "state", "") == "outdated":
+		a.add.refuses = "本机的 colab-gpu-llm-service 还不能移除它自带的模型，更新后再试"
+	case !ok:
+		a.add.refuses = str(m, "error", "读不到清单，关掉窗口再打开试试")
+	}
+	if !a.add.manages {
+		return
+	}
+	a.add.removed = nil
+	for _, o := range objects(m, "removed") {
+		if id := str(o, "slug", ""); id != "" {
+			a.add.removed = append(a.add.removed, gone{id, str(o, "name", id)})
+		}
+	}
+}
+
+// cannotRemove says why m has to stay on the list for now, or "".
+func (a *App) cannotRemove(m Model) string {
+	switch {
+	case a.running(m), a.switching == m.ID:
+		return "它正在 G4 上，先卸载或切换到别的模型"
+	case a.switching == "" && a.loadingModel(): // asked for elsewhere, or before a restart: which one is not known
+		return "G4 正在装载模型，装好再移除"
+	case !m.Added && a.add.refuses != "":
+		return a.add.refuses
+	case a.add.busy != "":
+		return "稍等，正在处理"
+	}
+	return ""
+}
+
+func (a *App) removal(m Model) question {
+	back := "随时可以在「管理」里放回来。"
+	if m.Added {
+		back = "以后贴同一个链接可以再加回来。"
+	}
+	return question{title: is("移除 " + m.Name + "？"), cost: is("只从清单里去掉，" + back), yes: is("移除"), danger: true,
+		do: func() { a.removeModel(m) }}
+}
+
+func (a *App) removeModel(m Model) {
+	if a.cannotRemove(m) != "" {
 		return
 	}
 	a.add.busy, a.add.err = "remove", ""
 	a.once("model", func() {
-		m, err := a.bridge.RunJSON(inspectTimeout, "model_remove", "--", id)
-		a.apply(func() {
-			a.add.busy = ""
-			if a.addFailed(m, err) {
-				return
-			}
-			a.reloadCatalog()
-			a.flash("已移除 " + str(m, "name", id))
-		})
+		out, err := a.bridge.RunJSON(inspectTimeout, "model_remove", "--", m.ID)
+		a.apply(func() { a.finishRemove(m, out, err) })
 	})
+}
+
+func (a *App) finishRemove(m Model, out map[string]any, err error) {
+	a.add.busy = ""
+	if a.addFailed(out, err) {
+		if !a.add.open.Peek() { // asked for from the rail: the dialog is not there to say it
+			a.flash(a.add.err)
+			a.add.err, a.add.noHelper = "", false
+		}
+		return
+	}
+	if !m.Added {
+		a.add.removed = append(slices.Clone(a.add.removed), gone{m.ID, m.Name})
+	}
+	a.reloadCatalog()
+	a.flash("已移除 " + m.Name)
+	if str(out, "magpie", "") == "failed" {
+		a.logf("它没能从 Magpie 的模型列表里去掉，在 Magpie 里手动删掉 %s", m.Alias)
+	}
+}
+
+func (a *App) restoreModel(id string) {
+	if a.add.busy != "" {
+		return
+	}
+	a.add.busy, a.add.err = "restore", ""
+	a.once("model", func() {
+		m, err := a.bridge.RunJSON(inspectTimeout, "model_restore", "--", id)
+		a.apply(func() { a.finishRestore(m, err) })
+	})
+}
+
+func (a *App) finishRestore(m map[string]any, err error) {
+	a.add.busy = ""
+	if !a.addFailed(m, err) {
+		a.listed(m, "已放回 %s")
+	}
 }
 
 // ─── The instance's copy of the list ─────────────────────────────────────────
@@ -236,18 +341,28 @@ func (a *App) finishPush(sha string, m map[string]any, err error) {
 
 // ─── The dialog ──────────────────────────────────────────────────────────────
 
-func (a *App) addButton() ui.Element {
-	return a.button("添加", button{look: is(ghost), tip: is("用 Hugging Face 链接添加模型"),
-		do: func() { a.add.open.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label("添加模型")
+func (a *App) manageButton() ui.Element {
+	return a.button("管理", button{look: is(ghost), tip: is("添加或移除模型"), do: a.openManage},
+		s.Padding(3, 10), s.FontSize(12)).Label("管理模型")
 }
 
-func (a *App) addDialog() {
+// dropLink takes the dialog back from a checked link to the list.
+func (a *App) dropLink() {
+	add := a.add
+	add.link.Set("")
+	add.err, add.noHelper, add.offers = "", false, nil
+	add.checked, add.variants, add.pick = "", nil, ""
+}
+
+// manageDialog has the list or, while a link is looked at, its versions: both at once would
+// not fit the smallest window.
+func (a *App) manageDialog() {
 	add := a.add
 	ui.Dialog(add.open, func(panel ui.Element) {
 		panel.Style(s.Width(560), s.Padding(22), s.Gap(16))
 		ui.Column().Style(s.Gap(6)).Children(func() {
-			title("添加模型", 22)
-			words("贴一个 Hugging Face 模型的链接。这一步只登记，加载时才下载到 G4。", 13, pal.Text2, s.Pretty(true))
+			title("管理模型", 22)
+			words("贴一个 Hugging Face 模型的链接来添加。这一步只登记，加载时才下载到 G4。", 13, pal.Text2, s.Pretty(true))
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.TextInput(add.link).Placeholder("huggingface.co/作者/模型").OnSubmit(a.on(a.inspectLink)).
@@ -281,6 +396,8 @@ func (a *App) addDialog() {
 						return "正在登记并更新模型清单…"
 					case "remove":
 						return "正在移除…"
+					case "restore":
+						return "正在放回…"
 					}
 					return "正在读取每个版本的大小和显存需求…"
 				}), 12, pal.Text3)
@@ -288,21 +405,24 @@ func (a *App) addDialog() {
 		})
 		ui.Show(a.follow(func() bool { return add.err != "" }), a.addTrouble)
 		ui.Show(a.follow(func() bool { return len(add.variants) > 0 }), a.variantList)
+		looking := a.follow(func() bool { return len(add.variants) > 0 || len(add.offers) > 0 })
+		ui.Show(a.follow(func() bool { return len(add.variants) == 0 && len(add.offers) == 0 }), a.libraryList)
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-			a.button("关闭", button{look: is(ghost), do: func() { add.open.Set(false) }})
-			a.button("添加", button{look: is(ink), off: func() string {
-				switch {
-				case add.busy != "":
-					return "稍等，正在处理"
-				case len(add.variants) == 0:
-					return "先检查一个链接"
-				case add.pick == "":
-					return "没有放得下的版本"
-				}
-				return ""
-			}, do: a.addPicked}).Label("添加所选版本")
+			ui.Show(looking, func() {
+				a.button("返回", button{look: is(ghost), off: a.working, do: a.dropLink}).Label("返回模型清单")
+				a.button("添加", button{look: is(ink), off: func() string {
+					switch {
+					case add.busy != "":
+						return a.working()
+					case len(add.variants) == 0:
+						return "先选一个 GGUF 版本"
+					case add.pick == "":
+						return "没有放得下的版本"
+					}
+					return ""
+				}, do: a.addPicked}).Label("添加所选版本")
+			}, func() { a.button("关闭", button{look: is(ghost), do: func() { add.open.Set(false) }}) })
 		})
-		ui.Show(a.follow(func() bool { return len(a.added()) > 0 }), a.addedList)
 	})
 }
 
@@ -370,32 +490,64 @@ func (a *App) variantRow(v variant) {
 	}).Tooltip(fmt.Sprintf("约占 %.0f GB 显存", v.NeedGB))
 }
 
-// added is the models the user added here, which can be taken off the list again.
-func (a *App) added() []Model {
-	return slices.DeleteFunc(slices.Clone(a.catalog), func(m Model) bool { return !m.Added })
+// working says that the bridge is still at the last thing asked for, or "".
+func (a *App) working() string {
+	if a.add.busy != "" {
+		return "稍等，正在处理"
+	}
+	return ""
 }
 
-func (a *App) addedList() {
-	ui.Column().Style(s.Gap(4), s.Padding(14, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
-		words("自己添加的", 12, pal.Text3)
-		ui.For(a.follow(a.added), modelID, func(m Model) {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
-				words(m.Name, 13, pal.Text, s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
-				ask := ui.NewSignal(false)
-				b := a.button("移除", button{look: is(ghost), off: func() string {
-					switch served, _, online := a.servedModel(); {
-					case online && served == m.ID, a.switching == m.ID:
-						return "它正在 G4 上，先卸载或切换到别的模型"
-					case a.add.busy != "":
-						return "稍等，正在处理"
+// libraryList is the models as the rail groups them, each with its way off the list, and
+// below them the removed ones that can be put back.
+func (a *App) libraryList() {
+	ui.ScrollView().Style(s.MaxHeight(300), s.Padding(4, 12), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
+		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
+			words("清单是空的。", 13, pal.Text3, s.Margin(8, 0))
+		})
+		ui.For(a.follow(a.groups), groupKey, func(g modelGroup) {
+			ui.Column().Style(s.Padding(4, 0)).Children(func() {
+				if len(g.Models) == 1 {
+					a.libraryRow(g.Models[0], g.Models[0].Name)
+					return
+				}
+				words(g.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Padding(4, 0)).Tooltip("基模 " + g.Models[0].Base)
+				ui.Column().Style(s.Padding(0, 0, 0, 12), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderStrong), themeMotion).Children(func() {
+					for _, m := range g.Models {
+						a.libraryRow(m, versionName(g.Name, m.Name))
 					}
-					return ""
-				}, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label("移除 " + m.Name)
-				a.confirmHere(b, ask, question{title: is("移除 " + m.Name + "？"),
-					cost: is("只从清单里去掉，以后贴同一个链接可以再加回来。"), yes: is("移除"), danger: true,
-					do: func() { a.removeModel(m.ID) }})
+				})
 			})
 		})
+		ui.Show(a.follow(func() bool { return len(a.add.removed) > 0 }), func() {
+			ui.Column().Style(s.Padding(10, 0, 6, 0), s.Margin(6, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
+				words("已移除", 12, pal.Text3)
+				ui.For(a.follow(func() []gone { return a.add.removed }), func(g gone) string { return g.ID }, func(g gone) {
+					ui.Row().Style(libraryLine).Children(func() {
+						words(g.Name, 13, pal.Text3, s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(g.Name)
+						a.button("放回", button{look: is(ghost), off: a.working, do: func() { a.restoreModel(g.ID) }},
+							s.Padding(3, 10), s.FontSize(12)).Label("放回 " + g.Name)
+					})
+				})
+			})
+		})
+	})
+}
+
+var libraryLine = s.Of(s.Gap(10), s.Align(s.Center), s.Padding(2, 0))
+
+func (a *App) libraryRow(m Model, name string) {
+	ui.Row().Style(libraryLine).Children(func() {
+		words(name, 13, pal.Text, s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
+		if m.Added {
+			words("自己添加", 12, pal.Text3, s.NoWrap(true))
+		}
+		if m.SizeGB > 0 {
+			words(gigabytes(m.SizeGB), 12, pal.Text3, digits, s.NoWrap(true))
+		}
+		ask := ui.NewSignal(false)
+		b := a.button("移除", button{look: is(ghost), off: func() string { return a.cannotRemove(m) }, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label("移除 " + m.Name)
+		a.confirmHere(b, ask, a.removal(m))
 	})
 }
 

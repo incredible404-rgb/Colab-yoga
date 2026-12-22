@@ -4,7 +4,8 @@ package main
 // colab-gpu-llm-service's colab_kernel.py): one entry per model, keyed by its slug, with the
 // `alias` llama-server reports and the shard `files` whose sizes add up to the download.
 // An entry may carry a display `name`, `tags` and a `note`; without them the model shows
-// its alias and the summed size. The console knows no model of its own.
+// its alias and the summed size, and `base` the original model it was made from: versions of
+// one original are shown together. The console knows no model of its own.
 
 import (
 	"crypto/sha256"
@@ -23,14 +24,15 @@ type Model struct {
 	SizeGB          float64
 	Tags            []string
 	Note            string
-	Added           bool // from a link, in this console: it can be taken off the list again
+	Base            string // the original model's repository; "" when nobody knows
+	Added           bool   // from a link: removing it forgets it, where another can be put back
 }
 
 // Runner is what the console reads from one runners entry. The entry's script (`code`,
 // which holds API keys) is only searched for the Tailscale service host, never kept.
 type Runner struct {
 	ID, Alias, Title string
-	Name, Note       string
+	Name, Note, Base string
 	Tags             []string
 	SizeBytes        float64
 	FQDN             string
@@ -88,6 +90,7 @@ func readRunners(path string) ([]Runner, error) {
 			Note  string   `json:"note"`
 			Tags  []string `json:"tags"`
 			Code  string   `json:"code"`
+			Base  string   `json:"base"`
 			Added bool     `json:"added"`
 			Files []struct {
 				Size float64 `json:"size"`
@@ -97,7 +100,7 @@ func readRunners(path string) ([]Runner, error) {
 			continue
 		}
 		r := Runner{ID: strings.TrimSpace(e.Slug), Alias: strings.TrimSpace(e.Alias), Title: e.Title,
-			Name: strings.TrimSpace(e.Name), Note: e.Note, Tags: e.Tags, FQDN: fqdnIn(e.Code), Added: e.Added}
+			Name: strings.TrimSpace(e.Name), Note: e.Note, Base: strings.TrimSpace(e.Base), Tags: e.Tags, FQDN: fqdnIn(e.Code), Added: e.Added}
 		if r.ID == "" {
 			r.ID = strings.TrimSpace(key)
 		}
@@ -113,11 +116,12 @@ func readRunners(path string) ([]Runner, error) {
 }
 
 // catalogFrom is the model list for these runners: an entry's own name, tags and note when
-// it has them, else its alias; the size is summed from its files.
+// it has them, else its alias; the size is summed from its files. Versions of one original
+// stand next to each other, where the first of them is in the file.
 func catalogFrom(runners []Runner) []Model {
 	var out []Model
 	for _, r := range runners {
-		m := Model{ID: r.ID, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Added: r.Added}
+		m := Model{ID: r.ID, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Base: r.Base, Added: r.Added}
 		if m.Name == "" {
 			m.Name = r.Alias
 		}
@@ -126,7 +130,61 @@ func catalogFrom(runners []Runner) []Model {
 		}
 		out = append(out, m)
 	}
+	var together []Model
+	for _, g := range groupModels(out) {
+		together = append(together, g.Models...)
+	}
+	return together
+}
+
+// modelGroup is the versions of one original model: its quantisations and fine-tunes.
+type modelGroup struct {
+	Key, Name string
+	Models    []Model
+}
+
+// groupModels puts the models of one original together, in the order the originals first
+// appear. A model of an unknown original is a group by itself.
+func groupModels(models []Model) []modelGroup {
+	var out []modelGroup
+	at := map[string]int{}
+	for _, m := range models {
+		key := strings.ToLower(m.Base)
+		if key == "" {
+			key = " " + m.ID // no repository has a space in its name
+		}
+		i, known := at[key]
+		if !known {
+			i = len(out)
+			at[key] = i
+			name := m.Base[strings.LastIndex(m.Base, "/")+1:]
+			out = append(out, modelGroup{Key: key, Name: strings.TrimSuffix(name, "-Base")})
+		}
+		out[i].Models = append(out[i].Models, m)
+	}
 	return out
+}
+
+func groupKey(g modelGroup) string { return g.Key }
+
+// versionName is what tells a model from the others of its group: its name without the
+// original's, which stands above them. A name that does not start with that stays whole.
+func versionName(group, name string) string {
+	if group == "" || len(name) <= len(group) || !strings.EqualFold(name[:len(group)], group) {
+		return name
+	}
+	rest := name[len(group):]
+	if !strings.ContainsRune(" -_·(", []rune(rest)[0]) { // "M-3" is no part of "M-35B"
+		return name
+	}
+	rest = strings.TrimLeft(rest, " -_·")
+	if inner, ok := strings.CutPrefix(rest, "("); ok && strings.Index(inner, ")") == len(inner)-1 {
+		rest = inner[:len(inner)-1]
+	}
+	if rest == "" {
+		return name
+	}
+	return rest
 }
 
 // tailnetURLFrom is the access address the runners publish, from the first runner that
