@@ -346,6 +346,8 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 
 func (a *App) models() []Model { return a.catalog }
 
+func (a *App) groups() []modelGroup { return groupModels(a.catalog) }
+
 func modelID(m Model) string { return m.ID }
 
 // pickRow is a model in the load button's library: a radio row that chooses it.
@@ -515,9 +517,9 @@ func (a *App) navList() {
 					return fmt.Sprintf("显存 %.0f GB", a.status.VRAMTotal)
 				}), 12, pal.Text3)
 			})
-			a.addButton()
+			a.manageButton()
 		})
-		ui.For(a.follow(a.models), modelID, a.modelRow)
+		ui.For(a.follow(a.groups), groupKey, a.groupCard)
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
 			a.noModels()
 		})
@@ -652,23 +654,54 @@ func (a *App) navRow(page, name, sub string) {
 	press(row, row, 0.98, nil)
 }
 
-// modelRow is a model of the library. While some model is being served, loading this one
-// is a switch.
-func (a *App) modelRow(m Model) {
-	running := func() bool {
-		served, _, online := a.servedModel()
-		return online && served == m.ID
-	}
-	loading := func() bool { return a.switching == m.ID }
-	i := slices.IndexFunc(a.catalog, func(x Model) bool { return x.ID == m.ID })
+func (a *App) running(m Model) bool {
+	served, _, online := a.servedModel()
+	return online && served == m.ID
+}
+
+// groupCard is a model of the library, or the versions of one original under its name: one
+// card, so that what belongs together shows without a word. Its outline is that of the
+// version that runs or loads.
+func (a *App) groupCard(g modelGroup) {
+	running := func() bool { return slices.ContainsFunc(g.Models, a.running) }
+	loading := func() bool { return slices.ContainsFunc(g.Models, func(m Model) bool { return a.switching == m.ID }) }
+	i := slices.IndexFunc(a.groups(), func(x modelGroup) bool { return x.Key == g.Key })
 	box := ui.Column().Style(s.Padding(10, 12), s.Radius(10), s.Gap(3), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
 		s.BorderWidth(1.5), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
 		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
 		s.When(a.follow(running), s.BorderColor(pal.Success), s.Hover(s.BorderColor(pal.Success))), colorMotion)
 	arrive(box, time.Duration(i+2)*stagger, true)
+	if len(g.Models) == 1 {
+		box.Children(func() { a.modelRow(g.Models[0], g.Models[0].Name) })
+		return
+	}
 	box.Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			words(g.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).
+				Tooltip("基模 " + g.Models[0].Base)
+			words(fmt.Sprintf("%d 个版本", len(g.Models)), 12, pal.Text3, s.NoWrap(true))
+		})
+		for _, m := range g.Models {
+			ui.Column().Style(s.Margin(5, 0, 0, 0), s.Padding(8, 0, 0, 0), s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(pal.Border), themeMotion).Children(func() { a.modelRow(m, versionName(g.Name, m.Name)) })
+		}
+	})
+}
+
+// modelRow is one model in its card, under the name given. While some model is being served,
+// loading this one is a switch.
+func (a *App) modelRow(m Model, name string) {
+	running := func() bool { return a.running(m) }
+	loading := func() bool { return a.switching == m.ID }
+	ask := ui.NewSignal(false)
+	row := ui.Column().Style(s.Gap(3), s.Width(s.Fill)).ContextMenu(func(menu *ui.Menu) {
+		menu.Item("移除…").Danger().Disabled(a.cannotRemove(m) != "").OnClick(func() { ask.Set(true) })
+		menu.Item("管理模型").OnClick(a.on(a.openManage))
+	})
+	a.confirmHere(row, ask, a.removal(m))
+	row.Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			words(m.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
+			words(name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
 			ui.Show(a.follow(func() bool { return running() || loading() }), func() {
 				a.pill(func() (string, s.Color) {
 					if running() {
@@ -678,7 +711,8 @@ func (a *App) modelRow(m Model) {
 				})
 			}, func() { a.modelLoad(m) })
 		})
-		tags := m.Tags
+		// What the name of a version says already is not said again below it.
+		tags := slices.DeleteFunc(slices.Clone(m.Tags), func(tag string) bool { return name != m.Name && strings.Contains(name, tag) })
 		if len(tags) > 2 {
 			tags = tags[:2]
 		}
@@ -810,7 +844,7 @@ func logLines(lines []string) []logLine {
 // its button (confirmHere), and what can be taken back (clearing the log) is done at once
 // with an Undo.
 func (a *App) dialogs() {
-	a.addDialog()
+	a.manageDialog()
 	a.quitDialog()
 	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。",
 		ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "释放", OnClick: a.on(a.release)})

@@ -56,23 +56,28 @@ first that exists wins.
 
 The models are the entries of that file: one per slug, with `alias` (the name llama-server
 reports on `/v1/models`), `title`, `root_dir`, `files[]` (`size` in bytes) and the boot script
-`code`, and optionally a display `name`, `tags[]` and a `note`. Both the console and the server
+`code`, and optionally a display `name`, `tags[]`, a `note` and `base`, the repository of the
+original model it was made from. Both the console and the server
 build their model list from it and know no model of their own: an entry without a `name` is
 shown by its alias, with its size summed from `files`. A served alias that is not in the file is shown as
 that alias and is never taken for one of the known models. Without the file the console lists
 no model and says to export it from colab-gpu-llm-service (`colab_kernel.py`); it re-reads the
-file when it changes. The console takes the access address (Tailscale Service host) from the
+file when it changes. The console shows the models of one `base` (compared without case) as one
+card and keeps them next to each other in its other lists; one without `base` stands by itself.
+The console takes the access address (Tailscale Service host) from the
 `SERVICE_FQDN` in the scripts, else from the first `*.ts.net` host in them; when neither is
 there, fill it in by hand under "Connection" → "Access addresses".
 
-### Adding a model from a link
+### Managing the list
 
-"添加" beside the model list takes a Hugging Face link. The console runs the bridge's
-`model_inspect <link>`, `model_add <link> --choice <id>` and `model_remove <slug>`, and the bridge
+"管理" beside the model list takes a Hugging Face link and removes models. The console runs the
+bridge's `model_inspect <link>`, `model_add <link> --choice <id>`, `model_remove <slug>`,
+`model_restore <slug>` and `model_list` (the removed ones that can be put back), and the bridge
 runs `add_model.py` of colab-gpu-llm-service, found next to the local MCP helper; without that
-project, or with one that predates the script, the answer has `state` `absent` or `outdated`. What
-fits, the boot script and the registry are that project's; an entry it marks `added` can be
-removed in the dialog. The bridge passes the console's `hfToken` on as `HF_TOKEN`.
+project, or with one that predates the command, the answer has `state` `absent` or `outdated`. What
+fits, the boot script, the registry and finding the `base` are that project's. An entry it marks
+`added` is forgotten when removed; one of its own can be put back, and is only removable when
+`model_list` answers. A model that runs or loads cannot be removed. The bridge passes the console's `hfToken` on as `HF_TOKEN`.
 
 The instance loads from the copy of the runners file it got at wake. `GET /api/status` names that
 copy as `runners_sha` (the first 16 hex digits of its SHA-256); when it is not this PC's file, the

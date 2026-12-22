@@ -1,6 +1,6 @@
 ---
 name: colab-yoga
-description: Run and manage a paid Google Colab GPU that serves your own LLMs with Colab-yoga on Windows or macOS - install it, bind the Google account, wake or release the runtime, check balance, burn rate and which model runs, switch models, extend the idle timer. Use when the user wants a Colab GPU up or down, asks what it costs or why chat is unreachable, or wants Colab-yoga installed. 中文关键词：托盘、管理台、唤醒、释放、余额、CU、续时、切换模型、Colab 实例。Also adds a GGUF model from a Hugging Face link (添加模型). Starting a fresh instance goes to colab-gpu-llm-service (its `start`); the tray wakes the runtime and deploys its management server, switches between models already exported (`load_model`), extends the idle timer, views and releases.
+description: Run and manage a paid Google Colab GPU that serves your own LLMs with Colab-yoga on Windows or macOS - install it, bind the Google account, wake or release the runtime, check balance, burn rate and which model runs, switch models, extend the idle timer. Use when the user wants a Colab GPU up or down, asks what it costs or why chat is unreachable, or wants Colab-yoga installed. 中文关键词：托盘、管理台、唤醒、释放、余额、CU、续时、切换模型、Colab 实例。Also adds a GGUF model from a Hugging Face link and removes models (添加、移除模型). Starting a fresh instance goes to colab-gpu-llm-service (its `start`); the tray wakes the runtime and deploys its management server, switches between models already exported (`load_model`), extends the idle timer, views and releases.
 ---
 
 # Colab-yoga
@@ -42,7 +42,7 @@ The console does the same with a button: its sign-in page when no account is bou
 | Start a GPU and deploy the server (money gate) | `wake --gpu G4` (or `H100`, `A100`, `L4`, `T4`) | streams `WAKE_LOG:` lines; match by prefix: success is a line starting `WAKE_URL:` (the URL follows it, no space) and exit code 0, failure one starting `WAKE_ERROR:` and a non-zero exit code |
 | The same when Colab has no free machine: keep asking until it has (money gate) | `wake --gpu G4 --grab` | as `wake`, plus one `WAKE_GRAB: {…}` line per refusal; runs up to 6 hours |
 | Add a model from a Hugging Face link | `model_inspect <link>`, then `model_add <link> --choice=<id>` | `choices[]` with `fits` and `context`, `recommended`; then `slug`, `name`. Starts and downloads nothing |
-| Take such a model off the list | `model_remove <slug>` | `ok` |
+| Take a model off the list | `model_remove <slug>` | `ok`. One that came with colab-gpu-llm-service can be put back: `model_list` (`removed[]`), `model_restore <slug>` |
 | Give a running instance the new list, before loading an added model | `push_runners` | `state`: `sent`, or `idle` without an instance |
 | How long the machine is kept | `keep idle --minutes=30`, `keep until --until=<unix time>` or `keep hold --cap=<CU>`, with `--endpoint=<sessions[].endpoint>`; without it, for the next machine | `ok`, `choice`. `hold` never releases (money gate); `--cap` only reminds |
 | Find a lost server URL and token | `discover_url` | `url`, `app_alive`, `token_saved` |

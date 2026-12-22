@@ -41,6 +41,8 @@ var fixtureDisplay = map[string]string{
 	"qwen38-27b-rvn":   `"name":"Qwen3.8-27B (RVN Heretic BF16)","tags":["27B 稠密","BF16","视觉","MTP"],"note":"原精度双重 ARA 破限",`,
 	"glm53-flash":      `"name":"GLM-5.3-Flash (320B-A18B)","tags":["320B-A18B MoE","GSQ-RCO-Q4","视觉","部分专家放内存"],"note":"最大的一个",`,
 	"m-q8-0":           `"name":"M (Q8_0)","tags":["Q8_0"],"added":true,`, // added from a link
+	"qwen4-35b-a3b":    `"name":"Qwen4-35B-A3B (UD-Q8_K_XL)","tags":["35B-A3B MoE","UD-Q8_K_XL"],"base":"Qwen/Qwen4-35B-A3B",`,
+	"qwen4-unbound":    `"name":"Qwen4-35B-A3B Unbound v1.4 (Q8_0)","tags":["35B-A3B MoE","Q8_0"],"base":"qwen/qwen4-35b-a3b","added":true,`,
 }
 
 // writeRunners writes a runners file with the entries in this order and returns its path.
@@ -95,6 +97,67 @@ func TestAModelTheUserAddedIsListedByAliasWithItsSummedSize(t *testing.T) {
 	if len(cat) != 2 || cat[1].ID != "my-70b" || cat[1].Name != "My-70B-Instruct-Q5_K_M" || cat[1].Alias != cat[1].Name ||
 		len(cat[1].Tags) != 0 || cat[1].SizeGB < 41.4 || cat[1].SizeGB > 41.6 {
 		t.Errorf("unknown model: %+v", cat)
+	}
+}
+
+// family is a list in which two versions of one original stand apart.
+func family() []fixtureRunner {
+	return []fixtureRunner{{"qwen4-35b-a3b", "Qwen4-35B-A3B-UD-Q8_K_XL", []int64{63_200_000_000}, ""}, shippedRunners[1],
+		shippedRunners[3], {"qwen4-unbound", "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", []int64{60_900_000_000}, ""}}
+}
+
+func TestVersionsOfOneOriginalStandTogether(t *testing.T) {
+	runners, err := readRunners(writeRunners(t, t.TempDir(), family()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, m := range catalogFrom(runners) {
+		ids = append(ids, m.ID)
+	}
+	if got := strings.Join(ids, " "); got != "qwen4-35b-a3b qwen4-unbound gemma4-31b glm53-flash" {
+		t.Errorf("the lists follow the groups: %s", got)
+	}
+	groups := groupModels(catalogFrom(runners))
+	if len(groups) != 3 || groups[0].Name != "Qwen4-35B-A3B" || len(groups[0].Models) != 2 || len(groups[1].Models) != 1 {
+		t.Errorf("one original, however its name is written; no original, no group: %+v", groups)
+	}
+	if g := groupModels([]Model{{ID: "a", Base: "Qwen/Qwen3-8B-Base"}}); g[0].Name != "Qwen3-8B" {
+		t.Errorf("the pretrained release goes by the model's name: %q", g[0].Name)
+	}
+}
+
+func TestAVersionIsNamedByWhatTellsItApart(t *testing.T) {
+	for _, c := range [][3]string{
+		{"Qwen4-35B-A3B", "Qwen4-35B-A3B (UD-Q8_K_XL)", "UD-Q8_K_XL"},
+		{"Qwen4-35B-A3B", "Qwen4-35B-A3B Unbound v1.4 (Q8_0)", "Unbound v1.4 (Q8_0)"},
+		{"gemma-4-31B", "Gemma-4-31B-it (Q8_0)", "it (Q8_0)"},
+		{"M", "M (a) (b)", "(a) (b)"},
+		{"Qwen4-35B", "Qwen4-35Bx (Q8_0)", "Qwen4-35Bx (Q8_0)"},
+		{"Qwen4-35B", "Huihui-Qwen4-35B (Q8_0)", "Huihui-Qwen4-35B (Q8_0)"},
+		{"Qwen4-35B", "Qwen4-35B", "Qwen4-35B"}, {"Qwen4-35B", "Qwen4-35B ", "Qwen4-35B "}, {"", "M", "M"},
+	} {
+		if got := versionName(c[0], c[1]); got != c[2] {
+			t.Errorf("%q of %q is %q, want %q", c[1], c[0], got, c[2])
+		}
+	}
+}
+
+func TestTheRailShowsAGroupAsOneCard(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1100, 760)
+	for _, want := range []string{"Qwen4-35B-A3B", "2 个版本", "UD-Q8_K_XL", "Unbound v1.4 (Q8_0)"} {
+		if !tt.HasText(want) {
+			t.Errorf("%q is not shown: %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("切换到 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("确认切换"); err != nil || a.switching != "qwen4-unbound" {
+		t.Errorf("each version loads from its own row: %v, %q", err, a.switching)
 	}
 }
 

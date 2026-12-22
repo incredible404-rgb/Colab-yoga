@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Adding a model (`model_inspect`, `model_add`, `model_remove`) and sending the list to the running
+The model list (`model_inspect`, `model_add`, `model_remove`, `model_restore`, `model_list`) and sending the list to the running
 instance (`push_runners`). Offline: a stand-in for colab-gpu-llm-service's add_model.py really
 runs as a process, and the instance is a list of uploads.
 """
@@ -62,6 +62,8 @@ class AddModelTests(Case):
         self.assertEqual(self.cli("model_add", "--choice=Q8_0/m", "--", link)["argv"],
                          ["add", "--choice=Q8_0/m", "--", link])
         self.assertEqual(self.cli("model_remove", "my-model")["argv"], ["remove", "--", "my-model"])
+        self.assertEqual(self.cli("model_restore", "my-model")["argv"], ["restore", "--", "my-model"])
+        self.assertEqual(self.cli("model_list")["argv"], ["list"])
 
     def test_the_consoles_hugging_face_token_goes_along(self) -> None:
         self.helper(ECHO)
@@ -75,6 +77,11 @@ class AddModelTests(Case):
         self.patch(cb, "local_mcp_script_path", lambda: None)
         out = self.cli("model_inspect", "a/b")
         self.assertEqual((out["ok"], out["state"]), (False, "absent"))
+
+    def test_a_script_from_before_the_command(self) -> None:
+        self.helper("import argparse\np = argparse.ArgumentParser()\n"
+                    "p.add_subparsers(required=True).add_parser('add')\np.parse_args()\n")
+        self.assertEqual(self.cli("model_list")["state"], "outdated")
 
     def test_what_the_helper_refuses_or_breaks_on(self) -> None:
         self.helper("import json,sys\nprint(json.dumps({'ok': False, 'error': 'x', 'suggestions': [1]}))\nsys.exit(1)\n")
