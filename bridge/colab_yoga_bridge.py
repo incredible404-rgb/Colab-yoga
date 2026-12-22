@@ -11,7 +11,8 @@ Supports subcommands:
                    only the local session records it does not hold are dropped)
   - auth_logout  : Disconnect and clear local tokens and sessions
   - wake         : Provision/reuse Colab GPU VM, upload colab_yoga_server.py, the runners and a
-                   fresh control token, run vm_boot.py, then make sure a keeper is running
+                   fresh control token, run vm_boot.py, then make sure a keeper is running.
+                   With --grab it asks again and again while Colab has no machine to give
   - stop_all     : Terminate and unassign all active Colab VMs on account
   - discover_url : Read the running server's tunnel URL and control token from the VM without
                    redeploying
@@ -67,6 +68,7 @@ from colab_cli.client import (
     resolve_assign_shape,
     PostAssignmentResponse,
     ColabRequestError,
+    TooManyAssignmentsError,
 )
 from colab_cli.state import SessionState
 
@@ -641,20 +643,129 @@ def _new_uuid():
     return uuid.uuid4()
 
 
-def _allocate_fresh_session(session_name: str, gpu_type: str) -> SessionState:
+# Grabbing: while Colab has no machine of the wanted type, ask again until it has. Colab holds
+# a request it cannot fill for about 30 s and then answers 503, so the way to miss nothing is
+# to ask again the moment it answers. One request at a time, never several at once: two
+# answered together would be two machines billing.
+GRAB_EVERY_S = 3.0  # at least this from one request to the next, for refusals that come at once
+GRAB_REQUEST_S = 45  # a request that hangs longer is asked again, and found if it did get one
+GRAB_HINT_AFTER = 8  # refusals before saying what else can be behind them
+GRAB_SLOWEST_S = 120.0  # as far as Colab's own "too many requests" stretches that
+GRAB_LIMIT_S = 6 * 3600  # give up after this long
+GRAB_RECHECK_S = 60.0  # how often to look whether the account got an instance some other way
+
+
+class GrabStopped(Exception):
+    """The grab ended without a machine, for the reason it carries."""
+
+
+def _grab_refusal(err: Exception):
+    """(why, slow_down_s) for a refusal worth asking again after, None for one that asking
+    again cannot change (no right to this GPU, signed out). slow_down_s is None unless Colab
+    says the requests come too fast; 0 then means it did not say how long to wait."""
+    if isinstance(err, TooManyAssignmentsError):
+        return "Colab 暂时不给分配", None
+    if isinstance(err, ColabRequestError):
+        response = getattr(err, "response", None)
+        status = getattr(response, "status_code", None)
+        if status == 429:
+            wait = str((getattr(response, "headers", None) or {}).get("Retry-After", ""))
+            return "请求太频繁，放慢一些", float(wait) if wait.isdigit() else 0.0
+        if status in (500, 502, 503, 504):
+            return "Colab 暂时没有空闲机器", None
+        return None
+    if isinstance(err, (requests.exceptions.ConnectionError, requests.exceptions.Timeout, TransportError)):
+        return "网络不通", None
+    return None
+
+
+def _assign(accel: Accelerator, shape):
+    """(assignment, shape it was given in). A GPU refused in its high-memory shape is asked
+    for once more in the standard one."""
+    try:
+        return state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=shape), shape
+    except ColabRequestError as req_err:
+        if shape is None or getattr(getattr(req_err, "response", None), "status_code", None) != 400:
+            raise
+        return state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=None), None
+
+
+def _grab(accel: Accelerator, shape, cancel: threading.Event):
+    """(assignment, shape), asked for until Colab gives a machine. Every request names the same
+    notebook: one whose answer got lost is then found by the next, not followed by a second
+    machine."""
+    os.environ["COLAB_CLI_ASSIGN_RETRIES"] = "0"  # colab-cli would wait 10, 20, 40 s by itself
+    os.environ["COLAB_CLI_REQUEST_TIMEOUT"] = str(GRAB_REQUEST_S)
+    notebook = _new_uuid()
+    start = checked = time.monotonic()
+    every, attempt = GRAB_EVERY_S, 0
+    while not cancel.is_set():
+        attempt += 1
+        asked = time.monotonic()
+        try:
+            return state.client.assign(notebook, variant=Variant.GPU, accelerator=accel, shape=shape), shape
+        except Exception as err:
+            if shape is not None and getattr(getattr(err, "response", None), "status_code", None) == 400:
+                shape = None  # not to be had in its high-memory shape: the standard one from here on
+                continue
+            refusal = _grab_refusal(err)
+            if refusal is None:
+                raise
+        why, slow_down = refusal
+        now = time.monotonic()
+        wait = max(0.0, every - (now - asked))
+        if slow_down is not None:
+            every = min(every * 2, GRAB_SLOWEST_S)
+            wait = max(every, slow_down)
+        if now - start > GRAB_LIMIT_S:
+            raise GrabStopped(f"抢了 {GRAB_LIMIT_S // 3600} 小时还没有空闲的 {accel.value}，已停止")
+        if now - checked > GRAB_RECHECK_S:
+            checked = now
+            _, assignments, synced = _safe_sync_sessions(with_status=True)
+            if synced and assignments:
+                raise GrabStopped("账号下已经有别处开的实例，已停止抢机器；直接点「重新部署」就能用它")
+        print("WAKE_GRAB: " + json.dumps({"attempt": attempt, "waited_s": round(now - start, 1),
+                                          "next_s": round(wait, 1), "reason": why}, ensure_ascii=False), flush=True)
+        if attempt == GRAB_HINT_AFTER:
+            print("WAKE_LOG: 💡 一直没有空闲机器。如果这个账号从没在网页上用过 Colab，先到 "
+                  "https://colab.research.google.com 打开一次并同意条款，否则每次申请都会被拒。", flush=True)
+        cancel.wait(wait)
+    # A request whose answer got lost may have been a yes. Whose it is cannot be told from
+    # here, so it is said and not released.
+    _, assignments, synced = _safe_sync_sessions(with_status=True)
+    if synced and assignments:
+        raise GrabStopped("已停止抢机器，但账号下有一台实例在计费；不用它就点「释放」")
+    raise GrabStopped("已停止抢机器")
+
+
+def _cancel_from_stdin() -> threading.Event:
+    """Set once a line saying cancel comes in, or once whoever started this is gone. A grab is
+    stopped this way and not by killing it: killed right after Colab said yes, it would leave
+    a machine billing that nobody knows of."""
+    cancel = threading.Event()
+
+    def listen():
+        try:
+            for line in sys.stdin:
+                if line.strip() == "cancel":
+                    break
+        except Exception:
+            pass
+        cancel.set()
+
+    threading.Thread(target=listen, daemon=True).start()
+    return cancel
+
+
+def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Event = None) -> SessionState:
+    """A new instance, recorded under session_name. With grab, asks until there is one or the
+    event is set."""
     accel = _resolve_gpu_accel(gpu_type)
     shape = None if accel in SINGLE_SHAPE_GPUS else resolve_assign_shape(accel, high_mem=True)
     gpu_desc = "G4 (RTX PRO 6000 · 96GB)" if accel == Accelerator.G4 else accel.value
     print(f"WAKE_LOG: 🚀 正在向 Google Colab 申请分配 {gpu_desc} 实例...", flush=True)
     ledger_poll()  # the balance right before billing starts: this session's exact starting point
-    try:
-        res = state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=shape)
-    except ColabRequestError as req_err:
-        if shape is not None and getattr(getattr(req_err, "response", None), "status_code", None) == 400:
-            shape = None
-            res = state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=None)
-        else:
-            raise
+    res, shape = _assign(accel, shape) if grab is None else _grab(accel, shape, grab)
     if isinstance(res, PostAssignmentResponse):
         token = res.runtime_proxy_info.token
         url = res.runtime_proxy_info.url
@@ -827,11 +938,14 @@ def _release_fresh_session(session: SessionState):
         pass
 
 
-def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None) -> bool:
+def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None,
+             grab: threading.Event = None) -> bool:
     """
     Wake/reuse Colab GPU VM, upload colab_yoga_server.py & runners, execute vm_boot.py.
     Returns True only when the server printed its WAKE_URL. An instance allocated by this
     call is released if the deployment then fails; a reused one is left alone.
+    With grab, asks for a new instance until Colab gives one or the event is set, and never
+    releases an instance of another type to make room: there may be none to have for hours.
     """
     try:
         logged_in = _has_valid_token()
@@ -884,6 +998,10 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
         if target_session:
             cur_acc = (target_session.accelerator or "").strip().upper()
             if cur_acc != requested_accel.value.upper():
+                if grab is not None and target_session.endpoint in ep_map:
+                    print(f"WAKE_ERROR: 账号下还有一台 {cur_acc or 'CPU'} 在计费。抢机器不会先放掉它；"
+                          f"确定要换成 {requested_accel.value}，先点「释放」再抢。", flush=True)
+                    return False
                 print(
                     f"WAKE_LOG: 🔄 当前已分配实例型号为 [{cur_acc or 'CPU'}]，正在释放并切换为您选择的 [{requested_accel.value}]...",
                     flush=True,
@@ -914,8 +1032,13 @@ def cmd_wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str 
                     return False
 
         if not target_session:
-            target_session = _allocate_fresh_session(session_name, gpu_type)
+            if grab is None:
+                target_session = _allocate_fresh_session(session_name, gpu_type)
+            else:
+                target_session = _allocate_fresh_session(session_name, gpu_type, grab)
             fresh_session = target_session
+            if grab is not None and grab.is_set():
+                raise GrabStopped("已停止抢机器")  # stopped as Colab said yes: it goes back below
             if not _wait_for_runtime_ready(target_session, timeout_s=50):
                 print("WAKE_LOG: ⏳ 容器仍在初始化，继续尝试连接内核...", flush=True)
 
@@ -1858,6 +1981,16 @@ def main(argv=None):
         default="",
         help="Legacy argument; ignored in Colab-yoga",
     )
+    p_wake.add_argument(
+        "--grab",
+        action="store_true",
+        help="While Colab has no machine of this type, ask again every few seconds until it has",
+    )
+    p_wake.add_argument(
+        "--stdin-cancel",
+        action="store_true",
+        help="With --grab: stop on a line saying cancel on stdin, or when stdin closes",
+    )
 
     sub.add_parser("stop_all")
     sub.add_parser("discover_url")
@@ -1882,7 +2015,10 @@ def main(argv=None):
     elif args.cmd == "wake":
         # Only wake reports failure through its exit code; the JSON commands always exit 0
         # and carry ok/error in their output, which is what the console parses.
-        return 0 if cmd_wake(args.gpu, server_py_path=args.server_py, app_py_path=args.app_py) else 1
+        kw = {"server_py_path": args.server_py, "app_py_path": args.app_py}
+        if args.grab:
+            kw["grab"] = _cancel_from_stdin() if args.stdin_cancel else threading.Event()
+        return 0 if cmd_wake(args.gpu, **kw) else 1
     elif args.cmd == "stop_all":
         cmd_stop_all()
     elif args.cmd == "discover_url":

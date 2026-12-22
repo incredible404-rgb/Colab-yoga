@@ -39,6 +39,7 @@ The console does the same with a button: its sign-in page when no account is bou
 |---|---|---|
 | Account, balance, billing | `auth_status` | `logged_in`, `paid_balance` (CU), `burn_rate_hourly`, `active_assignments`, `sessions[].accelerator` |
 | Start a GPU and deploy the server (money gate) | `wake --gpu G4` (or `H100`, `A100`, `L4`, `T4`) | streams `WAKE_LOG:` lines; match by prefix: success is a line starting `WAKE_URL:` (the URL follows it, no space) and exit code 0, failure one starting `WAKE_ERROR:` and a non-zero exit code |
+| The same when Colab has no free machine: keep asking until it has (money gate) | `wake --gpu G4 --grab` | as `wake`, plus one `WAKE_GRAB: {…}` line per refusal; runs up to 6 hours |
 | Find a lost server URL and token | `discover_url` | `url`, `app_alive`, `token_saved` |
 | Release every runtime (money gate) | `stop_all` | `active_assignments` back to 0, `burn_rate_hourly` 0 |
 
