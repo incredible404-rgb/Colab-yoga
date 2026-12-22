@@ -32,6 +32,8 @@ func TestAWindowFollowsTheState(t *testing.T) {
 		{"another GPU to wake", func(a *App) { stateIdle(a); a.gpu = "T4" }},
 		{"waking", stateWaking},
 		{"redeploying", func(a *App) { stateWaking(a); a.redeploying, a.wakeStage, a.wakeLine = true, 1, "连接内核" }},
+		{"grabbing", stateGrabbing},
+		{"grab stopping", func(a *App) { stateGrabbing(a); a.grab.stopping = true }},
 		{"wake failed", stateWakeFailed},
 		{"lost", stateLost},
 		{"finding the address", func(a *App) { stateLost(a); a.discovering, a.serverURL = true, "https://x.invalid" }},
@@ -87,7 +89,7 @@ func takeState(to, from *App) {
 	to.acct, to.acctAt, to.ledger, to.access, to.keeper = from.acct, from.acctAt, from.ledger, from.access, from.keeper
 	to.hist, to.histAt = from.hist, from.histAt
 	to.logs, to.serverLog, to.logsOpen, to.logsAlert = from.logs, from.serverLog, from.logsOpen, from.logsAlert
-	to.waking, to.wakeAt, to.redeploying = from.waking, from.wakeAt, from.redeploying
+	to.waking, to.grab, to.wakeAt, to.redeploying = from.waking, from.grab, from.wakeAt, from.redeploying
 	to.wakeStage, to.wakeLine, to.wakeErr = from.wakeStage, from.wakeLine, from.wakeErr
 	to.mcpStarting, to.mcpStartErr, to.switching, to.switchAt = from.mcpStarting, from.mcpStartErr, from.switching, from.switchAt
 	to.discovering, to.releasing, to.binding, to.authBusy = from.discovering, from.releasing, from.binding, from.authBusy

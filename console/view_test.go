@@ -389,6 +389,8 @@ func TestSnapshots(t *testing.T) {
 		{"state2_waking_dark_1024", 1024, 640, stateWaking},
 		{"state2_waking_light_1024", 1024, 640, func(a *App) { stateWaking(a); a.themeName = "light" }},
 		{"state2_wake_failed_dark_1024", 1024, 640, stateWakeFailed},
+		{"state2_grabbing_dark_1024", 1024, 640, stateGrabbing},
+		{"state2_grabbing_light_1440", 1440, 900, func(a *App) { stateGrabbing(a); a.themeName = "light" }},
 		{"state3_lost_dark_1024", 1024, 640, stateLost},
 		{"state4_nomodel_dark_1024", 1024, 640, stateNoModel},
 		{"state4_picker_dark_1024", 1024, 640, func(a *App) {

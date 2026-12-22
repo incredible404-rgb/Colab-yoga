@@ -261,6 +261,8 @@ func (a *App) modelState() (string, s.Color) {
 		busy = a.status.LLM.SlotsBusy
 	}
 	switch {
+	case a.grab != nil:
+		return "抢机器中", pal.Warning
 	case a.waking:
 		return "唤醒中", pal.Warning
 	case a.loadingModel():
@@ -292,6 +294,9 @@ func (a *App) modelHeadline() headline {
 	switch m := a.modelByID(id); {
 	case a.waking:
 		h.text, h.col, h.hint, h.timer = a.wakeTitle(), pal.Text, "", a.wakeElapsed()
+		if a.grab != nil {
+			h.hint = grabHint
+		}
 	case a.loadingModel():
 		h.text, h.col, h.hint = "正在装载模型", pal.Text, "" // a load some other client began names no model
 		if a.switching != "" {
@@ -353,6 +358,8 @@ func (a *App) jobRows() {
 			switch {
 			case a.wakeFailed():
 				return a.wakeErr
+			case a.grab != nil:
+				return a.grab.grabLine()
 			case a.wakeLine == "":
 				return "正在启动唤醒脚本…"
 			}
@@ -368,7 +375,11 @@ func (a *App) jobRows() {
 			Tooltip(line).ContentTransition(crossfade)
 	})
 	ui.Show(a.follow(a.wakeFailed), func() {
-		ui.Row().Style(s.Gap(8), liveMotion).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true), liveMotion).Children(func() {
+			// Stopped at the first stage, there was no machine: the way on is to keep asking.
+			ui.Show(a.follow(func() bool { return a.wakeStage == 0 && a.acct.Active == 0 }), func() {
+				a.grabButton(func() string { return "一直抢 " + a.gpu }, s.Padding(4, 12))
+			})
 			a.button("查看日志", button{do: func() { a.logsOpen, a.logsAlert = true, false }}, s.Padding(4, 12))
 			a.button("知道了", button{look: is(ghost), do: func() { a.wakeErr = "" }}, s.Padding(4, 12))
 		})

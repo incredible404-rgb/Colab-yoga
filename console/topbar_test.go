@@ -207,8 +207,8 @@ func TestWakeButtonPicksTheGPU(t *testing.T) {
 	if err := tt.Click("选择 GPU 型号"); err != nil {
 		t.Fatal(err)
 	}
-	if got := tt.Menu(); !slices.Equal(got, gpuChoices) {
-		t.Fatalf("GPU menu %q, want %q", got, gpuChoices)
+	if got, want := tt.Menu(), append(slices.Clone(gpuChoices), "-", "一直抢 G4，直到分到"); !slices.Equal(got, want) {
+		t.Fatalf("GPU menu %q, want %q", got, want)
 	}
 	if err := tt.ChooseMenuItem("T4"); err != nil {
 		t.Fatal(err)

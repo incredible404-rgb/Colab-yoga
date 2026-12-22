@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +78,7 @@ type App struct {
 	mcpStarting       bool             // a manual start of the local MCP is in flight
 	mcpStartErr       string           // why the last manual start failed; cleared by the next start or a success
 	wakeAt            time.Time        // when the wake in flight began
+	grab              *grabRun         // the wake in flight still asks for a machine; nil once it has one
 	redeploying       bool             // the wake in flight reuses a runtime that was already assigned
 	wakeStage         int              // index into wakeStages
 	wakeLine          string           // the bridge's latest line, as the card shows it
@@ -449,6 +451,8 @@ func (a *App) updateTray() {
 	}
 	tip := "Colab-yoga"
 	switch {
+	case a.grab != nil:
+		tip += " · " + a.grab.grabStatus()
 	case !a.acct.Known:
 	case !a.acct.LoggedIn:
 		tip += " · 未绑定 Google 账号"
@@ -517,6 +521,11 @@ func (a *App) submitAuthCode() {
 }
 
 func (a *App) logout() {
+	if a.grab != nil { // it holds the account it asks with
+		a.grab.then = a.logout
+		a.stopGrab()
+		return
+	}
 	a.once("auth_logout", func() {
 		m, err := a.bridge.RunJSON(60*time.Second, "auth_logout")
 		a.apply(func() {
@@ -815,6 +824,11 @@ func (a *App) release() {
 	if a.releasing {
 		return
 	}
+	if a.grab != nil { // released first, it would only grab the next one
+		a.grab.then = a.release
+		a.stopGrab()
+		return
+	}
 	a.releasing = true
 	url := a.serverURL
 	a.logf("正在释放全部云端实例…")
@@ -863,15 +877,27 @@ func (a *App) finishRelease(m map[string]any, err error) {
 	a.flash("已释放全部实例，当前扣费 0.00 CU/h")
 }
 
-func (a *App) wake() {
+func (a *App) wake() { a.startWake(nil) }
+
+// startWake wakes the remembered GPU; with grab, it asks until Colab has one.
+func (a *App) startWake(grab *grabRun) {
 	if a.waking {
 		return
 	}
-	a.waking = true
+	a.waking, a.grab = true, grab
 	a.wakeAt, a.wakeStage, a.wakeLine, a.wakeErr = a.now(), 0, "", ""
 	a.redeploying = a.acct.Active > 0
 	gpu := a.gpu
-	a.logf("开始唤醒 Colab %s 实例并部署服务端…", gpu)
+	args, limit := []string{"wake", "--gpu", gpu}, 15*time.Minute
+	var started func(io.WriteCloser)
+	if grab == nil {
+		a.logf("开始唤醒 Colab %s 实例并部署服务端…", gpu)
+	} else {
+		a.logf("开始抢 Colab %s：没有空闲机器就一直申请…", gpu)
+		args, limit = append(args, "--grab", "--stdin-cancel"), grabLimit
+		started = func(in io.WriteCloser) { a.apply(func() { grab.bridgeStarted(in) }) }
+	}
+	a.updateTray()
 	a.once("wake", func() {
 		// A failed wake exits non-zero after printing WAKE_ERROR; the exit status then only
 		// repeats what the user was already told.
@@ -879,14 +905,25 @@ func (a *App) wake() {
 		err := a.bridge.Stream(func(line string) {
 			a.apply(func() {
 				switch {
+				case strings.HasPrefix(line, "WAKE_GRAB:"):
+					a.noteGrab(line)
 				case strings.HasPrefix(line, "WAKE_URL:"):
 					a.setServerURL(strings.TrimSpace(strings.TrimPrefix(line, "WAKE_URL:")), false)
 					a.wakeStage, a.wakeLine = len(wakeStages)-1, "云端服务已就绪"
 					a.logf("云端服务已就绪")
 				case strings.HasPrefix(line, "WAKE_ERROR:"):
 					reported = true
-					a.wakeErr = strings.TrimSpace(strings.TrimPrefix(line, "WAKE_ERROR:"))
-					a.notify("唤醒失败", a.wakeErr)
+					why := strings.TrimSpace(strings.TrimPrefix(line, "WAKE_ERROR:"))
+					if a.grab != nil && a.grab.stopping {
+						a.flash(why) // stopped as asked: no failure to show
+						return
+					}
+					a.wakeErr = why
+					if a.grab != nil {
+						a.notify("没抢到 "+gpu, why)
+					} else {
+						a.notify("唤醒失败", why)
+					}
 				default:
 					a.logf("%s", strings.TrimSpace(strings.TrimPrefix(line, "WAKE_LOG:")))
 					// The card shows the wake's own progress lines. Whatever else the process
@@ -894,9 +931,12 @@ func (a *App) wake() {
 					if shown := cleanWakeLine(line); strings.HasPrefix(line, "WAKE_LOG:") || wakeStageOf(shown) >= 0 {
 						a.noteWake(shown)
 					}
+					if a.grab != nil && a.wakeStage > 0 {
+						a.grabbed()
+					}
 				}
 			})
-		}, "wake", "--gpu", gpu)
+		}, limit, started, args...)
 		// Connect before the wake is called done, so the window goes from the wake's last
 		// stage to the connected server without showing "no instance" in between.
 		var url string
@@ -907,10 +947,15 @@ func (a *App) wake() {
 			a.pollStatus(url)
 		}
 		a.apply(func() {
-			a.waking = false
+			g := a.grab
+			a.waking, a.grab = false, nil
+			a.updateTray()
 			if err != nil && !reported {
 				a.wakeErr = err.Error()
 				a.notify("唤醒失败", a.wakeErr)
+			}
+			if g != nil && g.then != nil {
+				g.then()
 			}
 		})
 		a.refreshAccount()

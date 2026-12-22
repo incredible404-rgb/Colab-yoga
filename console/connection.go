@@ -69,6 +69,9 @@ func (a *App) runtimeCard() {
 				}
 				return a.wakeOff()
 			}, tip: is("已有实例时复用同一台机器，只重启服务端；:8081 上的模型不受影响"), do: a.wake})
+			ui.Show(a.follow(func() bool { return a.grab != nil }), func() { a.stopGrabButton() }, func() {
+				a.grabButton(func() string { return "抢 " + a.gpu })
+			})
 		})
 	})
 }
