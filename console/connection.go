@@ -28,7 +28,7 @@ func (a *App) connectionPage() {
 func (a *App) choice(name string, labels []string, at func() int, choose func(int)) {
 	sel := ui.NewSignal(at())
 	ui.Watch(a.follow(at), func(i, _ int) { sel.Set(i) })
-	ui.Segmented(sel, labels...).Label(name).OnChange(a.on(func() { choose(sel.Peek()) }))
+	ui.Segmented(sel, labels...).Style(s.AlignSelf(s.Start)).Label(name).OnChange(a.on(func() { choose(sel.Peek()) }))
 }
 
 // field is the look of a text input that holds an address or a code.
@@ -36,7 +36,7 @@ var field = s.Of(s.Font(fontMono), s.FontSize(13))
 
 func (a *App) runtimeCard() {
 	card(1, "云端实例", "机房由 Google 按空闲分配，不能指定", nil, func() {
-		ui.Row().Style(s.Wrap(true), s.GapX(32), s.GapY(12)).Children(func() {
+		ui.Row().Style(s.Wrap(true), s.GapX(32), s.GapY(12), s.Align(s.Start)).Children(func() {
 			a.metric("运行中的实例", 20, func() reading { return reading{value: fmt.Sprintf("%d 台", a.acct.Active), col: pal.Text} })
 			a.metric("机房", 20, func() reading {
 				if code, region := regionOf(a.acct.Endpoint); code != "" {

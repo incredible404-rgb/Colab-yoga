@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -136,7 +137,7 @@ func (a *App) billCard() ui.Element {
 		a.metric("账户余额", 38, a.balanceReading)
 		ui.Row().Style(s.Wrap(true), s.GapX(36), s.GapY(14), s.Align(s.Start)).Children(func() {
 			a.metric("扣费速率", 20, a.rateReading)
-			a.metric("本次运行", 20, func() reading {
+			a.clock("本次运行", 20, func() reading {
 				if !a.reporting() {
 					return reading{value: "—", col: pal.Text3}
 				}
@@ -233,12 +234,11 @@ func (a *App) idleBlock() {
 		if !a.reporting() || a.status.IdleTimeoutMin <= 0 {
 			return 0
 		}
-		return a.idleRemainingAt(a.now()) / (a.status.IdleTimeoutMin * 60)
+		// In steps of about two DIPs: a bar that crept on every second would never rest.
+		return math.Ceil(200*a.idleRemainingAt(a.now())/(a.status.IdleTimeoutMin*60)) / 200
 	}
-	ui.Column().Style(s.Gap(8), s.Padding(14), s.Radius(12), s.Background(pal.Raised), themeMotion).Children(func() {
-		ui.Row().Style(s.Gap(10)).Children(func() {
-			words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"), s.Grow(1), s.Shrink(1)).ContentTransition(numeric)
-		})
+	ui.Column().Style(s.Gap(10), s.PaddingTop(16), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
+		words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"))
 		a.gauge(frac, func() s.Color {
 			if frac() < 0.2 {
 				return pal.Danger
@@ -290,13 +290,10 @@ type headline struct {
 
 func (a *App) modelHeadline() headline {
 	id, alias, online := a.servedModel()
-	h := headline{text: "还没有实例", size: 22, col: pal.Text2, hint: "点顶栏的「唤醒 " + a.gpu + "」申请一台，几分钟后在这里加载模型。"}
+	h := headline{text: "还没有实例", size: 22, col: pal.Text2, hint: "唤醒一台，几分钟后就能在这里加载模型。Colab 没有空闲机器时，让它一直抢到有为止。"}
 	switch m := a.modelByID(id); {
 	case a.waking:
 		h.text, h.col, h.hint, h.timer = a.wakeTitle(), pal.Text, "", a.wakeElapsed()
-		if a.grab != nil {
-			h.hint = grabHint
-		}
 	case a.loadingModel():
 		h.text, h.col, h.hint = "正在装载模型", pal.Text, "" // a load some other client began names no model
 		if a.switching != "" {
@@ -337,11 +334,17 @@ func (a *App) modelCard() ui.Element {
 					Tooltip(text).ContentTransition(change)
 			})
 			ui.Show(func() bool { return h.Get().timer != "" }, func() {
-				words(func() string { return h.Get().timer }, 13, pal.Text3, digits, s.NoWrap(true)).ContentTransition(numeric)
+				words(func() string { return h.Get().timer }, 13, pal.Text3, digits, s.NoWrap(true))
 			})
 		})
 		ui.Show(func() bool { return h.Get().hint != "" }, func() {
 			words(func() string { return h.Get().hint }, 13, pal.Text3, s.Pretty(true), liveMotion).ContentTransition(crossfade)
+		})
+		ui.Show(a.follow(func() bool { return a.noRuntime() && a.wakeErr == "" }), func() {
+			ui.Row().Style(s.Gap(8), s.Wrap(true), liveMotion).Children(func() {
+				a.button(a.follow(func() string { return "唤醒 " + a.gpu }), button{off: a.wakeOff, do: a.wake})
+				a.grabButton(func() string { return "一直抢 " + a.gpu })
+			})
 		})
 		a.jobRows()
 		a.servedRows()
@@ -351,15 +354,23 @@ func (a *App) modelCard() ui.Element {
 // jobRows are the model card's rows of a job: the stages of a wake or a load, the latest
 // line of it, and why a wake failed.
 func (a *App) jobRows() {
-	ui.Show(a.follow(func() bool { return a.waking || a.wakeFailed() }), func() {
+	c, won, seen := ui.Current(), ui.NewSignal(false), a.grabs
+	ui.Watch(a.follow(func() int { return a.grabs }), func(n, _ int) {
+		if n != seen {
+			seen = n
+			won.Set(true)
+			c.After(grabWon, func() { won.Set(false) })
+		}
+	})
+	grabbing := func() bool { return won.Get() && a.waking || a.grab != nil }
+	ui.Show(a.follow(grabbing), func() { a.grabRow(won) })
+	ui.Show(a.follow(func() bool { return !grabbing() && (a.waking || a.wakeFailed()) }), func() {
 		a.stageTrack(wakeStages, func() int { return a.wakeStage }, a.wakeFailed)
 		// A line of progress is cut to one line; a reason is there to be read whole.
 		line := a.follow(func() string {
 			switch {
 			case a.wakeFailed():
 				return a.wakeErr
-			case a.grab != nil:
-				return a.grab.grabLine()
 			case a.wakeLine == "":
 				return "正在启动唤醒脚本…"
 			}
@@ -718,7 +729,7 @@ func (a *App) accessCard() {
 		a.button("修改地址", button{look: is(ghost), do: func() { a.page = "connection" }})
 	}, func() {
 		ways := ui.NewMemoFunc(a.follow(a.waysIn), func(x, y []wayIn) bool { return slices.EqualFunc(x, y, wayIn.same) })
-		ui.Row().Style(s.Wrap(true), s.Gap(12), s.Align(s.Stretch)).Children(func() {
+		ui.Row().Style(s.Wrap(true), s.GapX(40), s.Align(s.Stretch)).Children(func() {
 			for i := range ways.Peek() {
 				a.wayRow(i, func() wayIn { return ways.Get()[i] })
 			}
@@ -835,10 +846,8 @@ func (a *App) waysIn() []wayIn {
 // wayRow shows the i-th way in, which there are always as many of, as w reads it.
 func (a *App) wayRow(i int, w func() wayIn) {
 	small := s.Of(s.Padding(4, 12), s.FontSize(12))
-	row := ui.Column().Style(s.Basis(440), s.Grow(1), s.Shrink(1), s.MinWidth(320), s.Padding(14, 16), s.Gap(8), s.Radius(12),
-		s.Background(pal.Raised))
-	hoverLift(row)
-	row.Children(func() {
+	ui.Column().Style(s.Basis(440), s.Grow(1), s.Shrink(1), s.MinWidth(320), s.Padding(14, 0), s.Gap(6),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
 		ui.Row().Style(s.Gap(10)).Children(func() {
 			a.dot(func() s.Color {
 				switch w().state {
@@ -852,7 +861,7 @@ func (a *App) wayRow(i int, w func() wayIn) {
 				return pal.Muted
 			}, 8)
 			first := ui.Untrack(w) // its title and its buttons never change
-			words(first.title, 14, pal.Text, s.FontWeight(650), s.NoWrap(true)).Tooltip(func() string {
+			words(first.title, 14, pal.Text, s.FontWeight(650), s.NoWrap(true), s.MinWidth(124)).Tooltip(func() string {
 				if w().state == "ok" {
 					return w().note
 				}
@@ -880,7 +889,7 @@ func (a *App) wayRow(i int, w func() wayIn) {
 		})
 		// A way in that works needs no sentence: its note waits under the pointer.
 		ui.Show(func() bool { return w().state != "ok" }, func() {
-			words(func() string { return w().note }, 12, pal.Text3, s.Pretty(true), rowMotion).ContentTransition(crossfade)
+			words(func() string { return w().note }, 12, pal.Text3, s.Pretty(true), s.Margin(0, 0, 0, 18), rowMotion).ContentTransition(crossfade)
 		})
 	})
 }

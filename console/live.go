@@ -162,11 +162,12 @@ const (
 
 // tickMark draws the tick of what is done. (Painter.Line draws only level and upright
 // lines; what slants is a polyline.)
-func tickMark(col s.Color) {
-	el := ui.Box().Style(s.Size(12))
+func tickMark(col s.Color, size float32) {
+	el := ui.Box().Style(s.Size(size))
 	now := steady(el, col)
 	el.Draw(func(pt *ui.Painter, r ui.Rect) {
-		pt.StrokePolyline([][2]float32{{r.X + 1.8, r.Y + 6.4}, {r.X + 4.8, r.Y + 9.4}, {r.X + 10.4, r.Y + 2.8}}, 1.8, now())
+		k := size / 12
+		pt.StrokePolyline([][2]float32{{r.X + 1.8*k, r.Y + 6.4*k}, {r.X + 4.8*k, r.Y + 9.4*k}, {r.X + 10.4*k, r.Y + 2.8*k}}, 1.8*min(k, 1.5), now())
 	})
 }
 
@@ -198,7 +199,7 @@ func (a *App) stageNode(n int, at func() stage) {
 				})
 				words(strconv.Itoa(n), 12, pal.Warning, s.FontWeight(600))
 			case stageDone:
-				tickMark(pal.Success)
+				tickMark(pal.Success, 12)
 			case stageFailed:
 				words("!", 13, pal.Danger, s.FontWeight(700))
 			default:

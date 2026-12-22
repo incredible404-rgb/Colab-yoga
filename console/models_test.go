@@ -6,10 +6,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // fixtureRunner is one entry of a runners file: slug, the alias llama-server reports,
@@ -248,14 +252,39 @@ func TestCustomModelAppearsInRailAndSwitchMenu(t *testing.T) {
 
 func TestNoRunnersShowsTheExportHintAndNoModels(t *testing.T) {
 	a := fakeApp(t)
-	a.catalog = nil
+	a.catalog, a.catalogSig = nil, runnersSig{}
 	a.status.LLM.Online = false
 	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "colab-gpu-llm-service") || !hasTextPart(tt, "colab_kernel.py --all") || !hasTextPart(tt, `%LOCALAPPDATA%\Colab-yoga\colab_kernel_runners.json`) {
-		t.Errorf("the empty list should say where the runners come from; texts %q", tt.Texts())
+	if !hasTextPart(tt, "还没有模型") || hasTextPart(tt, "colab_kernel.py") {
+		t.Errorf("the empty list says so in a line and keeps the steps a click away; texts %q", tt.Texts())
 	}
 	if hasTextPart(tt, "Gemma-4-31B (ARA Heretic Q8_0)") {
 		t.Error("no model names may be invented when there is no runners file")
+	}
+	if err := tt.Click("怎么导出"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	for _, want := range []string{exportCommand(runtime.GOOS), a.paths.ConfigDir, ".secrets.json"} {
+		if !hasTextPart(tt, want) {
+			t.Errorf("the steps lack %q; texts %q", want, tt.Texts())
+		}
+	}
+	// The command is there to be read: it must not be cut short.
+	full := ui.NewTester(func() {
+		ui.Current().SetTheme(consoleTheme("dark"))
+		ui.Row().Children(func() { words(exportCommand("darwin"), 12, pal.Text, s.Font(fontMono), s.NoWrap(true)) })
+	}, 1200, 80)
+	defer full.Close()
+	need, _ := full.Find(exportCommand("darwin"))
+	if r, ok := tt.Find(exportCommand(runtime.GOOS)); !ok || r.W < need.W-8 {
+		t.Errorf("the command has %.0f of the %.0f DIPs it needs", r.W, need.W)
+	}
+	if err := tt.Click("打开项目页"); err != nil || len(a.opened) != 1 || a.opened[0] != llmServicePage {
+		t.Errorf("the project page: %v, opened %q", err, a.opened)
+	}
+	if err := tt.Click("重新检查"); err != nil || len(a.catalog) == 0 {
+		t.Errorf("a list that is there must be found at once: %v", err)
 	}
 	fresh := newApp(Paths{ConfigDir: t.TempDir(), Settings: filepath.Join(t.TempDir(), "s.json")})
 	if len(fresh.catalog) != 0 || fresh.tsURL.Peek() != "" {

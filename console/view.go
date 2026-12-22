@@ -87,7 +87,7 @@ func (a *App) topBar() {
 			s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60)).
 			Tooltip(a.follow(func() string { _, _, tip := a.runtimeLine(pal); return tip })).ContentTransition(morph)
 		ui.Show(a.follow(func() bool { return a.waking }), func() {
-			words(a.follow(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true)).ContentTransition(numeric)
+			words(a.follow(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true))
 		})
 		a.wakeSlot()
 		a.loadSlot()
@@ -312,7 +312,7 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 			case a.canPick():
 				return ""
 			case a.connected:
-				return "模型库是空的：" + noModelsHint
+				return "还没有模型：左栏的「怎么导出」里有步骤"
 			case a.waking:
 				return "唤醒完成后可用"
 			case a.acct.Active > 0:
@@ -503,7 +503,7 @@ func (a *App) navList() {
 		})
 		ui.For(a.follow(a.models), modelID, a.modelRow)
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
-			words(noModelsHint, 12, pal.Text3, s.Margin(0, 4, 6, 4))
+			a.noModels()
 		})
 	})
 }
@@ -730,7 +730,7 @@ func (a *App) pageHeader(name string, sub func() string) {
 	h.Children(func() {
 		title(name, 34, s.Balance(true))
 		ui.Show(a.follow(func() bool { return sub() != "" }), func() {
-			words(a.follow(sub), 14, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true)).ContentTransition(numeric)
+			words(a.follow(sub), 14, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
 		})
 	})
 }
@@ -1054,7 +1054,7 @@ func splitHalf(hover s.Color) s.Attr {
 func doneStep(label string, attrs ...s.Attr) ui.Element {
 	return ui.Row().Style(s.Padding(7, 14), s.Radius(8), s.Gap(6), s.Justify(s.Center), s.Align(s.Center),
 		s.BorderWidth(1), s.BorderColor(s.Transparent)).Style(attrs...).Label(label).Children(func() {
-		tickMark(pal.Success)
+		tickMark(pal.Success, 12)
 		words(label, 13, pal.Text3, s.FontWeight(600), s.NoWrap(true))
 	})
 }
@@ -1099,13 +1099,28 @@ type reading struct {
 }
 
 // metric is a labeled value whose digits roll to each new one, as an odometer: up for what
-// grows (time, money spent), down for what runs out.
+// grows, down for what runs out.
 func (a *App) metric(label string, size float32, read func() reading) ui.Element {
+	return a.figure(label, size, read, true)
+}
+
+// clock is a metric that changes every second. Its digits do not roll: movement that never
+// ends says nothing, and kept the window drawing for as long as a server was connected.
+func (a *App) clock(label string, size float32, read func() reading) ui.Element {
+	return a.figure(label, size, read, false)
+}
+
+func (a *App) figure(label string, size float32, read func() reading, roll bool) ui.Element {
 	r := ui.NewMemo(a.follow(read))
 	return ui.Column().Style(s.Gap(3)).Tooltip(func() string { return r.Get().tip }).Children(func() {
-		words(label, 12, pal.Text3, s.NoWrap(true))
-		words(func() string { return r.Get().value }, size, func() s.Color { return r.Get().col }, digits, s.NoWrap(true), colorMotion).
-			ContentTransition(numeric)
+		// Lines of a set height: beside each other, one in Chinese and one in Latin letters
+		// would stand at different heights, their fonts asking for different ones.
+		words(label, 12, pal.Text3, s.NoWrap(true), s.FixedLineHeight(17))
+		value := words(func() string { return r.Get().value }, size, func() s.Color { return r.Get().col }, digits,
+			s.NoWrap(true), s.FixedLineHeight(size*1.4), colorMotion)
+		if roll {
+			value.ContentTransition(numeric)
+		}
 		ui.Show(func() bool { return r.Get().sub != "" }, func() {
 			words(func() string { return r.Get().sub }, 12, pal.Text3)
 		})

@@ -25,6 +25,7 @@ type grabRun struct {
 	gpu      string
 	tries    int            // requests Colab refused so far
 	reason   string         // why it refused the last one
+	asked    time.Time      // when the request in flight set out
 	next     int            // seconds until the next, when Colab wants them slower
 	stdin    io.WriteCloser // the bridge listens here for cancel
 	stopping bool           // asked to stop; the request in flight still has to come back
@@ -49,7 +50,7 @@ func (a *App) startGrab() {
 		return
 	}
 	a.wakeErr = ""
-	a.startWake(&grabRun{gpu: a.gpu})
+	a.startWake(&grabRun{gpu: a.gpu, asked: a.now()})
 }
 
 // stopGrab asks the bridge to stop, which gives back a machine that comes at the last
@@ -96,6 +97,7 @@ func (a *App) noteGrab(line string) {
 		return
 	}
 	a.grab.tries, a.grab.reason, a.grab.next = r.Attempt, r.Reason, int(r.Next)
+	a.grab.asked = a.now().Add(time.Duration(r.Next * float64(time.Second)))
 	if r.Attempt == 1 || r.Attempt%20 == 0 { // hours of refusals would push all else out of the log
 		a.logf("抢 %s：第 %d 次没抢到（%s）", a.grab.gpu, r.Attempt, r.Reason)
 	}
@@ -109,6 +111,7 @@ func (a *App) grabbed() {
 		return // it goes back at once; if deployment began before the stop was heard, it stays
 	}
 	a.grab = nil
+	a.grabs++
 	a.notify("抢到 "+g.gpu+" 了", "已开始计费，正在部署服务端。")
 	a.updateTray()
 }
