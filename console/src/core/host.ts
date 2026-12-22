@@ -15,6 +15,13 @@ export interface FileText {
   modifiedAt: number;
 }
 
+export interface WakeRun {
+  done: Promise<void>;
+  /** Asks a grab to stop. It ends by itself, so a machine it was just given is not left behind,
+   * billing with nobody keeping it. */
+  cancel(): void;
+}
+
 export interface Host {
   os: Os;
   paths: Paths;
@@ -39,8 +46,9 @@ export interface Host {
 
   /** Runs a bridge command that prints one JSON object as its last line. */
   bridge(command: BridgeCommand, args: string[], timeoutMs: number): Promise<Json>;
-  /** Runs `wake`, handing over each line; rejects when it exits with a failure. */
-  wake(gpu: string, onLine: (line: string) => void): Promise<void>;
+  /** Runs `wake`, handing over each line. `done` rejects when it exits with a failure. With
+   * `grab` it asks again and again until Colab has a machine. */
+  wake(gpu: string, grab: boolean, onLine: (line: string) => void): WakeRun;
   /** Reads Magpie's own config and asks its command whether the gateway answers. */
   magpie(tsURL: string): Promise<MagpieProbe>;
 

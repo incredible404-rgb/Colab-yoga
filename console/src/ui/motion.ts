@@ -8,13 +8,27 @@
 //   - All of it plays on the UI thread. With reduced motion everything that travels is placed at
 //     once and nothing loops; colors still ease.
 
-import { type AnimatedValue, Animated, cleanup, createAnimatedValue, createMotion, Easing, effect, reduceMotion, type ViewRef } from "nsh";
+import { type AnimatedValue, Animated, cleanup, createAnimatedValue, createMotion, Easing, effect, reduceMotion, signal, type ViewRef } from "nsh";
+
+const still = signal(false);
+/** The classes with which a color eases, and with which a control answers the pointer. */
+export const tint = () => (still() ? "" : "transition-colors duration-200");
+export const feel = () => (still() ? "" : "transition duration-150 ease-settle");
+export const drift = () => (still() ? "" : "transition duration-300 ease-settle");
+
+/** Makes `change` with every easing off: the new theme arrives as a whole under the iris, where
+ * colors easing each at its own pace would show dark cards on a light page on the way. */
+export function atOnce(change: () => void): void {
+  still.set(true);
+  change();
+  setTimeout(() => still.set(false), 100);
+}
 
 /** Critically damped or nearly so for what is structural, looser for what acknowledges a press. */
 export const spring = {
   /** Bars, gauges, digits: arrives without passing its mark. */
   glide: { stiffness: 210, damping: 29, mass: 1 },
-  /** A selection or a step flying to its new place: passes it by a hair. */
+  /** A selection or the next step moving to its new place: passes it by a hair. */
   fly: { stiffness: 380, damping: 31, mass: 1 },
   /** A card taking its place. */
   settle: { stiffness: 230, damping: 25, mass: 1 },
@@ -24,7 +38,7 @@ export const spring = {
 
 export type SpringName = keyof typeof spring;
 
-/** A layout change that glides, for `ref.animateLayout` and shared elements. */
+/** A layout change that glides, for `ref.animateLayout`. */
 export const glideLayout = { type: "spring", ...spring.fly } as const;
 
 /** Milliseconds between siblings arriving one after another, and how many of them wait. */

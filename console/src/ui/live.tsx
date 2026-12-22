@@ -3,7 +3,7 @@
 import { Animated, Canvas, type CanvasRenderingContext2D, computed, createAnimatedValue, Easing, effect, type MotionOptions, reduceMotion, Shader, signal, Text, token, View } from "nsh";
 import { clamp01 } from "../core/format";
 import { Band, Tick, type Tone } from "./controls";
-import { follow, spring, springTo } from "./motion";
+import { drift, follow, spring, springTo, tint } from "./motion";
 
 /** A progress bar whose fill springs to each new value and whose color eases. A negative value
  * is work of unknown length: a band of light sweeps along it. */
@@ -20,7 +20,7 @@ export function Gauge(props: { value: number; tone: Tone | "ram"; label: string 
       onLayout={(e) => width.set(e.bounds.size.width)}
     >
       <If when={props.value >= 0} else={<Band class="absolute inset-0" />}>
-        <View class={`h-full rounded-full transition-colors duration-300 ${fill()}`} style={{ width: width(), translate: [at.sub(1).mul(width()), 0] }} />
+        <View class={`h-full rounded-full ${tint()} ${fill()}`} style={{ width: width(), translate: [at.sub(1).mul(width()), 0] }} />
       </If>
     </View>
   );
@@ -104,11 +104,11 @@ function StageNode(props: { n: number; state: "done" | "on" | "failed" | "todo" 
       <If when={props.state === "on" && !reduceMotion()}>
         <View class="absolute inset-0 rounded-full bg-warning/40 animate-ping" style={{ animationDuration: 1600, animationFrameRate: 30 }} />
       </If>
-      <View class={`size-[22px] items-center justify-center rounded-full border-[1.5px] transition duration-300 ${ring()}`}>
+      <View class={`size-[22px] items-center justify-center rounded-full border-[1.5px] ${drift()} ${ring()}`}>
         <If
           when={props.state === "done"}
           else={
-            <Text class={`text-note font-semibold transition-colors duration-200 ${{ on: "text-warning", failed: "text-destructive", todo: "text-muted-foreground", done: "" }[props.state]}`}>
+            <Text class={`text-note font-semibold ${tint()} ${{ on: "text-warning", failed: "text-destructive", todo: "text-muted-foreground", done: "" }[props.state]}`}>
               {props.state === "failed" ? "!" : String(props.n)}
             </Text>
           }
@@ -126,35 +126,36 @@ function StageLine(props: { done: boolean; on: boolean }) {
   const width = signal(0);
   const at = follow(() => (props.done ? 1 : 0), "glide");
   return (
-    <View class="h-0.5 min-w-2.5 flex-1 overflow-hidden rounded-full bg-border-strong" onLayout={(e) => width.set(e.bounds.size.width)}>
+    <View class="h-0.5 overflow-hidden rounded-full bg-border-strong" onLayout={(e) => width.set(e.bounds.size.width)}>
       <View class="h-full rounded-full bg-success" style={{ width: width(), translate: [at.sub(1).mul(width()), 0] }} />
       <If when={props.on}><Band class="absolute inset-0" /></If>
     </View>
   );
 }
 
-/** A job's stages in a row: those done ticked, the one running ringed, the rest hollow. With
- * `failed`, the current stage is where the job stopped. */
+/** A job's stages in a row, each name under its node: those done ticked, the one running ringed,
+ * the rest hollow. With `failed`, the current stage is where the job stopped. */
 export function StageTrack(props: { names: readonly string[]; at: number; failed?: boolean }) {
   const state = (i: number) => (i < props.at ? "done" : i > props.at ? "todo" : props.failed ? "failed" : "on");
+  const last = (i: number) => i === props.names.length - 1;
   return (
-    <View class="flex-row items-center gap-2.5" accessible accessibilityLabel={`第 ${props.at + 1} 步，共 ${props.names.length} 步：${props.names[props.at]}`}>
+    <View class="flex-row items-start" accessible accessibilityLabel={`第 ${props.at + 1} 步，共 ${props.names.length} 步：${props.names[props.at]}`}>
       <Each of={props.names}>
         {(name, i) => (
-          <>
+          <View class={`gap-1.5 ${last(i()) ? "" : "flex-1"}`}>
             <View class="flex-row items-center gap-2">
               <StageNode n={i() + 1} state={state(i())} />
-              <Text
-                class={`text-body transition-colors duration-200 ${
-                  { done: "text-foreground", on: "font-semibold text-foreground", failed: "font-semibold text-destructive", todo: "text-muted-foreground" }[state(i())]}`}
-              >
-                {name()}
-              </Text>
+              <If when={!last(i())}>
+                <View class="mr-2 flex-1"><StageLine done={i() < props.at} on={i() === props.at && !props.failed} /></View>
+              </If>
             </View>
-            <If when={i() < props.names.length - 1}>
-              <StageLine done={i() < props.at} on={i() === props.at && !props.failed} />
-            </If>
-          </>
+            <Text
+              class={`text-note ${tint()} ${
+                { done: "text-foreground-2", on: "font-semibold text-foreground", failed: "font-semibold text-destructive", todo: "text-muted-foreground" }[state(i())]}`}
+            >
+              {name()}
+            </Text>
+          </View>
         )}
       </Each>
     </View>

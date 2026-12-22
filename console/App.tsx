@@ -20,19 +20,13 @@ function trayTip(c: Console): string {
   return `Colab-yoga · ${billing} · 余额 ${thousands(c.balance())} CU`;
 }
 
-function Running(props: { console: Console }) {
-  const c = props.console;
+/** The tray, and what brings the window back or ends the app. */
+function live(c: Console): void {
   const show = () => {
-    c.shown.set(true);
+    c.shown.set(true); // a window that opens comes to the front by itself
     Window.get("main")?.focus();
   };
-  const quit = () => {
-    // The runtime ends its processes with the app, and a wake cut off halfway may leave a GPU
-    // assigned with nobody keeping it.
-    if (!c.wake()) return Application.quit();
-    show();
-    c.askQuit(() => Application.quit());
-  };
+  const quit = () => void c.quit(() => Application.quit());
   Application.on("reopen", show); // a second launch, from the Start menu or a shortcut
   Application.on("quitRequest", quit);
   effect(() => {
@@ -57,24 +51,35 @@ function Running(props: { console: Console }) {
       ],
     });
   });
-  return (
-    <Window
-      id="main"
-      open={c.shown()}
-      onOpenChange={(e) => {
-        c.shown.set(e.open);
-        if (!e.open) void c.trayHint();
-      }}
-    >
-      <Store.Provider value={c}><Shell /></Store.Provider>
-    </Window>
-  );
 }
 
 const ready = signal<Console | null>(null);
 
 function App() {
-  return <If when={ready()}>{(c) => <Running console={c()} />}</If>;
+  effect(() => {
+    const c = ready();
+    if (c) live(c);
+  });
+  // Declared from the start and closed until there is something to show: a root that declares no
+  // window is given an empty one.
+  return (
+    <Window
+      id="main"
+      title="Colab-yoga"
+      // Here rather than in nsh.json, whose window settings hold for the first opening only.
+      defaultSize={{ width: 1360, height: 860 }}
+      minSize={{ width: 1000, height: 640 }}
+      defaultMode="maximized"
+      restoreBounds
+      open={ready()?.shown() ?? false}
+      onOpenChange={(e) => {
+        ready()?.shown.set(e.open);
+        if (!e.open) void ready()?.trayHint();
+      }}
+    >
+      {() => <Store.Provider value={ready()}><Shell /></Store.Provider>}
+    </Window>
+  );
 }
 
 mount(App);

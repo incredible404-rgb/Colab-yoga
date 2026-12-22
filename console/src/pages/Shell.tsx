@@ -1,9 +1,9 @@
-import { createMotion, effect, type JSX, reduceMotion, ScreenTransition, Scroll, type ScrollRef, setColorScheme, signal, Text, View } from "nsh";
+import { createMotion, effect, type JSX, reduceMotion, Scroll, type ScrollRef, setColorScheme, ShaderTransition, signal, Text, View } from "nsh";
 import { Dialog } from "nsh/base";
 import { useConsole } from "../context";
 import type { Toast } from "../store";
 import { Button } from "../ui/controls";
-import { follow, spring } from "../ui/motion";
+import { atOnce, follow, spring } from "../ui/motion";
 import { Connection } from "./Connection";
 import { Dashboard } from "./Dashboard";
 import { Nav } from "./Nav";
@@ -15,14 +15,18 @@ import { TopBar } from "./TopBar";
  * it is the sign-in page alone. */
 export function Shell() {
   const c = useConsole();
-  effect(() => setColorScheme(c.theme()));
+  effect(() => {
+    const theme = c.theme();
+    atOnce(() => setColorScheme(theme));
+  });
   return (
-    <View class="flex-1 bg-background">
-      <If when={c.signingIn()} else={<Main />}><SignIn /></If>
-      <Toasts />
-      <Ask />
-      <ScreenTransition source={IRIS} value={c.theme()} duration={reduceMotion() ? 0 : 620} />
-    </View>
+    <ShaderTransition class="flex-1" source={reduceMotion() ? undefined : IRIS} value={c.theme()} duration={reduceMotion() ? 0 : 640}>
+      <View class="flex-1 bg-background">
+        <If when={c.signingIn()} else={<Main />}><SignIn /></If>
+        <Toasts />
+        <Ask />
+      </View>
+    </ShaderTransition>
   );
 }
 
@@ -33,7 +37,7 @@ fn shade(uv: vec2f) -> vec4f {
   let origin = vec2f(247.0, nsh.size.y - 29.0);
   let p = uv * nsh.size;
   let far = distance(origin, vec2f(nsh.size.x, 0.0)) + 40.0;
-  let e = 1.0 - pow(1.0 - nsh.progress, 2.6);
+  let e = 1.0 - pow(1.0 - nsh.progress, 2.0);
   let d = distance(p, origin) - far * e;
   let inside = smoothstep(1.5, -1.5, d);
   let edge = exp(-pow(d / 26.0, 2.0)) * (1.0 - e) * 0.5;

@@ -86,6 +86,32 @@ describe("a session", () => {
   });
 });
 
+describe("grabbing a machine", () => {
+  test("asks until Colab gives one, says so, and goes on to deploy", async () => {
+    const app = await start("none");
+    await app.press(button("选择 GPU 型号"));
+    await app.press("role:menuitem[/^抢 G4/]");
+    await app.waitFor("正在抢 G4");
+    await app.waitFor("Colab：没有可用的后端（503）", { timeout: 10_000 });
+    await app.waitFor("label:4 次", { timeout: 10_000 });
+    await app.waitFor("正在唤醒 G4", { timeout: 10_000 });
+    expect((await seen(app)).notified).toEqual(["抢到 G4 了：第 4 次分到，已开始计费，正在部署服务端。"]);
+    await app.waitFor("实例已就绪，还没有模型", { timeout: 15_000 });
+    expect((await seen(app)).bridge).toContain("wake --gpu G4 --grab --stdin-cancel");
+  });
+  test("a failed wake offers it, and stopping is no failure", async () => {
+    const app = await start("scarce");
+    await app.press(button("唤醒 G4"));
+    await app.waitFor("唤醒失败", { timeout: 10_000 });
+    await app.press(button("抢 G4"));
+    await app.waitFor("label:3 次", { timeout: 10_000 });
+    await app.press(button("停止"));
+    await app.waitFor("已停止抢 G4，共试了 3 次");
+    expect(app.shows("还没有实例")).toBe(true);
+    expect((await seen(app)).notified.filter((n) => n.startsWith("抢到"))).toEqual([]);
+  });
+});
+
 describe("what cannot be used now", () => {
   test("does nothing when pressed and says why", async () => {
     const app = await start("none");

@@ -20,6 +20,8 @@ export interface Scene {
   /** What the runners' LOCAL_MCP_IP gives the server: whether it forwards the MCP here. */
   forwards: boolean;
   wakeError: string | null;
+  /** How many tries of a grab Colab refuses. */
+  refusals: number;
   slotsBusy: number;
   idleRemaining: number;
   updateTag: string;
@@ -34,7 +36,7 @@ const MODELS = {
 
 const base: Scene = {
   loggedIn: true, active: false, server: false, serving: null, runners: true, mcp: false, forwards: false,
-  wakeError: null, slotsBusy: 0, idleRemaining: 1500, updateTag: "", settings: {},
+  wakeError: null, refusals: 3, slotsBusy: 0, idleRemaining: 1500, updateTag: "", settings: {},
 };
 
 export const scenes = {
@@ -45,6 +47,7 @@ export const scenes = {
   urgent: { ...base, active: true, server: true, serving: "atlas-32b-q6", idleRemaining: 200 },
   lost: { ...base, active: true },
   wakeFails: { ...base, wakeError: "Colab 暂时没有可用的 G4，请稍后再试" },
+  scarce: { ...base, wakeError: "Colab 暂时没有可用的 G4，请稍后再试", refusals: 1000 },
   noRunners: { ...base, active: true, server: true, runners: false },
 } satisfies Record<string, Scene>;
 
@@ -213,30 +216,41 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       await wait(command === "stop_all" ? 1500 : 200);
       return answers[command as Exclude<BridgeCommand, "wake">](args);
     },
-    async wake(gpu, onLine) {
-      calls.bridge.push(`wake --gpu ${gpu}`);
-      const lines: [number, string][] = [
-        [500, "WAKE_LOG: 🔍 检查账号下已有的实例..."],
-        [900, `WAKE_LOG: 🚀 申请分配 ${gpu} 云端虚拟机...`],
-        [1600, `WAKE_LOG: ✅ 成功分配 ${gpu} 云端虚拟机！正在等待容器内核就绪...`],
-        [1800, "WAKE_LOG: 🔌 连接内核，检查连通性..."],
-        [1700, "WAKE_LOG: 📦 上传 colab_yoga_server.py 与模型清单..."],
-        [1600, "WAKE_LOG: 🔑 下发控制接口令牌..."],
-      ];
-      for (const [ms, line] of scene.wakeError ? lines.slice(0, 2) : lines) {
-        await wait(ms);
-        onLine(line);
-      }
-      await wait(1200);
-      if (scene.wakeError) {
-        onLine(`WAKE_ERROR: ${scene.wakeError}`);
-        throw new Error("bridge exited with 1");
-      }
-      Object.assign(scene, { active: true, server: true });
-      bootedAt = Date.now();
-      idleFrom = Date.now();
-      onLine(`WAKE_URL: ${URL}`);
-      await wait(700);
+    wake(gpu, grab, onLine) {
+      calls.bridge.push(`wake --gpu ${gpu}${grab ? " --grab --stdin-cancel" : ""}`);
+      let cancelled = false;
+      const run = async () => {
+        await wait(500);
+        onLine("WAKE_LOG: 🔍 检查账号下已有的实例...");
+        await wait(900);
+        for (let n = 1; grab && n <= scene.refusals; n++) {
+          onLine(`WAKE_GRAB: ${JSON.stringify({ attempt: n, waited_s: n * 2, next_s: 2, reason: "没有可用的后端（503）" })}`);
+          for (let ms = 0; ms < 2000 && !cancelled; ms += 100) await wait(100);
+          if (cancelled) throw new Error("bridge exited with 1");
+        }
+        const lines: [number, string][] = [
+          [0, `WAKE_LOG: 🚀 申请分配 ${gpu} 云端虚拟机...`],
+          [1600, `WAKE_LOG: ✅ 成功分配 ${gpu} 云端虚拟机！正在等待容器内核就绪...`],
+          [1800, "WAKE_LOG: 🔌 连接内核，检查连通性..."],
+          [1700, "WAKE_LOG: 📦 上传 colab_yoga_server.py 与模型清单..."],
+          [1600, "WAKE_LOG: 🔑 下发控制接口令牌..."],
+        ];
+        for (const [ms, line] of scene.wakeError ? lines.slice(0, 1) : lines) {
+          await wait(ms);
+          onLine(line);
+        }
+        await wait(1200);
+        if (scene.wakeError) {
+          onLine(`WAKE_ERROR: ${scene.wakeError}`);
+          throw new Error("bridge exited with 1");
+        }
+        Object.assign(scene, { active: true, server: true });
+        bootedAt = Date.now();
+        idleFrom = Date.now();
+        onLine(`WAKE_URL: ${URL}`);
+        await wait(700);
+      };
+      return { done: run(), cancel: () => (cancelled = true) };
     },
     magpie: async () => ({ installed: true, providerId: "colab", providerName: "Colab", off: false, gatewayUp: true, models: Object.values(MODELS).map((m) => m.alias) }),
     notify: (title, body) => void calls.notified.push(`${title}：${body}`),

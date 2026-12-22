@@ -172,11 +172,16 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
       return tagIn(r.headers.get("location") ?? "");
     },
     bridge,
-    wake: (gpu, onLine) =>
-      atRoot(() => new Promise<void>((resolve, reject) => {
-        // A wake takes a few minutes at most; past the limit the process is ended.
-        const run = shell(paths.appDir, bridgeWords("wake", ["--gpu", gpu]), 15 * 60_000);
-        const child = process.spawn(run.command, run.args, { ...run.options, lines: true });
+    wake(gpu, grab, onLine) {
+      let cancelled = false;
+      let cancel = () => {
+        cancelled = true; // before it has started
+      };
+      const done = atRoot(() => new Promise<void>((resolve, reject) => {
+        // A wake takes a few minutes at most; past the limit the process is ended. A grab takes
+        // as long as it takes, and is only ever asked to stop.
+        const run = shell(paths.appDir, bridgeWords("wake", ["--gpu", gpu, ...(grab ? ["--grab", "--stdin-cancel"] : [])]), grab ? undefined : 15 * 60_000);
+        const child = process.spawn(run.command, run.args, { ...run.options, lines: true, stdin: grab ? "pipe" : undefined });
         const line = (text: string) => {
           if (text.trim()) onLine(text.trim());
         };
@@ -184,7 +189,17 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
           if (exit.code === 0) resolve();
           else reject(new Error(exit.error ?? `bridge exited with ${exit.code ?? exit.signal}`));
         });
-      })),
+        if (grab) {
+          cancel = () => {
+            child.write("cancel\n");
+            child.end();
+            cancel = () => {};
+          };
+          if (cancelled) cancel();
+        }
+      }));
+      return { done, cancel: () => cancel() };
+    },
     async magpie(tsURL): Promise<MagpieProbe> {
       const file = await readFile(`${home}/.config/magpie/providers.json`);
       const provider = file && findProvider(file.text, tsURL);

@@ -24,7 +24,7 @@ export function Connection() {
 
 function Runtime() {
   const c = useConsole();
-  const label = () => (c.wake() ? "唤醒部署中…" : c.account().active > 0 ? "重新部署服务端" : "唤醒实例并部署");
+  const label = () => (c.wake()?.grab ? "抢机器中…" : c.wake() ? "唤醒部署中…" : c.account().active > 0 ? "重新部署服务端" : "唤醒实例并部署");
   return (
     <Card nth={1} title="云端实例" sub="机房由 Google 按空闲分配，不能指定">
       <View class="flex-row flex-wrap gap-x-8 gap-y-3">
@@ -36,8 +36,13 @@ function Runtime() {
         <Text class="text-note text-muted-foreground">唤醒时申请的 GPU</Text>
         <Segmented label="GPU 型号" value={c.gpu()} options={GPUS.map((g) => ({ value: g, label: g }))} onChange={c.setGpu} />
       </View>
-      <View class="flex-row">
+      <View class="flex-row gap-2">
         <Button label={label()} off={c.wake() ? "正在唤醒并部署" : wakeOff(c)} tip="已有实例时复用同一台机器，只重启服务端；:8081 上的模型不受影响" onPress={() => void c.startWake()} />
+        <If when={c.account().active === 0}>
+          <If when={c.wake()?.grab} else={<Button label={`抢 ${c.gpu()}`} off={c.wake() ? "正在唤醒并部署" : wakeOff(c)} tip="Colab 没有空机时一直重试，分到为止" onPress={() => void c.startGrab()} />}>
+            <Button kind="danger" label="停止抢机器" off={c.wake()?.grab?.stopping ? "正在停止…" : ""} onPress={c.stopGrab} />
+          </If>
+        </If>
       </View>
     </Card>
   );

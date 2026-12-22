@@ -40,6 +40,16 @@ export interface Wake {
   line: string;
   /** It reuses a runtime that was already assigned. */
   redeploying: boolean;
+  /** Set while it keeps asking for a machine Colab has none of; null once it has one. */
+  grab: Grab | null;
+}
+
+export interface Grab {
+  attempt: number;
+  reason: string;
+  /** When the next try is due. */
+  nextAt: number;
+  stopping: boolean;
 }
 
 export interface Toast {
@@ -443,6 +453,7 @@ export async function createConsole(host: Host) {
 
   const logout = () =>
     once("退出账号", async () => {
+      await endGrab();
       const m = await authCommand("auth_logout", [], "未知错误");
       flash(typeof m === "string" ? `退出账号失败：${m}` : "已退出 Google 账号");
       await refreshAccount();
@@ -567,44 +578,81 @@ export async function createConsole(host: Host) {
       }
     });
 
-  const startWake = () =>
+  let stopWake = () => {};
+  /** Stops a grab and waits until it has: the try in hand is answered first, up to 45 s. What
+   * gives a machine back must not run beside what is about to get one. */
+  const endGrab = async () => {
+    if (!wake()?.grab) return;
+    stopWake();
+    while (wake()?.grab) await new Promise((r) => setTimeout(r, 100));
+  };
+  const startWake = (grab = false) =>
     once("唤醒", async () => {
+      const wanted = gpu();
       batch(() => {
         now.set(Date.now());
-        wake.set({ startedAt: Date.now(), stage: 0, line: "", redeploying: account().active > 0 });
+        wake.set({
+          startedAt: Date.now(), stage: 0, line: "", redeploying: account().active > 0,
+          grab: grab ? { attempt: 1, reason: "", nextAt: 0, stopping: false } : null,
+        });
         wakeFailure.set(null);
       });
-      log(`开始唤醒 Colab ${gpu()} 实例并部署服务端…`);
+      log(grab ? `开始抢 Colab ${wanted}：分到为止` : `开始唤醒 Colab ${wanted} 实例并部署服务端…`);
       // A failed wake exits non-zero after printing WAKE_ERROR; the exit status then only
       // repeats what the user was already told.
       let reason = "";
+      let tries = 1;
+      let stopped = false;
+      const run = host.wake(wanted, grab, (line) => {
+        const e = readWakeLine(line);
+        if (e.kind === "url") {
+          setServerURL(e.url, false);
+          wake.update((w) => w && { ...w, grab: null, stage: WAKE_STAGES.length - 1, line: "云端服务已就绪" });
+          log("云端服务已就绪");
+        } else if (e.kind === "error") {
+          reason = e.reason;
+        } else if (e.kind === "grab") {
+          tries = e.at.attempt + 1;
+          if (e.at.attempt % 20 === 1) log(`第 ${e.at.attempt} 次没分到：${e.at.reason}`);
+          wake.update((w) => w && (w.grab ? { ...w, grab: { ...w.grab, attempt: tries, reason: e.at.reason, nextAt: Date.now() + e.at.next * 1000 } } : w));
+        } else {
+          log(e.line);
+          const shown = e.shown;
+          if (!shown) return;
+          const stage = Math.max(wake()?.stage ?? 0, wakeStageOf(shown));
+          if (wake()?.grab && stage > 0) notify(`抢到 ${wanted} 了`, `第 ${tries} 次分到，已开始计费，正在部署服务端。`);
+          wake.update((w) => w && { ...w, line: shown, stage, grab: stage > 0 ? null : w.grab });
+        }
+      });
+      stopWake = () => {
+        stopped = true;
+        wake.update((w) => w && w.grab && { ...w, grab: { ...w.grab, stopping: true } });
+        run.cancel();
+      };
       try {
-        await host.wake(gpu(), (line) => {
-          const e = readWakeLine(line);
-          if (e.kind === "url") {
-            setServerURL(e.url, false);
-            wake.update((w) => w && { ...w, stage: WAKE_STAGES.length - 1, line: "云端服务已就绪" });
-            log("云端服务已就绪");
-          } else if (e.kind === "error") {
-            reason = e.reason;
-          } else {
-            log(e.line);
-            const shown = e.shown;
-            if (shown) wake.update((w) => w && { ...w, line: shown, stage: Math.max(w.stage, wakeStageOf(shown)) });
-          }
-        });
+        await run.done;
         // Connect before the wake is called done, so the window goes from the wake's last stage
         // to the connected server without showing "no instance" in between.
         if (serverURL()) await pollStatus(serverURL());
       } catch (e) {
         reason ||= shortError(e);
       }
+      stopWake = () => {};
+      const ended = stopped && !connected();
       batch(() => {
-        if (reason) wakeFailure.set({ stage: wake()?.stage ?? 0, reason });
+        if (reason && !ended) wakeFailure.set({ stage: wake()?.stage ?? 0, reason });
         wake.set(null);
       });
-      if (reason) notify("唤醒失败", reason);
-      await Promise.all([refreshAccount(), ensureKeeper()]);
+      if (ended) {
+        flash(`已停止抢 ${wanted}，共试了 ${tries} 次`);
+        // The last try may have been answered with a machine after all; the bridge says so.
+        if (reason.includes("计费")) notify("抢机器已停止", reason);
+      } else if (reason) {
+        notify("唤醒失败", reason);
+      }
+      // Not waited for: another try pressed right away must not be taken for this one.
+      void refreshAccount();
+      void ensureKeeper();
     });
 
   /** Loads `id` on :8081, replacing whatever runs there (the server stops it first). */
@@ -630,6 +678,7 @@ export async function createConsole(host: Host) {
 
   const release = () =>
     once("释放", async () => {
+      await endGrab();
       releasing.set(true);
       log("正在释放全部云端实例…");
       const url = serverURL();
@@ -719,7 +768,7 @@ export async function createConsole(host: Host) {
     served, loadingModel, inferring, busy, idleRemaining, uptime, billingLive, officialRate, rate, balance, pending, signingIn,
     modelById, modelName,
     // actions
-    start, dropToast, startBinding, submitAuthCode, logout, refreshAccount, discover, startWake, loadModel, release, startMcp,
+    start, dropToast, startBinding, submitAuthCode, logout, refreshAccount, discover, startWake: () => startWake(), loadModel, release, startMcp,
     setServerURL: (url: string) => setServerURL(url, true),
     /** What loading another model costs: what stops, and how long it takes. */
     switchCost,
@@ -729,8 +778,21 @@ export async function createConsole(host: Host) {
       ask.set({ title: "释放全部 Colab 实例？", body: "会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。", yes: "释放", danger: true, run: () => void release() }),
     askLogout: () =>
       ask.set({ title: "退出 Google 账号？", body: "退出后查不到账本、也不能唤醒或释放实例；已在运行的实例会继续计费。", yes: "确认退出", danger: true, run: () => void logout() }),
-    askQuit: (quit: () => void) =>
-      ask.set({ title: "唤醒还没完成，仍要退出？", body: "退出会中断唤醒。已经申请到的 GPU 可能留在账号下继续计费，要重新打开 Colab-yoga 才能释放。", yes: "仍要退出", danger: true, run: quit }),
+    startGrab: () => startWake(true),
+    stopGrab: () => stopWake(),
+    /** Quits at once, unless a wake is running: a grab is stopped first, and a deployment, which
+     * the runtime would cut off with the app, is asked about. */
+    async quit(quit: () => void) {
+      if (!wake()) return quit();
+      if (wake()?.grab) {
+        shown.set(true);
+        toast("正在停止抢机器，停好就退出（最多 45 秒）");
+        await endGrab();
+        if (!wake()) return quit();
+      }
+      shown.set(true);
+      ask.set({ title: "唤醒还没完成，仍要退出？", body: "退出会中断唤醒。已经申请到的 GPU 可能留在账号下继续计费，要重新打开 Colab-yoga 才能释放。", yes: "仍要退出", danger: true, run: quit });
+    },
     touch: () => control("续时", "/api/touch", {}, "续时失败", () => flash("已续时：闲置倒计时重新开始")),
     unload: (id: string) => control("卸载", "/api/unload_model", { model_id: id }, "卸载失败", () => flash(`已卸载 ${modelName(id)}`)),
     setIdle(minutes: number) {

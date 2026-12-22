@@ -4,7 +4,7 @@ import { createMotion, Image, type ImageAsset, type JSX, reduceMotion, signal, T
 import { Button as BaseButton, Input as BaseInput, Popover, Tab, Tabs, Tooltip } from "nsh/base";
 import checkIcon from "../icons/check.svg";
 import chevronIcon from "../icons/chevron-down.svg";
-import { glideLayout, spring, sweepOf } from "./motion";
+import { feel, spring, sweepOf, tint } from "./motion";
 import { Swap } from "./text";
 
 /** A color role of theme.json. Written out as whole class names, which the bundler checks. */
@@ -42,23 +42,19 @@ export function hint(text: () => string | undefined, placement: "top" | "bottom"
 }
 
 // From loudest to quietest. ink is the one step that comes next and there is one of it on
-// screen; outline is what can be done besides; ghost is a tool; danger and warn say what a click
+// screen; next is the same over a face drawn behind it (the top bar's, which moves from step to
+// step); outline is what can be done besides; ghost is a tool; danger and warn say what a click
 // costs or how soon it is needed.
-export type ButtonKind = "ink" | "outline" | "ghost" | "danger" | "warn";
+export type ButtonKind = "ink" | "next" | "outline" | "ghost" | "danger" | "warn";
 
 const kinds: Record<ButtonKind, { box: string; text: string }> = {
-  ink: { box: "border-transparent hover:bg-primary-foreground/10", text: "text-primary-foreground" },
+  ink: { box: "border-transparent bg-primary hover:bg-primary-strong", text: "text-primary-foreground" },
+  next: { box: "border-transparent hover:bg-primary-foreground/10", text: "text-primary-foreground" },
   outline: { box: "border-border-strong hover:bg-raised", text: "text-foreground" },
   ghost: { box: "border-transparent hover:bg-raised", text: "text-foreground-2" },
   danger: { box: "border-destructive/55 hover:bg-destructive/14", text: "text-destructive" },
   warn: { box: "border-warning/55 bg-warning/14 hover:bg-warning/26", text: "text-warning" },
 };
-
-/** The filled face of the step that comes next. There is one on screen: as the session moves on
- * it flies from the button it leaves to the one it comes to. */
-export function NextStep() {
-  return <View class="absolute inset-0 rounded-(--radius) bg-primary pointer-events-none" sharedElement="next-step" sharedTransition={glideLayout} />;
-}
 
 export interface ButtonProps {
   label: string;
@@ -87,13 +83,12 @@ export function Button(props: ButtonProps) {
       accessibilityState={{ disabled: off() }}
       accessibilityDescription={props.off || undefined}
       tooltip={hint(() => props.off || props.tip)}
-      class={`flex-row items-center justify-center gap-1.5 rounded-(--radius) border transition duration-150 ease-settle focus-visible:ring-2 focus-visible:ring-ring ${
+      class={`flex-row items-center justify-center gap-1.5 rounded-(--radius) border ${feel()} focus-visible:ring-2 focus-visible:ring-ring ${
         props.small ? "h-7 px-3" : "h-[34px] px-4"} ${
         off() ? "border-transparent" : `${kind().box} active:scale-[0.96] motion-reduce:active:scale-100`} ${props.class ?? ""}`}
     >
-      <If when={props.kind === "ink" && !off()}><NextStep /></If>
       {props.children ?? (
-        <Text class={`font-semibold ${props.small ? "text-note" : "text-body"} transition-colors duration-200 ${off() ? "text-off" : kind().text}`}>
+        <Text class={`font-semibold ${props.small ? "text-note" : "text-body"} ${tint()} ${off() ? "text-off" : kind().text}`}>
           {props.label}
         </Text>
       )}
@@ -114,11 +109,11 @@ export function DoneStep(props: { label: string; tip: string }) {
 }
 
 /** Stands where a button will be while its job runs: nothing to click, and a band of light
- * travelling along its foot. */
-export function BusyStep(props: { label: string; small?: boolean }) {
+ * travelling along its foot. `bare` leaves its face to what is drawn behind it. */
+export function BusyStep(props: { label: string; small?: boolean; bare?: boolean }) {
   return (
     <View
-      class={`items-center justify-center overflow-hidden rounded-(--radius) bg-raised ${props.small ? "h-7 px-3" : "h-[34px] px-4"}`}
+      class={`items-center justify-center overflow-hidden rounded-(--radius) ${props.bare ? "" : "bg-raised"} ${props.small ? "h-7 px-3" : "h-[34px] px-4"}`}
       accessible
       accessibilityLabel={props.label}
       accessibilityState={{ busy: true }}
@@ -162,8 +157,8 @@ export function Dot(props: { tone: Tone; size?: number; pulse?: boolean }) {
       <If when={props.pulse && !reduceMotion()}>
         <View class={`absolute inset-0 rounded-full animate-ping ${toneBg[props.tone]}`} style={{ animationDuration: 1600, animationFrameRate: 30 }} />
       </If>
-      <View class={`absolute -inset-0.5 rounded-full transition-colors duration-200 ${toneWash[props.tone]}`} />
-      <View class={`size-full rounded-full transition-colors duration-200 ${toneBg[props.tone]}`} />
+      <View class={`absolute -inset-0.5 rounded-full ${tint()} ${toneWash[props.tone]}`} />
+      <View class={`size-full rounded-full ${tint()} ${toneBg[props.tone]}`} />
     </View>
   );
 }
@@ -171,8 +166,8 @@ export function Dot(props: { tone: Tone; size?: number; pulse?: boolean }) {
 /** A status badge: its tint eases to a new state's color and its word swaps. */
 export function Pill(props: { text: string; tone: Tone }) {
   return (
-    <View class={`shrink-0 rounded-full px-2.5 py-[3px] transition-colors duration-200 ${toneWash[props.tone]}`}>
-      <Swap text={props.text} class={`text-note font-semibold transition-colors duration-200 ${toneText[props.tone]}`} />
+    <View class={`shrink-0 rounded-full px-2.5 py-[3px] ${tint()} ${toneWash[props.tone]}`}>
+      <Swap text={props.text} class={`text-note font-semibold ${tint()} ${toneText[props.tone]}`} />
     </View>
   );
 }
@@ -200,7 +195,7 @@ export function Segmented<T extends string | number>(props: { label: string; val
             onPress={() => props.value !== o().value && props.onChange(o().value)}
             class="group rounded-md px-4 py-1.5 focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Text class="text-body text-foreground-2 transition-colors duration-150 group-hover:text-foreground group-selected:text-foreground">{o().label}</Text>
+            <Text class={`text-body text-foreground-2 ${tint()} group-hover:text-foreground group-selected:text-foreground`}>{o().label}</Text>
           </Tab>
         )}
       </Each>
@@ -227,7 +222,7 @@ export function Field(props: {
         placeholder={props.placeholder}
         masked={props.masked}
         accessibilityLabel={props.label}
-        class="h-[34px] rounded-(--radius) border border-input bg-raised px-3 font-mono text-body text-foreground transition-colors duration-150 placeholder:text-off hover:border-off focus:border-ring"
+        class={`h-[34px] rounded-(--radius) border border-input bg-raised px-3 font-mono text-body text-foreground ${tint()} placeholder:text-off hover:border-off focus:border-ring`}
       />
     </View>
   );

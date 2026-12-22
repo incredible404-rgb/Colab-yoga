@@ -85,6 +85,8 @@ describe("wake lines", () => {
   test("outcomes, progress, and what is for the log alone", () => {
     expect(readWakeLine("WAKE_URL: https://x.gradio.live")).toEqual({ kind: "url", url: "https://x.gradio.live" });
     expect(readWakeLine("WAKE_ERROR: 没有配额")).toEqual({ kind: "error", reason: "没有配额" });
+    expect(readWakeLine('WAKE_GRAB: {"attempt":3,"waited_s":12.5,"next_s":4,"reason":"没有空机"}')).toEqual(
+      { kind: "grab", at: { attempt: 3, waited: 12.5, next: 4, reason: "没有空机" } });
     expect(readWakeLine("Traceback (most recent call last):")).toEqual({ kind: "log", line: "Traceback (most recent call last):", shown: null });
   });
 });

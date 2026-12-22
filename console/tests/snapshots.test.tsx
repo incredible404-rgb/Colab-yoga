@@ -4,12 +4,13 @@
 import { open, test } from "nsh/test";
 import type { SceneName } from "./fakeHost";
 
-const views: { name: string; scene: SceneName; theme?: string; page?: string; width?: number; height?: number; ms?: number; press?: string[] }[] = [
+const views: { name: string; scene: SceneName; theme?: string; page?: string; width?: number; height?: number; ms?: number; press?: string[]; then?: string[]; after?: number }[] = [
   { name: "none-dark", scene: "none" },
   { name: "serving-dark", scene: "serving", ms: 60_000 },
   { name: "serving-light", scene: "serving", theme: "light", ms: 60_000 },
   { name: "empty-dark", scene: "empty" },
   { name: "waking-dark", scene: "none", press: ["role:button[唤醒 G4]"], ms: 5600 },
+  { name: "grab-dark", scene: "scarce", press: ["role:button[唤醒 G4]"], ms: 4000, then: ["role:button[抢 G4]"], after: 5500 },
   { name: "failed-dark", scene: "wakeFails", press: ["role:button[唤醒 G4]"], ms: 4000 },
   { name: "loading-light", scene: "empty", theme: "light", press: ["role:button[加载模型]", "role:button[加载上次使用]"], ms: 8000 },
   { name: "picker-dark", scene: "empty", press: ["role:button[加载模型]"] },
@@ -38,6 +39,8 @@ for (const v of views) {
       await app.clock!.runFor(400);
     }
     await app.clock!.runFor(v.ms ?? 1200);
+    for (const p of v.then ?? []) await app.press(p);
+    await app.clock!.runFor(v.after ?? 0);
     await picture();
   }, 90_000);
 }

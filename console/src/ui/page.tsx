@@ -2,7 +2,7 @@
 
 import { type JSX, Text, View } from "nsh";
 import { hint, type Tone, toneText } from "./controls";
-import { arrive } from "./motion";
+import { arrive, tint } from "./motion";
 import { Roll, Swap } from "./text";
 
 /** A page's title and subtitle, the first to arrive when the page shows. */
@@ -20,7 +20,7 @@ export function PageHeader(props: { title: string; sub: string }) {
 export function Card(props: { nth: number; title: string; sub: string; class?: string; badge?: JSX.Element; behind?: JSX.Element; children?: JSX.Element }) {
   return (
     <View class={props.class} style={arrive(props.nth)}>
-      <View class="flex-1 overflow-hidden rounded-(--radius-card) border border-border bg-card transition-colors duration-200 hover:border-border-strong">
+      <View class={`flex-1 overflow-hidden rounded-(--radius-card) border border-border bg-card ${tint()} hover:border-border-strong`}>
         {props.behind}
         <View class="gap-[18px] p-6">
           <View class="flex-row items-start gap-3">
@@ -51,8 +51,8 @@ export function Metric(props: { label: string; value: string; sub?: string; tip?
   return (
     <View class="gap-[3px]" tooltip={hint(() => props.tip)}>
       <Text class="text-note text-muted-foreground">{props.label}</Text>
-      <If when={props.words} else={<Roll text={props.value} line={size().line} down={props.down} class={`${size().class} transition-colors duration-200 ${color()}`} />}>
-        <View class="justify-center" style={{ minHeight: size().line }}><Swap text={props.value} class={`text-lead transition-colors duration-200 ${color()}`} /></View>
+      <If when={props.words} else={<Roll text={props.value} line={size().line} down={props.down} class={`${size().class} ${tint()} ${color()}`} />}>
+        <View class="justify-center" style={{ minHeight: size().line }}><Swap text={props.value} class={`text-lead ${tint()} ${color()}`} /></View>
       </If>
       <If when={props.sub}><Text class="text-note text-muted-foreground">{props.sub}</Text></If>
     </View>
