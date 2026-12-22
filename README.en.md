@@ -19,6 +19,7 @@ The model runtime itself (`colab_kernel` startup script, model catalog, Chinese 
 ## Implemented features
 
 - GPU and models: wake, load and switch models, extend, release, independent keepalive, and idle shutdown.
+- Expiring compute units: the balance is kept by arrival, and the bill card shows how much expires first, on which day, and the daily use that wastes none. Colab reports no such breakdown; it is worked out from "90 days from arrival, soonest to expire is used first". Units that were there before the console only have a latest day; 每一批 (every lot) on the card gives the command to say when they arrived.
 - Status and usage: balance, burn rate, VRAM, inference slots, and connectivity for web chat, API, Magpie, and local MCP.
 - Local MCP: automatic start on wake, recovery checks every 60 seconds while a GPU session is active, and safe shutdown when the last session ends.
 - Manual fallback: the MCP card's **Start** button also works with no GPU. It runs in the background, prevents duplicate clicks, and shows failures with a retry action, using the existing components and motion.

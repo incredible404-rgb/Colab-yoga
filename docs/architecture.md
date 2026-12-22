@@ -44,7 +44,7 @@ or a `site-packages\` that already matches the lock is left alone. Bumping Pytho
 the URL and hash in `install.py`; bumping a package means changing `bridge/requirements.txt`.
 
 Config and state: `%LOCALAPPDATA%\Colab-yoga\settings.json`, `keeper.json`, `ledger.json` (the
-official balance as read, below), `server_token.json` (the control token below; per user, never
+official balance as read, below), `credits.json` (which units expire when, below), `server_token.json` (the control token below; per user, never
 in the repo or a package).
 
 Runner scripts (with real keys, never committed or packaged): `colab_kernel_runners.json`, where
@@ -272,3 +272,27 @@ therefore shows what the ledger deducted, not uptime × rate:
 - When a colab_keepalive.py daemon covers the runtime the keeper exits after 20 min (above),
   and the ledger is read by the console's account poll instead (every 40 s with the window
   shown, 80 s from the tray), so settlement times are coarser.
+
+### Which units expire first
+
+Units expire 90 days after they arrive, but `ccu-info` and the plan page give only the total. So
+`auth_status` folds each balance it reads into lots (`bridge/credit_lots.py`, kept in
+`credits.json` by a hash of the account's email) and returns them as `credits`, soonest to expire
+first. The keeper does not: it cannot tell whose balance it reads after an account switch.
+
+- A rise is a lot that arrived since the reading before, so its expiry is counted from that
+  reading: the earliest it can be, shown as "最早" when the two readings are over a day apart. A
+  rise of 1 CU or less corrects the newest lot.
+- A drop comes off the lot that expires first. Colab does not document its order; this is an
+  assumption, and the console says so.
+- What was there at the first reading is one lot with only a latest expiry ("最晚"). `credits --lot
+  2026-01-31=500 --lot …` replaces the guess: name every arrival since the oldest one; the balance
+  is what is left of the newest, and anything beyond them came earlier. Until then the card gives no
+  daily figure and "每一批" offers the command.
+- The lots always add up to the balance. Use between two readings that also hold an arrival makes
+  that lot smaller than what was granted and leaves the difference on older ones. When such a lot is
+  over (2 days past the last day it can live) and its units are still there, they go to the next lot;
+  if no reading was taken for over a day around its expiry, they are an arrival that hid it, dated
+  from the last reading before.
+- The bill card's daily figure is the largest of (this lot and all before it) ÷ (days to its
+  expiry), over the lots there are now; later arrivals are not in it.

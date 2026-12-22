@@ -24,6 +24,7 @@ type Account struct {
 	Active   int
 	Endpoint string
 	Accel    string
+	Credits  []CreditLot // soonest to expire first
 }
 
 const histLen = 48
@@ -618,6 +619,7 @@ func parseAccount(m map[string]any) (Account, string) {
 	acct.Balance = num(m, "paid_balance", 0)
 	acct.Burn = num(m, "burn_rate_hourly", 0)
 	acct.Active = int(num(m, "active_assignments", 0))
+	acct.Credits = readCredits(m)
 	if ss, ok := m["sessions"].([]any); ok && len(ss) > 0 {
 		if s0, ok := ss[0].(map[string]any); ok {
 			acct.Endpoint, _ = s0["endpoint"].(string)
