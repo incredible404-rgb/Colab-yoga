@@ -15,16 +15,16 @@ var gpuChoices = []string{"G4", "H100", "A100", "L4", "T4"}
 // sizes; the bridge asks for the larger first.)
 var gpuOptions = []option{{"G4", "96 GB"}, {"H100", "80 GB"}, {"A100", "40 / 80 GB"}, {"L4", "24 GB"}, {"T4", "16 GB"}}
 
-var idleChoices = []int{15, 30, 60, 0}
+var idleChoices = []int{15, 30, 60}
 
 // connectionPage is what is set up now and then: the runtime, where its server is, when
 // it is released, and the addresses of the ways in. The steps of a session (wake, load,
 // chat, release) are in the top bar and the account at the foot of the left rail.
 func (a *App) connectionPage() {
-	a.pageHeader("连接", is("云端实例、服务地址、自动释放和接入地址。"))
+	a.pageHeader("连接", is("云端实例、GPU 留多久、服务地址和接入地址。"))
 	a.runtimeCard()
+	a.keepCard()
 	a.serverCard()
-	a.idleCard()
 	a.urlsCard()
 }
 
@@ -44,7 +44,7 @@ var (
 // choice is a labeled row of options of which one is chosen: at reads which from the state,
 // and choose hears of the user choosing another.
 func (a *App) choice(label string, options []option, at func() int, choose func(int)) {
-	sel := ui.NewSignal(at())
+	sel := ui.NewSignal(ui.Untrack(at))
 	ui.Watch(a.follow(at), func(i, _ int) { sel.Set(i) })
 	glide := ui.Animate(&ui.Transition{Match: choiceGlide{label}, Animation: springPop, Position: true, Size: true, Colors: true})
 	parts := ui.SegmentedBase(sel)
@@ -111,7 +111,7 @@ func (a *App) runtimeCard() {
 				case a.waking:
 					return "正在唤醒并部署"
 				}
-				return a.wakeOff()
+				return a.redeployOff()
 			}, tip: is("已有实例时复用同一台机器，只重启服务端；:8081 上的模型不受影响"), do: a.wake})
 			ui.Show(a.follow(func() bool { return a.grab != nil }), func() { a.stopGrabButton() }, func() {
 				a.grabButton(func() string { return "抢 " + a.gpu })
@@ -121,7 +121,7 @@ func (a *App) runtimeCard() {
 }
 
 func (a *App) serverCard() {
-	card(2, "服务地址", "云端服务端的公网地址；丢了会自动从云端找回", nil, func() {
+	card(3, "服务地址", "云端服务端的公网地址；丢了会自动从云端找回", nil, func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.TextInput(a.urlDraft).Placeholder("https://xxxx.gradio.live（留空点「找回」）").
 				OnSubmit(a.on(func() { a.setServerURL(a.urlDraft.Peek(), true) })).
@@ -155,20 +155,7 @@ func (a *App) serverCard() {
 			a.statusDot(func() s.Color { col, _ := state(); return col }, 7, func() bool { return a.discovering })
 			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2).ContentTransition(crossfade)
 		})
-	})
-}
-
-func (a *App) idleCard() {
-	card(3, "自动释放", "闲置这么久没人用就释放实例，网页 / Magpie / MCP 的对话都算在用", nil, func() {
-		a.choice("自动释放", []option{{name: "15 分钟"}, {name: "30 分钟"}, {name: "60 分钟"}, {name: "关闭"}}, func() int {
-			if i := slices.Index(idleChoices, a.idleMin); i >= 0 {
-				return i
-			}
-			return 1
-		}, func(i int) { a.setIdle(idleChoices[i]) })
-		ui.Show(a.follow(func() bool { return a.idleMin == 0 }), func() {
-			words("关闭后会一直计费直到你手动释放（后台保活最多撑 24 小时）。", 13, pal.Warning, rowMotion)
-		})
+		a.serverVersionRow()
 	})
 }
 

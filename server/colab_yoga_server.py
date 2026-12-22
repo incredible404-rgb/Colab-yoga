@@ -28,7 +28,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.3.0"
 SERVER_PORT = 7860
 RUNNERS_FILE = "/content/colab_kernel_runners.json"
 APP_LOG = "/var/colab/app.log"
@@ -37,6 +37,26 @@ URL_MARKER = "COLAB_YOGA_URL="
 BOOT_TIME = time.time()
 LAST_ACTIVE_TIME = time.time()
 IDLE_TIMEOUT_MINUTES = 30  # 0 turns the auto-release off
+IDLE_FILE = "/content/colab_yoga_idle"  # what it is set to, so that a server started anew keeps to it
+
+
+def load_idle_setting() -> None:
+    global IDLE_TIMEOUT_MINUTES
+    try:
+        with open(IDLE_FILE, "r", encoding="utf-8") as f:
+            IDLE_TIMEOUT_MINUTES = max(0, int(f.read().strip()))
+    except (OSError, ValueError):
+        pass
+
+
+def save_idle_setting() -> None:
+    try:
+        with open(IDLE_FILE, "w", encoding="utf-8") as f:
+            f.write(str(IDLE_TIMEOUT_MINUTES))
+    except OSError:
+        pass
+
+
 CONTEXT_LENGTH = 262144  # what the console asked for (the runner scripts fix 256K per slot)
 
 # Control API bearer token (see docs/architecture.md, "Control token"). The wake uploads it to
@@ -1300,6 +1320,7 @@ def create_app() -> FastAPI:
     def api_health():
         return {
             "ok": True,
+            "idle_seconds": int(max(0.0, time.time() - LAST_ACTIVE_TIME)),
             "idle_timeout_minutes": IDLE_TIMEOUT_MINUTES,
             "idle_remaining_seconds": idle_remaining_seconds(),
             "is_downloading": TASK_STATE["is_downloading"],
@@ -1339,6 +1360,7 @@ def create_app() -> FastAPI:
     def api_config_idle(req: IdleConfigRequest):
         global IDLE_TIMEOUT_MINUTES
         IDLE_TIMEOUT_MINUTES = max(0, req.idle_timeout_minutes)
+        save_idle_setting()
         touch_activity()
         return get_status()
 
@@ -1391,6 +1413,7 @@ def _publish_tunnel() -> None:
 def main() -> None:
     install_console_mirror()
     load_api_token()  # before the port opens: no request is ever served without one
+    load_idle_setting()
     print(f"Colab-yoga server {SERVER_VERSION} 启动中 (port {SERVER_PORT})，控制接口需要 Bearer 令牌", flush=True)
     # llama-server and the MCP forwarder are deliberately left to run on their own.
     threading.Thread(target=_idle_watchdog_loop, daemon=True).start()

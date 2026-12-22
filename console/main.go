@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -28,13 +29,21 @@ func main() {
 	app.live = true
 	app.setVersion(mygo.App.Version())
 	writeInstallAnchor(app.paths) // only the real start: tests build Paths of their own
-	mygo.App.OnSecondInstance(func([]string, string) { app.showWindow() })
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		if slices.Contains(args, backgroundFlag) { // the keeper has a reminder, and here is who shows it
+			go app.ensureKeeper()
+			return
+		}
+		app.showWindow()
+	})
 	mygo.App.OnActivate(func(bool) { app.showWindow() })
 	// Registering a listener keeps the app running in the tray when the window closes.
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.WhenReady(func() {
 		app.makeTray()
-		app.showWindow()
+		if !slices.Contains(os.Args, backgroundFlag) {
+			app.showWindow()
+		}
 		go app.run()
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -57,7 +66,7 @@ func (a *App) makeTray() {
 			a.askRelease.Set(true)
 		}),
 		mygo.Separator(),
-		item("退出（GPU 由后台保活照常管理）", func() { mygo.App.Quit() }),
+		item("退出", a.quit),
 	})
 	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: trayIcon, ToolTip: a.name(), Menu: menu})
 	if err != nil {

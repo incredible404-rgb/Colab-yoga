@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 func hideWindow(cmd *exec.Cmd) {}
@@ -32,3 +33,6 @@ func pidAlive(pid int) bool {
 }
 
 func trimWorkingSet() {}
+
+// pidStarted is not looked up here: the zero time says so.
+func pidStarted(int) time.Time { return time.Time{} }

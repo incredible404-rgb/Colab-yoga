@@ -13,7 +13,7 @@ Division of labour with **colab-gpu-llm-service**: that project owns the kernel 
 
 ## Money gate
 
-Waking a runtime starts billing; switching models interrupts live chats; releasing ends every chat on it; `config_idle` with `idle_timeout_minutes: 0` turns the automatic release off, so the runtime bills until someone releases it. Before `wake`, `stop_all`, `load_model`, `unload_model`, `disconnect` or `config_idle`, state the action and its cost or effect to the user and wait for a clear yes. Reads (`auth_status`, `discover_url`, `GET /api/status`) and `touch` need no confirmation.
+Waking a runtime starts billing; switching models interrupts live chats; releasing ends every chat on it; `keep hold` turns the automatic release off, so the runtime bills until someone releases it. Before `wake`, `stop_all`, `load_model`, `unload_model`, `disconnect`, `keep` or `config_idle`, state the action and its cost or effect to the user and wait for a clear yes. Reads (`auth_status`, `discover_url`, `GET /api/status`) and `touch` need no confirmation.
 
 ## Install
 
@@ -43,6 +43,7 @@ The console does the same with a button: its sign-in page when no account is bou
 | Add a model from a Hugging Face link | `model_inspect <link>`, then `model_add <link> --choice=<id>` | `choices[]` with `fits` and `context`, `recommended`; then `slug`, `name`. Starts and downloads nothing |
 | Take such a model off the list | `model_remove <slug>` | `ok` |
 | Give a running instance the new list, before loading an added model | `push_runners` | `state`: `sent`, or `idle` without an instance |
+| How long the machine is kept | `keep idle --minutes=30`, `keep until --until=<unix time>` or `keep hold --cap=<CU>`, with `--endpoint=<sessions[].endpoint>`; without it, for the next machine | `ok`, `choice`. `hold` never releases (money gate); `--cap` only reminds |
 | Find a lost server URL and token | `discover_url` | `url`, `app_alive`, `token_saved` |
 | Release every runtime (money gate) | `stop_all` | `active_assignments` back to 0, `burn_rate_hourly` 0 |
 

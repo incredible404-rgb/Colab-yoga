@@ -5,6 +5,7 @@ package main
 import (
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 const (
@@ -51,6 +52,20 @@ func pidAlive(pid int) bool {
 		return false
 	}
 	return code == stillActive
+}
+
+// pidStarted is when the process began; zero when that is not to be had.
+func pidStarted(pid int) time.Time {
+	h, err := syscall.OpenProcess(0x1000, false, uint32(pid))
+	if err != nil {
+		return time.Time{}
+	}
+	defer syscall.CloseHandle(h)
+	var created, exited, kernel, user syscall.Filetime
+	if syscall.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil {
+		return time.Time{}
+	}
+	return time.Unix(0, created.Nanoseconds())
 }
 
 var procSetProcessWorkingSetSize = syscall.NewLazyDLL("kernel32.dll").NewProc("SetProcessWorkingSetSize")

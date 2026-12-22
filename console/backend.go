@@ -37,6 +37,8 @@ type Paths struct {
 	ConfigDir string // %LOCALAPPDATA%\Colab-yoga
 	Settings  string
 	Keeper    string
+	Keep      string // how long each machine is kept (keep.go)
+	Reminders string // what the keeper has to say
 	Ledger    string // the official balance as the keeper samples it (colab_yoga_bridge.py ledger_observe)
 	Token     string // the server's control token, written by the bridge (wake, discover_url)
 	// Runner scripts with real keys, exported by colab-gpu-llm-service's colab_kernel.py.
@@ -122,6 +124,8 @@ func pathsForOS(goos, local, appDir string) Paths {
 		ConfigDir: cfg,
 		Settings:  filepath.Join(cfg, "settings.json"),
 		Keeper:    filepath.Join(cfg, "keeper.json"),
+		Keep:      filepath.Join(cfg, "keep.json"),
+		Reminders: filepath.Join(cfg, "reminders.json"),
 		Ledger:    filepath.Join(cfg, "ledger.json"),
 		Token:     filepath.Join(cfg, "server_token.json"),
 		Runners:   runnersCandidates(local, appDir, cfg),
@@ -488,6 +492,7 @@ type Keeper struct {
 	Beats      int
 	LastBeat   time.Time
 	ExitReason string
+	Rev        int // which rules it follows
 }
 
 func readKeeper(path string) Keeper {
@@ -496,11 +501,16 @@ func readKeeper(path string) Keeper {
 	if err != nil || json.Unmarshal(b, &m) != nil {
 		return Keeper{}
 	}
-	k := Keeper{Beats: int(num(m, "beats", 0)), ExitReason: str(m, "exit_reason", "")}
+	k := Keeper{Beats: int(num(m, "beats", 0)), ExitReason: str(m, "exit_reason", ""), Rev: int(num(m, "rev", 1))}
 	if ts := num(m, "last_beat_ts", 0); ts > 0 {
 		k.LastBeat = time.Unix(int64(ts), 0)
 	}
-	k.Alive = k.ExitReason == "" && pidAlive(int(num(m, "pid", 0)))
+	pid := int(num(m, "pid", 0))
+	k.Alive = k.ExitReason == "" && pidAlive(pid)
+	if began := pidStarted(pid); k.Alive && !began.IsZero() && num(m, "started", 0) > 0 {
+		// After a restart of the PC the number may be another program's.
+		k.Alive = began.Sub(time.Unix(int64(num(m, "started", 0)), 0)).Abs() < 2*time.Minute
+	}
 	return k
 }
 

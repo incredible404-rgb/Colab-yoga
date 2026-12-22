@@ -53,6 +53,13 @@ func (a *App) grabRow(won *ui.Signal[bool]) {
 				}
 				return grabHint
 			}), 12, pal.Text3, s.Pretty(true))
+			// It may come while nobody looks: what happens to it then is settled now.
+			ui.Show(a.follow(func() bool { return a.grab != nil && !a.grab.stopping }), func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					words(a.follow(func() string { return "抢到后：" + a.keepText() }), 12, pal.Text2, s.FontWeight(600), s.Pretty(true))
+					a.button("改", button{look: is(ghost), do: func() { a.page = "connection" }}, s.Padding(2, 8), s.FontSize(12)).Label("改抢到后留多久")
+				})
+			})
 		})
 	})
 }

@@ -53,8 +53,17 @@ func TestAWindowFollowsTheState(t *testing.T) {
 			a.pickOpen.Set(true)
 		}},
 		{"never released, an update, logs", func(a *App) {
-			a.idleMin, a.status.IdleTimeoutMin, a.updateTag, a.logsOpen, a.logs = 0, 0, "v9.9.9", true, []string{"one", "two", "one"}
+			a.status.IdleTimeoutMin, a.updateTag, a.logsOpen, a.logs = 0, "v9.9.9", true, []string{"one", "two", "one"}
 		}},
+		{"held, past the line", func(a *App) {
+			a.keep.Machines[a.machine()] = keepChoice{Mode: keepHold, Cap: 150}
+			a.reminder = reminder{ID: 1, Endpoint: a.machine(), Kind: "cap", Title: "已超过提醒线", Body: "已花 163 CU"}
+			a.serverHere, a.status.ServerVersion = "1.3.0", "1.2.0"
+		}},
+		{"kept until", func(a *App) {
+			a.keep.Machines[a.machine()] = keepChoice{Mode: keepUntil, Until: a.now().Add(3 * time.Hour), SetAt: a.now()}
+		}},
+		{"the next one held", func(a *App) { stateGrabbing(a); a.acct.Endpoint = ""; a.keep.Next = keepChoice{Mode: keepHold} }},
 		{"a newer balance from the ledger", func(a *App) {
 			a.ledger = Ledger{Balance: 2700, CheckedAt: a.now(), Active: 1, OfficialRate: 10.05, PollEvery: 15 * time.Second}
 		}},
@@ -94,6 +103,7 @@ func takeState(to, from *App) {
 	to.mcpStarting, to.mcpStartErr, to.switching, to.switchAt = from.mcpStarting, from.mcpStartErr, from.switching, from.switchAt
 	to.discovering, to.releasing, to.binding, to.authBusy = from.discovering, from.releasing, from.binding, from.authBusy
 	to.updateTag = from.updateTag
+	to.keep, to.reminder, to.serverHere = from.keep, from.reminder, from.serverHere
 	to.tsURL.Set(from.tsURL.Peek())
 	to.mcpRoot.Set(from.mcpRoot.Peek())
 	to.pickOpen.Set(from.pickOpen.Peek())
