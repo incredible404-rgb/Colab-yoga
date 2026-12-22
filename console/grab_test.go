@@ -73,6 +73,9 @@ func TestGrabFromTheMenuAndTheConnectionPage(t *testing.T) {
 	if err := tt.Click("抢 A100"); err != nil || b.grab == nil || b.grab.gpu != "A100" {
 		t.Fatalf("the connection page must start a grab: %v, grab=%+v", err, b.grab)
 	}
+	if tt.Frame(); hasTextPart(tt, "部署中") {
+		t.Errorf("with no machine yet nothing is being deployed; texts %q", tt.Texts())
+	}
 }
 
 func TestGrabNeedsAnAccountAndNoMachineAtHand(t *testing.T) {
