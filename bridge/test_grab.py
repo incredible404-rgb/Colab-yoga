@@ -59,6 +59,8 @@ class GrabTests(unittest.TestCase):
         self.assignments: list = []
         self.sessions: dict = {}
         self.added: list = []
+        self.mine = None  # what the notebook of the grab has, when asked without asking for one
+        self.unassign_fails = 0
 
         def assign(notebook, variant=None, accelerator=None, shape=None):
             self.asked.append({"at": self.clock.now, "notebook": notebook, "accelerator": accelerator, "shape": shape})
@@ -70,9 +72,20 @@ class GrabTests(unittest.TestCase):
                 raise answer
             return answer
 
+        def look(notebook, *_):
+            if isinstance(self.mine, Exception):
+                raise self.mine
+            return self.mine
+
+        def unassign(endpoint):
+            if self.unassign_fails:
+                self.unassign_fails -= 1
+                raise requests.exceptions.ConnectionError("offline")
+            self.unassigned.append(endpoint)
+
         state = types.SimpleNamespace(
             sync_sessions=lambda: (dict(self.sessions), list(self.assignments)),
-            client=types.SimpleNamespace(assign=assign, unassign=self.unassigned.append),
+            client=types.SimpleNamespace(assign=assign, unassign=unassign, _get_assignment=look),
             prune_session=lambda name: None,
             store=types.SimpleNamespace(add=self.added.append, list=lambda: list(self.sessions.values())),
             history=None,
@@ -95,8 +108,7 @@ class GrabTests(unittest.TestCase):
 
     @staticmethod
     def machine(endpoint: str = "new"):
-        return types.SimpleNamespace(endpoint=endpoint, runtime_proxy_info=types.SimpleNamespace(
-            token="t", url="u", expires_at=lambda: None))
+        return cb.Assignment(endpoint=endpoint, runtimeProxyInfo={"token": "t", "tokenExpiresInSeconds": 60, "url": "u"})
 
     def wake(self, gpu: str = "G4") -> str:
         out = io.StringIO()
@@ -173,16 +185,77 @@ class GrabTests(unittest.TestCase):
         self.assertIn("WAKE_ERROR: 已停止抢机器", out)
         self.assertFalse(self.ok)
 
-    def test_stopping_after_a_lost_answer_says_what_is_billing(self) -> None:
-        def lost():
+    def lost_yes(self, stop: bool = False):
+        """A request Colab said yes to, whose answer never came."""
+        def answer():
+            if stop:
+                self.cancel.set()
+            self.mine = self.machine("lost")
+            self.assignments = [types.SimpleNamespace(endpoint="lost")]
+            self.answers = [self.mine]  # the same notebook finds it
+            return requests.exceptions.ReadTimeout("lost")
+        return answer
+
+    def test_a_lost_yes_is_used_and_never_taken_for_someone_elses(self) -> None:
+        for refusals in range(6):
+            with self.subTest(refusals=refusals):
+                self.assignments, self.mine, self.unassigned[:] = [], None, []
+                self.answers = [refused(503)] * refusals + [self.lost_yes()]
+                out = self.wake()
+                self.assertIn("成功分配 G4", out)
+                self.assertNotIn("别处开的", out)
+
+    def test_stopping_after_a_lost_yes_gives_it_back(self) -> None:
+        self.answers = [self.lost_yes(stop=True)]
+        out = self.wake()
+        self.assertEqual(self.unassigned, ["lost"])
+        self.assertIn("WAKE_ERROR: 已停止抢机器", out)
+
+    def test_an_error_that_ends_it_still_finds_the_lost_yes(self) -> None:
+        def then_signed_out():
+            self.lost_yes()()
+            self.answers = [refused(401)]
+            return requests.exceptions.ChunkedEncodingError("cut")
+
+        self.answers = [then_signed_out]
+        self.assertIn("成功分配 G4", self.wake())
+
+    def test_says_so_when_it_cannot_tell(self) -> None:
+        def offline():
             self.cancel.set()
-            self.assignments = [types.SimpleNamespace(endpoint="maybe ours")]
+            self.mine = requests.exceptions.ConnectionError("offline")
             return requests.exceptions.ReadTimeout("lost")
 
-        self.answers = [lost]
-        out = self.wake()
-        self.assertIn("有一台实例在计费", out)
-        self.assertEqual(self.unassigned, [])  # it may as well be one opened in the browser
+        self.answers = [offline]
+        self.assertIn("没收到回音", self.wake())
+
+    def test_giving_back_is_tried_again_and_a_failure_is_said(self) -> None:
+        def stop():
+            self.cancel.set()
+            return self.machine("late")
+
+        for fails, released in ((2, ["late"]), (3, [])):
+            with self.subTest(fails=fails):
+                self.cancel.clear()
+                self.unassigned[:] = []
+                self.unassign_fails, self.answers = fails, [stop]
+                out = self.wake()
+                self.assertEqual(self.unassigned, released)
+                self.assertEqual("还在计费，请点「释放」" in out.splitlines()[-1], not released)
+
+    def test_an_absurd_retry_after_is_not_waited_out(self) -> None:
+        self.answers = [refused(429, {"Retry-After": "86400"}), self.machine()]
+        self.wake()
+        self.assertEqual(self.clock.waits, [cb.GRAB_LONGEST_WAIT_S])
+
+    def test_a_reader_that_went_stops_it(self) -> None:
+        class Broken(io.StringIO):
+            def write(self, _):
+                raise BrokenPipeError()
+
+        out = cb._Unheard(Broken(), self.cancel)
+        out.write("x")
+        self.assertTrue(self.cancel.is_set())
 
     def test_never_gives_up_the_machine_at_hand(self) -> None:
         proxy = types.SimpleNamespace(token="t", url="u", expires_at=lambda: None)
@@ -259,7 +332,7 @@ def assign(*a, **k):
     time.sleep(1.5)
     return types.SimpleNamespace(endpoint='late', runtime_proxy_info=types.SimpleNamespace(token='t', url='u', expires_at=lambda: None))
 cb.state = types.SimpleNamespace(sync_sessions=lambda: ({}, []), prune_session=lambda n: None,
-    client=types.SimpleNamespace(assign=assign, unassign=lambda ep: open(gone, 'w').write(ep)),
+    client=types.SimpleNamespace(assign=assign, unassign=lambda ep: open(gone, 'w').write(ep), _get_assignment=lambda *a: None),
     store=types.SimpleNamespace(add=lambda s: None, list=lambda: []), history=None)
 cb.SessionState = lambda **k: types.SimpleNamespace(**k)
 cb._has_valid_token = lambda: True
