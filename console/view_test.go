@@ -425,6 +425,36 @@ func TestSnapshots(t *testing.T) {
 			stateIdle(a)
 			a.mcpStarting = true
 		}},
+		{"groups_folded_dark_1440", 1440, 900, func(a *App) {
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.folded = map[string]bool{"zai-org/glm-5.3-flash": true}
+		}},
+		{"groups_folded_active_dark_1440", 1440, 900, func(a *App) {
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+			a.folded = map[string]bool{"qwen/qwen4-35b-a3b": true, "zai-org/glm-5.3-flash": true}
+		}},
+		{"groups_folded_active_light_1440", 1440, 900, func(a *App) {
+			a.themeName = "light"
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+			a.folded = map[string]bool{"qwen/qwen4-35b-a3b": true}
+		}},
 	}
 	for _, s := range shots {
 		a := fakeApp(t)
@@ -644,6 +674,22 @@ func TestMotionSnapshots(t *testing.T) {
 	tt2 := show(t, b, 1440, 900)
 	tt2.Advance(1200 * time.Millisecond)
 	save(tt2, "mid_loading_sweep")
+
+	c := fakeApp(t)
+	writeRunners(t, c.paths.ConfigDir, family())
+	c.reloadCatalog()
+	tt3 := show(t, c, 1440, 900)
+	tt3.Advance(2 * time.Second)
+	if r, ok := tt3.Find("收起 Qwen4-35B-A3B"); ok {
+		tt3.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+		tt3.Advance(250 * time.Millisecond)
+		save(tt3, "group_header_hover")
+	}
+	_ = tt3.Click("收起 Qwen4-35B-A3B")
+	tt3.Advance(40 * time.Millisecond)
+	save(tt3, "mid_group_fold_40ms")
+	tt3.Advance(2 * time.Second)
+	save(tt3, "group_folded_hover")
 }
 
 func hasTextPart(tt *window, part string) bool {

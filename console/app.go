@@ -63,6 +63,7 @@ type App struct {
 	themeName              string // "dark" | "light"
 	ctxK                   int
 	hfToken                string
+	folded                 map[string]bool // modelGroup keys folded in the left rail
 
 	// live
 	page              string // "dashboard" | "connection"
@@ -175,6 +176,7 @@ func newApp(p Paths) *App {
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
+	a.folded = readFolded(m)
 	a.urlDraft.Set(a.serverURL)
 	a.keeper = readKeeper(p.Keeper)
 	a.ledger = readLedger(p.Ledger)
@@ -1061,6 +1063,33 @@ func (a *App) setGPU(g string) {
 func (a *App) setTheme(name string) {
 	a.themeName = name
 	_ = a.set.Set(map[string]any{"consoleTheme": name})
+}
+
+func readFolded(m map[string]any) map[string]bool {
+	out := map[string]bool{}
+	for _, k := range strSlice(m, "collapsedGroups") {
+		out[strings.ToLower(k)] = true
+	}
+	return out
+}
+
+func (a *App) groupFolded(key string) bool { return a.folded[key] }
+
+func (a *App) toggleGroup(key string) {
+	if a.folded == nil {
+		a.folded = map[string]bool{}
+	}
+	if a.folded[key] {
+		delete(a.folded, key)
+	} else {
+		a.folded[key] = true
+	}
+	keys := make([]string, 0, len(a.folded))
+	for k := range a.folded {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	_ = a.set.Set(map[string]any{"collapsedGroups": keys})
 }
 
 func (a *App) saveAccessURLs() {

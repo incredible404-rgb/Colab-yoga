@@ -81,6 +81,18 @@ var (
 		s.Enter(s.Opacity(0), s.Collapse(true), s.Y(-6)),
 		s.Exit(s.Opacity(0), s.Collapse(true)),
 	)
+	// Collapsible panels open on the same spring as their disclosure arrow and close on the
+	// standard curve so the cards below glide rather than snap.
+	foldMotion = s.Of(
+		ui.Animate(&ui.Transition{
+			Animation:    springSize,
+			Colors:       true,
+			ExitDuration: 220 * time.Millisecond,
+			ExitEase:     easeStandard,
+		}),
+		s.Enter(s.Opacity(0), s.Collapse(true), s.Y(-6)),
+		s.Exit(s.Opacity(0), s.Collapse(true)),
+	)
 	numeric   = ui.ContentTransition{Numeric: true, Animation: springText} // rolls up as a number grows, down as it shrinks
 	morph     = ui.ContentTransition{Morph: true, Animation: springText}
 	crossfade = ui.ContentTransition{Animation: springText}

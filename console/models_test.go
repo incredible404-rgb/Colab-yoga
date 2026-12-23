@@ -161,6 +161,114 @@ func TestTheRailShowsAGroupAsOneCard(t *testing.T) {
 	}
 }
 
+func TestGroupCardFoldsAndRemembers(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1100, 760)
+	tt.Advance(2 * time.Second)
+
+	belowBefore, ok := tt.Find("Gemma-4-31B (ARA Heretic Q8_0)")
+	if !ok {
+		t.Fatalf("card below group not found; texts %q", tt.Texts())
+	}
+
+	// Fold the group: its version rows disappear, the card below glides up, and the fold persists.
+	if err := tt.Click("收起 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	mid, midOK := tt.Find("Gemma-4-31B (ARA Heretic Q8_0)")
+	tt.Advance(2 * time.Second)
+	if tt.moving() {
+		t.Error("folding a group must come to rest")
+	}
+	for _, want := range []string{"Qwen4-35B-A3B", "2 个版本"} {
+		if !tt.HasText(want) {
+			t.Errorf("folded group header lacks %q: %q", want, tt.Texts())
+		}
+	}
+	for _, hidden := range []string{"UD-Q8_K_XL", "Unbound v1.4 (Q8_0)"} {
+		if tt.HasText(hidden) {
+			t.Errorf("folded group still shows %q: %q", hidden, tt.Texts())
+		}
+	}
+	belowAfter, ok := tt.Find("Gemma-4-31B (ARA Heretic Q8_0)")
+	if !ok || belowAfter.Y >= belowBefore.Y-60 {
+		t.Errorf("folding should reclaim the rows' height: before=%.1f after=%.1f (found %v)", belowBefore.Y, belowAfter.Y, ok)
+	}
+	if !midOK || mid.Y >= belowBefore.Y-5 || mid.Y <= belowAfter.Y+5 {
+		t.Errorf("folding should glide between open and closed: before=%.1f mid=%.1f after=%.1f", belowBefore.Y, mid.Y, belowAfter.Y)
+	}
+	if got := strSlice(a.set.Load(), "collapsedGroups"); len(got) != 1 || got[0] != "qwen/qwen4-35b-a3b" {
+		t.Errorf("folded group not persisted in settings.json: %v", got)
+	}
+
+	// A new console reads the persisted fold and opens with the group already folded.
+	restarted := newApp(a.paths)
+	if !restarted.groupFolded("qwen/qwen4-35b-a3b") {
+		t.Error("a restarted console must remember folded groups")
+	}
+
+	// While folded, a version that runs still shows a one-line status under the header.
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Unbound v1.4 (Q8_0)") || tt.HasText("UD-Q8_K_XL") {
+		t.Errorf("folded group with a running version should show only that version: %q", tt.Texts())
+	}
+
+	// Switching to another version in the folded group surfaces the loading version instead.
+	a.switching = "qwen4-35b-a3b"
+	tt.Frame()
+	tt.Advance(time.Second)
+	if !tt.HasText("UD-Q8_K_XL") || !tt.HasText("加载中") || tt.HasText("Unbound v1.4 (Q8_0)") {
+		t.Errorf("folded group with a loading version should show it: %q", tt.Texts())
+	}
+	a.switching = ""
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Gemma-4-31B-it-ARA-Heretic-Q8_0", "gemma4-31b"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+
+	// Expand again: rows return and settings.json clears the fold.
+	if err := tt.Click("展开 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if tt.moving() {
+		t.Error("expanding a group must come to rest")
+	}
+	for _, want := range []string{"UD-Q8_K_XL", "Unbound v1.4 (Q8_0)"} {
+		if !tt.HasText(want) {
+			t.Errorf("expanded group lacks %q: %q", want, tt.Texts())
+		}
+	}
+	if got := strSlice(a.set.Load(), "collapsedGroups"); len(got) != 0 {
+		t.Errorf("expanding should clear collapsedGroups: %v", got)
+	}
+
+	// Under reduce motion, folding settles immediately.
+	tt.SetReduceMotion(true)
+	if err := tt.Click("收起 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if tt.moving() || tt.HasText("UD-Q8_K_XL") {
+		t.Errorf("reduce motion fold: moving=%v texts=%q", tt.moving(), tt.Texts())
+	}
+
+	// If a folded group drops to one version, that sole model is shown normally, not hidden.
+	writeRunners(t, a.paths.ConfigDir, []fixtureRunner{family()[0], shippedRunners[1]})
+	later := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(filepath.Join(a.paths.ConfigDir, "colab_kernel_runners.json"), later, later)
+	a.reloadCatalog()
+	tt.Frame()
+	tt.Advance(time.Second)
+	if !tt.HasText("Qwen4-35B-A3B (UD-Q8_K_XL)") {
+		t.Errorf("a group narrowed to one version must not stay hidden: %q", tt.Texts())
+	}
+}
+
 func TestTheScriptsKeysAreNeverKept(t *testing.T) {
 	runners, err := readRunners(writeRunners(t, t.TempDir(), shippedRunners))
 	if err != nil {

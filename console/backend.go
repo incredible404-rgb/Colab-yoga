@@ -253,6 +253,20 @@ func num(m map[string]any, key string, def float64) float64 {
 	return def
 }
 
+func strSlice(m map[string]any, key string) []string {
+	raw, ok := m[key].([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, item := range raw {
+		if v, ok := item.(string); ok && strings.TrimSpace(v) != "" {
+			out = append(out, strings.TrimSpace(v))
+		}
+	}
+	return out
+}
+
 // ─── Colab-yoga server client ─────────────────────────────────────────────────
 
 type MCPBridge struct {

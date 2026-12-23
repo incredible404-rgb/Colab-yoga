@@ -660,31 +660,117 @@ func (a *App) running(m Model) bool {
 }
 
 // groupCard is a model of the library, or the versions of one original under its name: one
-// card, so that what belongs together shows without a word. Its outline is that of the
-// version that runs or loads.
+// card, so that what belongs together shows without a word. Multi-version cards can be
+// folded from their header; while folded, a running or loading version still shows in one
+// line. Its outline is that of the version that runs or loads.
 func (a *App) groupCard(g modelGroup) {
 	running := func() bool { return slices.ContainsFunc(g.Models, a.running) }
 	loading := func() bool { return slices.ContainsFunc(g.Models, func(m Model) bool { return a.switching == m.ID }) }
 	i := slices.IndexFunc(a.groups(), func(x modelGroup) bool { return x.Key == g.Key })
-	box := ui.Column().Style(s.Padding(10, 12), s.Radius(10), s.Gap(3), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
+	box := ui.Column().Style(s.Radius(10), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
 		s.BorderWidth(1.5), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
 		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
 		s.When(a.follow(running), s.BorderColor(pal.Success), s.Hover(s.BorderColor(pal.Success))), colorMotion)
 	arrive(box, time.Duration(i+2)*stagger, true)
 	if len(g.Models) == 1 {
-		box.Children(func() { a.modelRow(g.Models[0], g.Models[0].Name) })
+		box.Style(s.Padding(10, 12), s.Gap(3)).Children(func() { a.modelRow(g.Models[0], g.Models[0].Name) })
 		return
 	}
-	box.Children(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			words(g.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).
-				Tooltip("基模 " + g.Models[0].Base)
-			words(fmt.Sprintf("%d 个版本", len(g.Models)), 12, pal.Text3, s.NoWrap(true))
-		})
+	folded := a.follow(func() bool { return a.groupFolded(g.Key) })
+	active := func() (Model, bool) {
 		for _, m := range g.Models {
-			ui.Column().Style(s.Margin(5, 0, 0, 0), s.Padding(8, 0, 0, 0), s.BorderWidth(1, 0, 0, 0),
-				s.BorderColor(pal.Border), themeMotion).Children(func() { a.modelRow(m, versionName(g.Name, m.Name)) })
+			if a.switching == m.ID {
+				return m, true
+			}
 		}
+		for _, m := range g.Models {
+			if a.running(m) {
+				return m, true
+			}
+		}
+		return Model{}, false
+	}
+	baseTip := ""
+	if g.Models[0].Base != "" {
+		baseTip = " · 基模 " + g.Models[0].Base
+	}
+	box.Style(s.Overflow(s.Clip)).Children(func() {
+		ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(10, 12), s.Cursor(s.CursorPointer),
+			s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
+			s.Pressed(s.Background(pal.Raised.Alpha(0.75))), colorMotion).
+			Label(a.follow(func() string {
+				if a.groupFolded(g.Key) {
+					return "展开 " + g.Name
+				}
+				return "收起 " + g.Name
+			})).
+			Tooltip(a.follow(func() string {
+				if a.groupFolded(g.Key) {
+					return "点击展开" + baseTip
+				}
+				return "点击收起" + baseTip
+			})).
+			OnClick(a.on(func() { a.toggleGroup(g.Key) })).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				words(g.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
+				words(fmt.Sprintf("%d 个版本", len(g.Models)), 12, pal.Text3, s.NoWrap(true))
+				a.foldMark(folded)
+			})
+		})
+		ui.Show(a.follow(func() bool { return !a.groupFolded(g.Key) }), func() {
+			ui.Column().Style(s.Padding(0, 12, 10, 12), s.Gap(8), foldMotion).Children(func() {
+				for _, m := range g.Models {
+					ui.Column().Style(s.Padding(8, 0, 0, 0), s.BorderWidth(1, 0, 0, 0),
+						s.BorderColor(pal.Border), themeMotion).Children(func() { a.modelRow(m, versionName(g.Name, m.Name)) })
+				}
+			})
+		})
+		ui.Show(a.follow(func() bool { _, ok := active(); return a.groupFolded(g.Key) && ok }), func() {
+			ui.Column().Style(s.Padding(0, 12, 10, 12), foldMotion).Children(func() {
+				ui.Column().Style(s.Padding(8, 0, 0, 0), s.Gap(3), s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(pal.Border), themeMotion).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						words(a.follow(func() string {
+							if m, ok := active(); ok {
+								return versionName(g.Name, m.Name)
+							}
+							return ""
+						}), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).
+							Tooltip(a.follow(func() string {
+								if m, ok := active(); ok {
+									return m.Name
+								}
+								return ""
+							}))
+						a.pill(func() (string, s.Color) {
+							if m, ok := active(); ok && a.switching == m.ID {
+								return "加载中", pal.Warning
+							}
+							return "运行中", pal.Success
+						})
+					})
+					ui.Show(a.follow(loading), func() {
+						band(1, s.Height(2), s.Width(s.Fill), s.Margin(4, 0, 0, 0), rowMotion)
+					})
+				})
+			})
+		})
+	})
+}
+
+// foldMark draws the disclosure chevron of a collapsible group card: pointing down while
+// folded (click to expand) and turning smoothly to point up while expanded.
+func (a *App) foldMark(folded func() bool) {
+	angle := ui.AnimateTo(func() float32 {
+		if folded() {
+			return 0
+		}
+		return 180
+	}, springSize)
+	mark := ui.Box().Style(s.Size(12, 12), s.NoShrink(true), ui.LivePose(ui.AnimatedPose{Rotate: angle}))
+	col := steady(mark, pal.Text3)
+	mark.Draw(func(pt *ui.Painter, r ui.Rect) {
+		pt.StrokePolyline([][2]float32{{r.X + 2, r.Y + 4}, {r.X + 6, r.Y + 8}, {r.X + 10, r.Y + 4}}, 1.5, col())
 	})
 }
 
