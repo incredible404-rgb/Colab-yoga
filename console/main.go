@@ -25,11 +25,19 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	if slices.Contains(os.Args[1:], hotswapFlag) {
+		return // nothing was running to hand off
+	}
 	app := newApp(findPaths())
 	app.live = true
 	app.setVersion(mygo.App.Version())
 	writeInstallAnchor(app.paths) // only the real start: tests build Paths of their own
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		if slices.Contains(args, hotswapFlag) {
+			app.writeHotswap()
+			app.leave()
+			return
+		}
 		if slices.Contains(args, backgroundFlag) { // the keeper has a reminder, and here is who shows it
 			go app.ensureKeeper()
 			return

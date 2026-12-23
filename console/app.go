@@ -180,6 +180,7 @@ func newApp(p Paths) *App {
 	a.urlDraft.Set(a.serverURL)
 	a.keeper = readKeeper(p.Keeper)
 	a.ledger = readLedger(p.Ledger)
+	a.loadHotswap()
 	return a
 }
 
@@ -271,6 +272,17 @@ func (a *App) say(msg string, undo func()) {
 // ─── Background loop ──────────────────────────────────────────────────────────
 
 func (a *App) run() {
+	var url string
+	done := make(chan struct{})
+	a.apply(func() {
+		url = a.serverURL
+		close(done)
+	})
+	<-done
+	if url != "" {
+		a.once("status", func() { a.pollStatus(url) })
+	}
+	a.once("keeper", a.ensureKeeper)
 	a.once("acct", a.refreshAccount)
 	a.once("access", a.refreshAccess)
 	go a.secondHand()

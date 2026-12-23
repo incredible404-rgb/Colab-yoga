@@ -51,6 +51,7 @@ FORBIDDEN_NAMES = {
     "keeper.json",
     "install.json",
     "local_mcp_bridge.json",
+    "hotswap.json",
 }
 FORBIDDEN_PATTERNS = (
     re.compile(r"(^|/)\.env($|\.)", re.I),

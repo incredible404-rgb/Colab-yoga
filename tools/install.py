@@ -11,7 +11,8 @@ script and pip. The installed app runs on its own runtime\\python.exe.
 
 Usage:
   python tools/install.py                 # Full install / sync
-  python tools/install.py --check         # Prepare runtime + dev-venv, run AST/go vet/go test/unit tests, stop
+  python tools/install.py --console-only  # Fast UI hot-swap (~2-3s): rebuild console only, keep live GPU & keeper untouched
+  python tools/install.py --check         # Prepare runtime + dev-venv, run AST/go vet/go test/unit tests in parallel, stop
   python tools/install.py --dry-run       # Show actions without modifying files
   python tools/install.py --no-restart    # Do not close or launch the GUI
   python tools/install.py --root <dir>    # Redirect all locations under a sandbox root
@@ -21,6 +22,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import concurrent.futures
+import ctypes
 import hashlib
 import inspect
 import json
@@ -73,8 +76,16 @@ def run_ps1(script_content: str, args: list[str] | None = None, env: dict | None
 
 def desktop_folder() -> Path:
     """The real Desktop, which OneDrive or a policy may have moved off %USERPROFILE%."""
+    if sys.platform == "win32":
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            # CSIDL_DESKTOPDIRECTORY = 0x0010 (file-system path, honors OneDrive/Folder Redirection).
+            if ctypes.windll.shell32.SHGetFolderPathW(0, 0x0010, 0, 0, buf) == 0 and buf.value:
+                return Path(buf.value)
+        except Exception:
+            pass
     if shutil.which("pwsh") is None:
-        raise SystemExit("PowerShell 7 (pwsh) is required: winget install Microsoft.PowerShell")
+        return Path.home() / "Desktop"
     r = subprocess.run(
         ["pwsh", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
@@ -482,39 +493,61 @@ def check_ast(repo: Path) -> bool:
     return ok
 
 
-def check_go(console_dir: Path) -> bool:
+def check_go(console_dir: Path, run_tests_flag: bool = True, capture: bool = False) -> tuple[bool, str]:
     go = find_go()
     if not console_dir.is_dir():
-        return True
+        return True, ""
     if not go:
-        print("console check: skipped (Go not found)")
-        return True
+        return True, "console check: skipped (Go not found)\n"
     env = go_env()
-    res_vet = subprocess.run([go, "vet", "./..."], cwd=console_dir, env=env)
+    out: list[str] = []
+    run_kw: dict = dict(cwd=console_dir, env=env, stdin=subprocess.DEVNULL)
+    if capture:
+        run_kw.update(capture_output=True, text=True, encoding="utf-8", errors="replace")
+    res_vet = subprocess.run([go, "vet", "./..."], **run_kw)
+    if capture:
+        out.append(res_vet.stdout + res_vet.stderr)
     if res_vet.returncode != 0:
-        print("console: go vet FAILED")
-        return False
-    print("console: go vet OK")
-    res_test = subprocess.run([go, "test", "./..."], cwd=console_dir, env=env)
+        out.append("console: go vet FAILED\n")
+        if not capture:
+            print("console: go vet FAILED")
+        return False, "".join(out)
+    out.append("console: go vet OK\n")
+    if not capture:
+        print("console: go vet OK")
+    if not run_tests_flag:
+        return True, "".join(out)
+    res_test = subprocess.run([go, "test", "./..."], **run_kw)
+    if capture:
+        out.append(res_test.stdout + res_test.stderr)
     if res_test.returncode != 0:
-        print("console: go test FAILED")
+        out.append("console: go test FAILED\n")
+        if not capture:
+            print("console: go test FAILED")
+        return False, "".join(out)
+    out.append("console: go test OK\n")
+    if not capture:
+        print("console: go test OK")
+    return True, "".join(out)
+
+
+def _run_py_test(label: str, cmd: list[str]) -> tuple[str, bool, float, str]:
+    t0 = time.perf_counter()
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    dt = time.perf_counter() - t0
+    return label, r.returncode == 0, dt, (r.stdout + r.stderr)
+
+
+def run_all_checks(paths: InstallPaths) -> bool:
+    t0 = time.perf_counter()
+    if not check_ast(paths.repo):
         return False
-    print("console: go test OK")
-    return True
 
-
-def run_tests(paths: InstallPaths) -> bool:
     py = find_python(paths)
-    ok = True
+    py_jobs: list[tuple[str, list[str]]] = []
     for bridge_test in sorted((paths.repo / "bridge").glob("test_*.py")):
         rel = bridge_test.relative_to(paths.repo).as_posix()
-        print(f"Running {rel} with {py}...")
-        r = subprocess.run([py, "-X", "utf8", str(bridge_test)], stdin=subprocess.DEVNULL)
-        if r.returncode != 0:
-            ok = False
-            print(f"{rel} FAILED")
-        else:
-            print(f"{rel} OK")
+        py_jobs.append((rel, [py, "-X", "utf8", str(bridge_test)]))
 
     server_test = paths.repo / "server" / "test_server.py"
     if server_test.is_file():
@@ -522,24 +555,33 @@ def run_tests(paths: InstallPaths) -> bool:
         if spy is None:
             print("server/test_server.py FAILED: no Python with fastapi (see server/requirements-dev.txt)")
             return False
-        print(f"Running {server_test.relative_to(paths.repo)} with {spy}...")
-        r = subprocess.run([spy, "-X", "utf8", str(server_test)], stdin=subprocess.DEVNULL)
-        if r.returncode != 0:
-            ok = False
-            print("server/test_server.py FAILED")
-        else:
-            print("server/test_server.py OK")
+        py_jobs.append(("server/test_server.py", [spy, "-X", "utf8", str(server_test)]))
+
+    ok = True
+    workers = min(8, len(py_jobs) + 1)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs: dict[concurrent.futures.Future, str] = {}
+        if paths.console_src.is_dir():
+            def _go_job() -> tuple[str, bool, float, str]:
+                gt0 = time.perf_counter()
+                gok, gout = check_go(paths.console_src, run_tests_flag=True, capture=True)
+                return "console (go vet + go test)", gok, time.perf_counter() - gt0, gout
+            futs[pool.submit(_go_job)] = "console"
+        for label, cmd in py_jobs:
+            futs[pool.submit(_run_py_test, label, cmd)] = label
+
+        for fut in concurrent.futures.as_completed(futs):
+            label, passed, dt, output = fut.result()
+            if passed:
+                print(f"{label} OK ({dt:.2f}s)")
+            else:
+                ok = False
+                print(f"{label} FAILED ({dt:.2f}s)")
+                if output.strip():
+                    print(output.rstrip())
+
+    print(f"Checks {'OK' if ok else 'FAILED'} in {time.perf_counter() - t0:.2f}s")
     return ok
-
-
-def run_all_checks(paths: InstallPaths) -> bool:
-    if not check_ast(paths.repo):
-        return False
-    if not check_go(paths.console_src):
-        return False
-    if not run_tests(paths):
-        return False
-    return True
 
 
 # ─── Step (b): Build console ─────────────────────────────────────────────────────
@@ -626,7 +668,30 @@ def verify_bridge(install_dir: Path, local_appdata: Path | None, write_bytecode:
     return "bridge verified OK"
 
 
-def layout_install_dir(paths: InstallPaths, built_exe: Path | None, dry_run: bool, write_bytecode: bool = True):
+def bridge_needs_update(paths: InstallPaths) -> bool:
+    """True when any non-test bridge/*.py differs from what is installed."""
+    src_dir = paths.repo / "bridge"
+    dst_dir = paths.target_install / "bridge"
+    if not src_dir.is_dir():
+        return False
+    for py in src_dir.glob("*.py"):
+        if py.name.startswith("test_"):
+            continue
+        dst = dst_dir / py.name
+        if not dst.is_file():
+            return True
+        if py.stat().st_size != dst.stat().st_size or py.read_bytes() != dst.read_bytes():
+            return True
+    return False
+
+
+def layout_install_dir(
+    paths: InstallPaths,
+    built_exe: Path | None,
+    dry_run: bool,
+    write_bytecode: bool = True,
+    console_only: bool = False,
+):
     print(f"install: laying out target at {paths.target_install}...")
     if not dry_run:
         paths.target_install.mkdir(parents=True, exist_ok=True)
@@ -645,6 +710,9 @@ def layout_install_dir(paths: InstallPaths, built_exe: Path | None, dry_run: boo
         copy_file_if_changed(built_exe, paths.target_exe, dry_run)
     elif not app_binary_exists(paths.target_exe):
         print(f"warning: {paths.target_exe.name} not present and not built")
+
+    if console_only:
+        return
 
     # 2. bridge/ and 3. server/ (*.py except tests)
     for sub in ("bridge", "server"):
@@ -676,11 +744,26 @@ def _force_rmtree(path: Path):
 
 # ─── Step (d): Shortcuts ─────────────────────────────────────────────────────────
 
+def shortcut_matches(lnk: Path, target_exe: Path, target_install: Path) -> bool:
+    """True when an existing Windows .lnk already points at target_exe in target_install."""
+    if not lnk.is_file():
+        return False
+    try:
+        raw = lnk.read_bytes()
+    except OSError:
+        return False
+    # Shell links embed UTF-16LE strings at arbitrary (even or odd) byte offsets.
+    text = (raw.decode("utf-16-le", errors="ignore") + "\n" + raw[1:].decode("utf-16-le", errors="ignore")).lower()
+    return str(target_exe).lower() in text and str(target_install).lower() in text
+
+
 def setup_shortcuts(paths: InstallPaths, dry_run: bool):
     if not app_binary_exists(paths.target_exe) and not dry_run:
         return
     if sys.platform == "darwin":
         link = paths.start_menu / "Colab-yoga.app"
+        if link.is_symlink() and os.readlink(link) == str(paths.target_exe):
+            return
         if dry_run:
             print(f"[dry-run] shortcut: symlink {link} -> {paths.target_exe}")
             return
@@ -693,39 +776,51 @@ def setup_shortcuts(paths: InstallPaths, dry_run: bool):
         os.symlink(paths.target_exe, link)
         print(f"shortcut: linked {link} -> {paths.target_exe}")
         return
+    needed = [
+        d / "Colab-yoga.lnk"
+        for d in (paths.start_menu, paths.desktop)
+        if not shortcut_matches(d / "Colab-yoga.lnk", paths.target_exe, paths.target_install)
+    ]
+    if not needed:
+        return
+    if dry_run:
+        for lnk in needed:
+            print(f"[dry-run] shortcut: create {lnk}")
+        return
     ps_create = """
 param(
-    [string]$LnkPath,
     [string]$TargetPath,
     [string]$WorkingDir,
     [string]$Description,
-    [string]$IconLocation
+    [string]$IconLocation,
+    [Parameter(ValueFromRemainingArguments=$true)]
+    [string[]]$LnkPaths
 )
-$dir = [System.IO.Path]::GetDirectoryName($LnkPath)
-if (-not (Test-Path $dir)) {
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$ws = New-Object -ComObject WScript.Shell
+foreach ($LnkPath in $LnkPaths) {
+    $dir = [System.IO.Path]::GetDirectoryName($LnkPath)
+    if (-not (Test-Path $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $s = $ws.CreateShortcut($LnkPath)
+    $s.TargetPath = $TargetPath
+    $s.WorkingDirectory = $WorkingDir
+    $s.Description = $Description
+    $s.IconLocation = "$IconLocation,0"
+    $s.Save()
 }
-$s = (New-Object -ComObject WScript.Shell).CreateShortcut($LnkPath)
-$s.TargetPath = $TargetPath
-$s.WorkingDirectory = $WorkingDir
-$s.Description = $Description
-$s.IconLocation = "$IconLocation,0"
-$s.Save()
 """
-    for shortcut_dir in (paths.start_menu, paths.desktop):
-        lnk = shortcut_dir / "Colab-yoga.lnk"
-        if dry_run:
-            print(f"[dry-run] shortcut: create {lnk}")
-        else:
-            shortcut_dir.mkdir(parents=True, exist_ok=True)
-            res = run_ps1(
-                ps_create,
-                [str(lnk), str(paths.target_exe), str(paths.target_install), "Colab-yoga Console", str(paths.target_exe)],
-            )
-            if res.returncode == 0:
-                print(f"shortcut: created {lnk}")
-            else:
-                print(f"warning: failed to create shortcut {lnk}: {res.stderr}")
+    for lnk in needed:
+        lnk.parent.mkdir(parents=True, exist_ok=True)
+    res = run_ps1(
+        ps_create,
+        [str(paths.target_exe), str(paths.target_install), "Colab-yoga Console", str(paths.target_exe), *(str(p) for p in needed)],
+    )
+    if res.returncode == 0:
+        for lnk in needed:
+            print(f"shortcut: created {lnk}")
+    else:
+        print(f"warning: failed to create shortcuts: {res.stderr}")
 
 
 
@@ -758,6 +853,48 @@ def stop_keeper(paths: InstallPaths, dry_run: bool):
         print(f"keeper: stopped PID {pid} (bridge updated; console will respawn)")
 
 
+def _win32_pids_by_name(exe_names: list[str]) -> list[int] | None:
+    """List Windows PIDs matching exe_names via CreateToolhelp32Snapshot (~1 ms, no pwsh)."""
+    import ctypes.wintypes as wt
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wt.DWORD),
+            ("cntUsage", wt.DWORD),
+            ("th32ProcessID", wt.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", wt.DWORD),
+            ("cntThreads", wt.DWORD),
+            ("th32ParentProcessID", wt.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wt.DWORD),
+            ("szExeFile", wt.WCHAR * 260),
+        ]
+
+    wanted = {n.lower() for n in exe_names}
+    me = os.getpid()
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return None
+    pids: list[int] = []
+    try:
+        pe = PROCESSENTRY32W(dwSize=ctypes.sizeof(PROCESSENTRY32W))
+        if k32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(pe)):
+            while True:
+                if pe.szExeFile.lower() in wanted and pe.th32ProcessID != me:
+                    pids.append(int(pe.th32ProcessID))
+                if not k32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(pe)):
+                    break
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(snap))
+    return pids
+
+
 def get_gui_pids(exe_names: list[str]) -> list[int]:
     if sys.platform != "win32":
         r = subprocess.run(
@@ -768,6 +905,12 @@ def get_gui_pids(exe_names: list[str]) -> list[int]:
             return []
         me = os.getpid()
         return [int(x) for x in r.stdout.split() if x.isdigit() and int(x) != me]
+    try:
+        fast = _win32_pids_by_name(exe_names)
+        if fast is not None:
+            return fast
+    except Exception:
+        pass
     pids = []
     for name in exe_names:
         ps = f"Get-CimInstance Win32_Process -Filter \"Name='{name}'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
@@ -788,7 +931,24 @@ def get_gui_pids(exe_names: list[str]) -> list[int]:
 CONSOLE_EXES = ["Colab-yoga.exe"]
 
 
-def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool) -> bool:
+def _wait_pids_gone(timeout_s: float, interval_s: float = 0.025) -> bool:
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        if not get_gui_pids(CONSOLE_EXES):
+            return True
+        time.sleep(interval_s)
+    return not get_gui_pids(CONSOLE_EXES)
+
+
+def _hotswap_binary(paths: InstallPaths, trigger_exe: Path | None) -> Path | None:
+    cand = trigger_exe if trigger_exe is not None else paths.target_exe
+    if sys.platform == "darwin":
+        bin_path = cand / "Contents" / "MacOS" / "Colab-yoga"
+        return bin_path if bin_path.is_file() else None
+    return cand if cand.is_file() else None
+
+
+def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool, trigger_exe: Path | None = None) -> bool:
     """Close running consoles before their binary is replaced. The keeper is a separate
     process and keeps the GPU alive."""
     if no_restart or dry_run or paths.is_sandbox:
@@ -796,28 +956,46 @@ def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool) -> bool
     running_pids = get_gui_pids(CONSOLE_EXES)
     if not running_pids:
         return False
+    t0 = time.perf_counter()
     print(f"console: closing running instances (PIDs: {running_pids})...")
+
+    # Ask the running console to flush its one-shot warm UI state, remove its tray icon,
+    # and exit cleanly (~50 ms). Older binaries that do not understand --hotswap fall
+    # through to forced termination right after the short wait.
+    signaler = _hotswap_binary(paths, trigger_exe)
+    if signaler is not None:
+        try:
+            subprocess.run(
+                [str(signaler), "--hotswap"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            if _wait_pids_gone(0.8):
+                print(f"console: handed off cleanly via --hotswap ({(time.perf_counter() - t0) * 1000:.0f} ms)")
+                return True
+        except Exception:
+            pass
+
+    remaining = get_gui_pids(CONSOLE_EXES)
+    if not remaining:
+        return True
     if sys.platform == "win32":
-        for pid in running_pids:
-            subprocess.run(["taskkill", "/PID", str(pid)], capture_output=True)
-        time.sleep(2)
-        for pid in running_pids:
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+        for pid in remaining:
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, stdin=subprocess.DEVNULL)
+        _wait_pids_gone(5.0)
     else:
-        for pid in running_pids:
+        for pid in remaining:
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
-        time.sleep(2)
-        for pid in get_gui_pids(CONSOLE_EXES):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-    deadline = time.time() + 10
-    while get_gui_pids(CONSOLE_EXES) and time.time() < deadline:
-        time.sleep(0.5)
+        if not _wait_pids_gone(1.5):
+            for pid in get_gui_pids(CONSOLE_EXES):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            _wait_pids_gone(3.0)
     return True
 
 
@@ -835,11 +1013,11 @@ def relaunch_console(paths: InstallPaths, was_running: bool):
             explorer = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"
             try:
                 subprocess.Popen([str(explorer), str(paths.target_exe)], close_fds=True)
-                deadline = time.time() + 10
-                while time.time() < deadline:
+                deadline = time.perf_counter() + 10
+                while time.perf_counter() < deadline:
                     if get_gui_pids(CONSOLE_EXES):
                         return
-                    time.sleep(0.5)
+                    time.sleep(0.05)
             except OSError:
                 pass
             # No desktop to ask: start it directly. A second copy only shows the first one's window.
@@ -850,9 +1028,14 @@ def relaunch_console(paths: InstallPaths, was_running: bool):
 # ─── Main ────────────────────────────────────────────────────────────────────────
 
 def main(argv=None) -> int:
+    t0 = time.perf_counter()
     parser = argparse.ArgumentParser(description="Colab-yoga Installer")
     parser.add_argument("--check", action="store_true", help="Prepare the embedded runtime and the dev-venv, run AST, go vet, go test "
                         "and the bridge & server unit tests, then exit")
+    parser.add_argument("-c", "--console-only", action="store_true",
+                        help="Rebuild and hot-swap only the console binary without touching bridge, server, runtime, shortcuts or the live keeper")
+    parser.add_argument("--test", action="store_true",
+                        help="With --console-only, also run go test before building")
     parser.add_argument("--dry-run", action="store_true", help="Show actions without modifying files")
     parser.add_argument("--no-restart", action="store_true", help="Do not close or restart running GUI")
     parser.add_argument("--root", type=str, default=None, help="Sandbox root directory")
@@ -861,22 +1044,45 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     paths = InstallPaths(args.root)
-    print(f"Colab-yoga installer: target={paths.target_install}, sandbox={paths.is_sandbox}")
+    mode = "console-only" if args.console_only else ("check" if args.check else "full")
+    print(f"Colab-yoga installer ({mode}): target={paths.target_install}, sandbox={paths.is_sandbox}")
 
-    state = {"closed": False, "was_running": False}
+    state = {"closed": False, "was_running": False, "keeper_stopped": False}
 
-    def quiesce():
-        """Close the console and stop the keeper once, before anything in use is replaced."""
+    def close_app(trigger_exe: Path | None = None):
         if state["closed"] or args.check:
             return
         state["closed"] = True
-        state["was_running"] = close_consoles(paths, args.no_restart, args.dry_run)
+        state["was_running"] = close_consoles(paths, args.no_restart, args.dry_run, trigger_exe=trigger_exe)
+
+    def stop_keeper_once():
+        if state["keeper_stopped"] or args.check or args.console_only:
+            return
+        state["keeper_stopped"] = True
         stop_keeper(paths, args.dry_run)
+
+    if args.console_only:
+        if not (paths.target_install / "bridge" / "colab_yoga_bridge.py").is_file() and not args.dry_run:
+            print(f"error: {paths.target_install} is not installed yet; run 'python tools/install.py' once first.")
+            return 1
+        try:
+            ok, _ = check_go(paths.console_src, run_tests_flag=args.test, capture=False)
+            if not ok:
+                print("Console check FAILED")
+                return 1
+            built_exe = build_console(paths, args.dry_run)
+            close_app(trigger_exe=built_exe)
+            layout_install_dir(paths, built_exe, args.dry_run, console_only=True)
+            print("keeper: untouched (--console-only)")
+        finally:
+            relaunch_console(paths, state["was_running"])
+        print(f"Done in {time.perf_counter() - t0:.2f}s")
+        return 0
 
     try:
         # The checks run on the bundled runtime, so it and its packages come first.
         ensure_runtime(paths, args.dry_run, args.embed_zip)
-        ensure_site_packages(paths, args.dry_run, before_replace=quiesce)
+        ensure_site_packages(paths, args.dry_run, before_replace=lambda: (close_app(), stop_keeper_once()))
 
         # (a) Check
         if not run_all_checks(paths):
@@ -886,11 +1092,15 @@ def main(argv=None) -> int:
             print("Check phase PASSED (--check stops here)")
             return 0
 
-        # (b) Build console
+        # (b) Build console (while the running window stays open)
         built_exe = build_console(paths, args.dry_run)
 
-        # (c) Lay out install directory (running consoles closed first, relaunched at the end)
-        quiesce()
+        # (c) Lay out install directory; stop keeper only when bridge/site-packages actually changed.
+        close_app(trigger_exe=built_exe)
+        if bridge_needs_update(paths):
+            stop_keeper_once()
+        elif not state["keeper_stopped"]:
+            print("keeper: untouched (bridge unchanged)")
         layout_install_dir(paths, built_exe, args.dry_run)
 
         # (d) Shortcuts
@@ -901,7 +1111,7 @@ def main(argv=None) -> int:
 
     rt_mb = get_dir_size_mb(paths.target_install / "runtime")
     sp_mb = get_dir_size_mb(paths.target_install / "site-packages")
-    print(f"\nInstalled size: runtime={rt_mb:.1f} MB, site-packages={sp_mb:.1f} MB, total={rt_mb + sp_mb:.1f} MB")
+    print(f"\nInstalled size: runtime={rt_mb:.1f} MB, site-packages={sp_mb:.1f} MB, total={rt_mb + sp_mb:.1f} MB (done in {time.perf_counter() - t0:.2f}s)")
     return 0
 
 

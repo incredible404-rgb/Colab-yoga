@@ -41,6 +41,7 @@ type Paths struct {
 	Reminders string // what the keeper has to say
 	Ledger    string // the official balance as the keeper samples it (colab_yoga_bridge.py ledger_observe)
 	Token     string // the server's control token, written by the bridge (wake, discover_url)
+	Hotswap   string // one-shot non-secret UI state passed across a console hot-swap
 	// Runner scripts with real keys, exported by colab-gpu-llm-service's colab_kernel.py.
 	// Never part of a release package. The first that exists is used; the order matches
 	// resolve_runners_path in bridge/colab_yoga_bridge.py.
@@ -128,6 +129,7 @@ func pathsForOS(goos, local, appDir string) Paths {
 		Reminders: filepath.Join(cfg, "reminders.json"),
 		Ledger:    filepath.Join(cfg, "ledger.json"),
 		Token:     filepath.Join(cfg, "server_token.json"),
+		Hotswap:   filepath.Join(cfg, "hotswap.json"),
 		Runners:   runnersCandidates(local, appDir, cfg),
 	}
 }

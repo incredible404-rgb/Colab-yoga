@@ -85,7 +85,7 @@ python3 tools/install.py
 - 用 pip 按 [bridge/requirements.txt](bridge/requirements.txt) 把依赖装进 `site-packages/`：版本锁定、逐个 wheel 校验哈希、只装二进制包，目标固定为 CPython 3.12（`win_amd64` 或 `macosx_arm64`）；
 - 放好 `bridge/`、`server/`，建快捷方式（Windows 开始菜单与桌面 `.lnk`，macOS 为 `~/Applications/Colab-yoga.app` 符号链接），并用自带的运行时做一次 bridge 自检。
 
-重复运行就是升级：依赖版本没变就不会重新安装，正在运行的管理台会先关掉、装完再打开。想先看会做什么：加 `--dry-run`；想在别处试一遍：`--root <目录>`。
+重复运行就是升级：依赖版本没变就不会重新安装，`bridge/` 没变时不会中断后台保活；正在运行的管理台会通过 `--hotswap` 交接当前界面状态后秒切重启。只改了前端界面时，加 `--console-only`（约 2–3 秒热替换，不跑未改动的 Python 测试也不碰保活）。想先看会做什么：加 `--dry-run`；想在别处试一遍：`--root <目录>`。
 
 ### 自己打免安装包
 

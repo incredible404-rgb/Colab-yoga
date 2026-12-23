@@ -85,7 +85,7 @@ That one command:
 - installs the dependencies into `site-packages/` from [bridge/requirements.txt](bridge/requirements.txt): pinned versions, every wheel hash-checked, binary wheels only, targeting CPython 3.12 (`win_amd64` or `macosx_arm64`);
 - places `bridge/` and `server/`, creates shortcuts (Start menu + desktop `.lnk` on Windows, `~/Applications/Colab-yoga.app` symlink on macOS), and smoke-tests the bridge with the bundled runtime.
 
-Running it again is an upgrade: dependencies are not reinstalled when their versions match, and a running console is closed first and reopened afterwards. Add `--dry-run` to see what it would do, or `--root <dir>` to try it elsewhere.
+Running it again is an upgrade: unchanged dependencies are skipped, an unchanged `bridge/` leaves the live keeper running, and a running console hands off its live UI state via `--hotswap` before restarting. When only `console/` changed, pass `--console-only` for a ~2–3 s binary hot-swap without touching Python tests, shortcuts, or the live keeper. Add `--dry-run` to see what it would do, or `--root <dir>` to try it elsewhere.
 
 ### Build the portable package yourself
 
