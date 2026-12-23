@@ -607,11 +607,12 @@ _ALIAS_RECHECK_S = 10.0
 
 
 def _probe_kernel_llama_8081() -> Optional[Dict[str, Any]]:
-    """Is the colab_kernel llama-server up on :8081, and which model does it serve?
+    """Is the colab_kernel inference server (llama-server or Strata) up on :8081, and which model does it serve?
 
-    /health is asked every time; the alias from /v1/models is re-read only every
-    _ALIAS_RECHECK_S while /health keeps answering. Swapping models goes through a stop and
-    a start, which /health sees, and load/unload in this server forget the memo."""
+    /health is asked every time (Strata's HTTP shell returns 200 with loaded=false while unloaded or crashed,
+    which counts as offline); the alias from /v1/models is re-read only every _ALIAS_RECHECK_S while /health
+    keeps answering. Swapping models goes through a stop and a start, which /health sees, and load/unload
+    in this server forget the memo."""
     global _ALIAS_MEMO
     opener = _local_opener()
     try:
@@ -619,6 +620,15 @@ def _probe_kernel_llama_8081() -> Optional[Dict[str, Any]]:
             if h_resp.status != 200:
                 _ALIAS_MEMO = (0.0, "")
                 return None
+            raw_health = h_resp.read().decode("utf-8", errors="replace").strip()
+            if raw_health:
+                try:
+                    h_data = json.loads(raw_health)
+                except ValueError:
+                    h_data = {}
+                if isinstance(h_data, dict) and h_data.get("loaded") is False:
+                    _ALIAS_MEMO = (0.0, "")
+                    return None
     except Exception:
         _ALIAS_MEMO = (0.0, "")
         return None
@@ -665,10 +675,41 @@ _SLOT_TOKEN_KEYS = ("n_past", "n_decoded", "n_prompt_tokens")
 _SLOT_TIME_KEYS = ("id_task", "last_request_time", "t_last_used", "last_used")
 
 
+def _is_strata_slots(slots: List[Any]) -> bool:
+    """True when /slots matches Strata's shape (n_prompt_tokens present, no n_past or id_task)."""
+    return bool(slots) and all(
+        isinstance(s, dict) and "n_prompt_tokens" in s and "n_past" not in s and "id_task" not in s
+        for s in slots
+    )
+
+
+def _sample_strata_v1_status() -> Tuple[bool, List[str]]:
+    """Best-effort read of Strata's GET /v1/status activity counters (ignored on llama.cpp / errors)."""
+    try:
+        with _local_opener().open("http://127.0.0.1:8081/v1/status", timeout=1.5) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return False, []
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return False, []
+    if not isinstance(data, dict):
+        return False, []
+    act = data.get("activity")
+    if not isinstance(act, dict):
+        return False, []
+    in_flight = bool((act.get("in_flight") or 0) > 0)
+    stamps: List[str] = []
+    if isinstance(act.get("requests"), (int, float)):
+        stamps.append("req:" + str(int(act["requests"])))
+    if act.get("last_request_at") not in (None, ""):
+        stamps.append("at:" + str(act["last_request_at"]))
+    return in_flight, stamps
+
+
 def _sample_llama_8081_slots() -> bool:
-    """Sample :8081 /slots. True when it shows inference since the previous sample: a busy
-    slot, a moved token counter, a changed last-request stamp, or the first answer after
-    the server appears."""
+    """Sample :8081 /slots (and Strata /v1/status when /slots lacks per-request stamps). True when
+    it shows inference since the previous sample: a busy slot, a moved token counter, a changed
+    request stamp, or the first answer after the server appears."""
     global _LLM_8081_FINGERPRINT
     now = time.time()
     LLM_8081_STATE["checked_ts"] = now
@@ -701,6 +742,11 @@ def _sample_llama_8081_slots() -> bool:
                 stamps.append(str(val))
         if isinstance(slot.get("n_ctx"), (int, float)):
             n_ctx = max(n_ctx, int(slot["n_ctx"]))
+    if _is_strata_slots(slots):
+        st_busy, st_stamps = _sample_strata_v1_status()
+        if st_busy and busy == 0:
+            busy = 1
+        stamps.extend(st_stamps)
     fp = (tokens, tuple(stamps))
     active = busy > 0 or _LLM_8081_FINGERPRINT is None or fp != _LLM_8081_FINGERPRINT
     _LLM_8081_FINGERPRINT = fp
@@ -1070,8 +1116,25 @@ def _clamp_context_length(val: Optional[int]) -> int:
     return max(4096, min(262144, v))
 
 
+LLM_PGID_FILE = "/content/.llm_8081.pgid"
+
+
 def _kill_llama_8081() -> None:
-    subprocess.run(["pkill", "-f", "llama-server.*8081"], check=False)
+    """Stop whichever inference server owns :8081 (llama-server, Strata, or its recorded process group)."""
+    if os.path.exists(LLM_PGID_FILE):
+        try:
+            with open(LLM_PGID_FILE, "r", encoding="utf-8") as f:
+                pgid = int(f.read().strip())
+            if pgid > 1 and hasattr(os, "getpgrp") and pgid != os.getpgrp() and hasattr(os, "killpg"):
+                os.killpg(pgid, signal.SIGTERM)
+        except Exception:
+            pass
+        try:
+            os.remove(LLM_PGID_FILE)
+        except OSError:
+            pass
+    for pattern in ("llama-server.*8081", "serve/server.py.*8081", "strata.*--pack"):
+        subprocess.run(["pkill", "-f", pattern], check=False)
 
 
 def _run_kernel_llm_boot(target_id: str, hf_token: str = "") -> Tuple[bool, str]:
@@ -1110,10 +1173,11 @@ def _run_kernel_llm_boot(target_id: str, hf_token: str = "") -> Tuple[bool, str]
         for other_slug, old_root in others.items():
             for base in ("/dev/shm", "/var/colab"):
                 shutil.rmtree(os.path.join(base, other_slug), ignore_errors=True)
-            old_dist = os.path.join(old_root, "llama-dist")
-            new_dist = os.path.join(target_root, "llama-dist")
-            if os.path.isdir(old_dist) and not os.path.exists(new_dist):
-                shutil.move(old_dist, new_dist)
+            for dist_name in ("llama-dist", "strata-dist"):
+                old_dist = os.path.join(old_root, dist_name)
+                new_dist = os.path.join(target_root, dist_name)
+                if os.path.isdir(old_dist) and not os.path.exists(new_dist):
+                    shutil.move(old_dist, new_dist)
             shutil.rmtree(old_root, ignore_errors=True)
 
         env = os.environ.copy()
@@ -1142,6 +1206,8 @@ def _run_kernel_llm_boot(target_id: str, hf_token: str = "") -> Tuple[bool, str]
             m_pct = _PROGRESS_RE.search(ln)
             if m_pct:
                 TASK_STATE["progress"] = round(0.10 + 0.65 * (int(m_pct.group(1)) / 100.0), 2)
+            elif "生成 Strata 兼容稠密包" in ln:
+                TASK_STATE["progress"] = 0.78
             elif "加载 " in ln and " 到 GPU" in ln:
                 TASK_STATE["progress"] = 0.82
             elif "总启动耗时" in ln:
@@ -1210,7 +1276,7 @@ def unload_model(model_id: str = "") -> str:
             if _sync_kernel_8081_to_loaded_runtimes() is None:
                 break
             time.sleep(0.5)
-        msg = "已停止 :8081 上的 llama-server，显存已释放。"
+        msg = "已停止 :8081 上的推理服务，显存已释放。"
     TASK_STATE["message"] = msg
     print(f"[显存管理] {msg}", flush=True)
     return msg

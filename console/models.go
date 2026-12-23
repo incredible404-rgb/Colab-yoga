@@ -21,6 +21,7 @@ import (
 // Model is a colab_kernel LLM the console can run on :8081.
 type Model struct {
 	ID, Name, Alias string
+	Engine          string // "llamacpp" or "strata"; "" when omitted by older runners
 	SizeGB          float64
 	Tags            []string
 	Note            string
@@ -32,6 +33,7 @@ type Model struct {
 // which holds API keys) is only searched for the Tailscale service host, never kept.
 type Runner struct {
 	ID, Alias, Title string
+	Engine           string
 	Name, Note, Base string
 	Tags             []string
 	SizeBytes        float64
@@ -83,23 +85,24 @@ func readRunners(path string) ([]Runner, error) {
 			return out, err
 		}
 		var e struct {
-			Slug  string   `json:"slug"`
-			Alias string   `json:"alias"`
-			Title string   `json:"title"`
-			Name  string   `json:"name"`
-			Note  string   `json:"note"`
-			Tags  []string `json:"tags"`
-			Code  string   `json:"code"`
-			Base  string   `json:"base"`
-			Added bool     `json:"added"`
-			Files []struct {
+			Slug   string   `json:"slug"`
+			Engine string   `json:"engine"`
+			Alias  string   `json:"alias"`
+			Title  string   `json:"title"`
+			Name   string   `json:"name"`
+			Note   string   `json:"note"`
+			Tags   []string `json:"tags"`
+			Code   string   `json:"code"`
+			Base   string   `json:"base"`
+			Added  bool     `json:"added"`
+			Files  []struct {
 				Size float64 `json:"size"`
 			} `json:"files"`
 		}
 		if json.Unmarshal(raw, &e) != nil {
 			continue
 		}
-		r := Runner{ID: strings.TrimSpace(e.Slug), Alias: strings.TrimSpace(e.Alias), Title: e.Title,
+		r := Runner{ID: strings.TrimSpace(e.Slug), Engine: strings.TrimSpace(e.Engine), Alias: strings.TrimSpace(e.Alias), Title: e.Title,
 			Name: strings.TrimSpace(e.Name), Note: e.Note, Base: strings.TrimSpace(e.Base), Tags: e.Tags, FQDN: fqdnIn(e.Code), Added: e.Added}
 		if r.ID == "" {
 			r.ID = strings.TrimSpace(key)
@@ -121,7 +124,7 @@ func readRunners(path string) ([]Runner, error) {
 func catalogFrom(runners []Runner) []Model {
 	var out []Model
 	for _, r := range runners {
-		m := Model{ID: r.ID, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Base: r.Base, Added: r.Added}
+		m := Model{ID: r.ID, Engine: r.Engine, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Base: r.Base, Added: r.Added}
 		if m.Name == "" {
 			m.Name = r.Alias
 		}

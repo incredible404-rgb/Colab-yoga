@@ -132,6 +132,46 @@ class SlotFingerprintTest(unittest.TestCase):
         self.assertFalse(self.sample([self.idle_slot(id_task=3)]))
         self.assertTrue(srv.LLM_8081_STATE["online"])
 
+    def test_strata_slots_and_v1_status_track_identical_requests_and_health_loaded(self):
+        strata_slot = [{"id": 0, "n_ctx": 262144, "is_processing": False, "n_prompt_tokens": 50}]
+        st1 = {"service": "strata", "loaded": True, "activity": {"requests": 2, "in_flight": 0, "last_request_at": 1000}}
+        st2 = {"service": "strata", "loaded": True, "activity": {"requests": 3, "in_flight": 0, "last_request_at": 1005}}
+        with mock.patch.object(srv, "_local_opener", return_value=FakeOpener({"/slots": strata_slot, "/v1/status": st1})):
+            self.assertTrue(srv._sample_llama_8081_slots())
+            self.assertFalse(srv._sample_llama_8081_slots())
+        with mock.patch.object(srv, "_local_opener", return_value=FakeOpener({"/slots": strata_slot, "/v1/status": st2})):
+            self.assertTrue(srv._sample_llama_8081_slots())
+
+        srv.reset_status_caches()
+        with mock.patch.object(srv, "_local_opener", return_value=FakeOpener({
+            "/health": {"status": "ok", "loaded": False, "service": "strata"},
+            "/v1/models": {"data": [{"id": HUIHUI_ALIAS}]},
+        })):
+            self.assertIsNone(srv._probe_kernel_llama_8081())
+        with mock.patch.object(srv, "_local_opener", return_value=FakeOpener({
+            "/health": {"status": "ok", "loaded": True, "service": "strata"},
+            "/v1/models": {"data": [{"id": HUIHUI_ALIAS}]},
+        })), mock.patch.object(srv, "runner_alias_to_id", return_value=ALIAS_TO_SLUG):
+            probed = srv._probe_kernel_llama_8081()
+            self.assertIsNotNone(probed)
+            self.assertEqual(probed["served_alias"], HUIHUI_ALIAS)
+
+    def test_kill_8081_stops_pgid_file_and_all_supported_engines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pgid_path = os.path.join(tmp, ".llm_8081.pgid")
+            with open(pgid_path, "w", encoding="utf-8") as f:
+                f.write("42424")
+            calls = []
+            with mock.patch.object(srv, "LLM_PGID_FILE", pgid_path), \
+                 mock.patch.object(srv.subprocess, "run", side_effect=lambda cmd, **kw: calls.append(cmd)), \
+                 mock.patch.object(srv.os, "killpg", create=True) as mock_killpg, \
+                 mock.patch.object(srv.os, "getpgrp", return_value=11111, create=True):
+                srv._kill_llama_8081()
+            mock_killpg.assert_called_once_with(42424, srv.signal.SIGTERM)
+            self.assertFalse(os.path.exists(pgid_path))
+            patterns = [c[-1] for c in calls]
+            self.assertEqual(patterns, ["llama-server.*8081", "serve/server.py.*8081", "strata.*--pack"])
+
 
 class UptimeTest(unittest.TestCase):
     def setUp(self):

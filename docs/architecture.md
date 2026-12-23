@@ -1,8 +1,8 @@
 # Colab-yoga architecture
 
-Colab-yoga runs the owner's own LLMs (colab-gpu-llm-service's colab_kernel runners) on a
-Colab GPU and serves them on llama-server :8081 over Tailscale to the web UI, Magpie and a
-local MCP bridge. Conversations never pass through Colab-yoga; it manages the GPU:
+Colab-yoga runs the owner's own LLMs (colab-gpu-llm-service's colab_kernel runners, using either
+`llama-server` or `Strata`) on a Colab GPU and serves them on `:8081` over Tailscale to the web UI,
+Magpie and a local MCP bridge. Conversations never pass through Colab-yoga; it manages the GPU:
 what it costs, which model runs, whether each way in works, and that the runtime stays alive
 exactly as long as it is used. LLM only: no video, image, ComfyUI or Gradio API gateway.
 

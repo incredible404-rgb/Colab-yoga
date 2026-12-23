@@ -778,7 +778,7 @@ func (a *App) waysIn() []wayIn {
 		web.state, web.note = "idle", "没有实例。唤醒并加载模型后可用。"
 		apiW.state, apiW.note = web.state, web.note
 	case acc.Llama.OK:
-		web.state, web.note = "ok", "浏览器直接打开 llama-server 网页界面；只在 tailnet 内可见，免密钥。首次打开要下载约 3 MB 页面资源，之后走缓存。"
+		web.state, web.note = "ok", "浏览器直接打开模型网页界面；只在 tailnet 内可见，免密钥。首次打开要下载约 3 MB 页面资源，之后走缓存。"
 		apiW.state, apiW.note = "ok", "模型名 "+alias+"；tailnet 内无需 API Key。"
 	default:
 		web.state, web.note = "down", down

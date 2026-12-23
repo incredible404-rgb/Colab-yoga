@@ -773,6 +773,10 @@ func probeLlama(base string) LlamaProbe {
 		p.Err = shortErr(err)
 		return p
 	}
+	if loaded, ok := health["loaded"].(bool); ok && !loaded {
+		p.Err = "模型未加载"
+		return p
+	}
 	p.OK = true
 	// The model and the slots are independent round trips over the tailnet: ask both at
 	// once, so a probe costs one round trip after /health rather than two.

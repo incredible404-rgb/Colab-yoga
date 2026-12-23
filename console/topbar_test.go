@@ -457,7 +457,7 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 	a := fakeApp(t)
 	tt := show(t, a, 1440, 900)
-	if hasTextPart(tt, "浏览器直接打开 llama-server 网页界面") {
+	if hasTextPart(tt, "浏览器直接打开模型网页界面") {
 		t.Error("a way in that works should keep its note for the tooltip")
 	}
 	if !hasTextPart(tt, "供应商在 Magpie 里是关闭的") {

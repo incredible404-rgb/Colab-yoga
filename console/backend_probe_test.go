@@ -37,6 +37,35 @@ func TestProbeLlamaAsksModelsAndSlotsTogether(t *testing.T) {
 	}
 }
 
+// Strata's /health returns HTTP 200 with loaded=false while unloaded or after an engine crash;
+// probeLlama must treat that as offline, and accept loaded=true with Strata's /v1/models and /slots.
+func TestProbeLlamaHandlesStrataHealthLoadedFlag(t *testing.T) {
+	loaded := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			if loaded {
+				_, _ = w.Write([]byte(`{"status":"ok","loaded":true,"service":"strata"}`))
+			} else {
+				_, _ = w.Write([]byte(`{"status":"ok","loaded":false,"service":"strata"}`))
+			}
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"Huihui-Q5-Strata","meta":{"n_ctx":262144}}]}`))
+		case "/slots":
+			_, _ = w.Write([]byte(`[{"id":0,"n_ctx":262144,"is_processing":false,"n_prompt_tokens":64}]`))
+		}
+	}))
+	defer srv.Close()
+	if p := probeLlama(srv.URL); p.OK || !strings.Contains(p.Err, "未加载") {
+		t.Fatalf("unloaded Strata counted as ready: %+v", p)
+	}
+	loaded = true
+	p := probeLlama(srv.URL)
+	if !p.OK || p.Alias != "Huihui-Q5-Strata" || p.NCtx != 262144 || p.SlotsTotal != 1 || p.SlotsBusy != 0 {
+		t.Fatalf("loaded Strata probe mismatch: %+v", p)
+	}
+}
+
 // The local MCP counts as up only when /health identifies it. A listening port proves
 // nothing, so a foreign HTTP listener on the same port must not turn the card green.
 func TestProbeMCPNeedsTheServiceToIdentifyItself(t *testing.T) {
