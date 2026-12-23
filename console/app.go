@@ -64,9 +64,11 @@ type App struct {
 	ctxK                   int
 	hfToken                string
 	folded                 map[string]bool // modelGroup keys folded in the left rail
+	hidden                 map[string]bool // modelGroup keys hidden from the left rail
 
 	// live
 	page              string // "dashboard" | "connection"
+	hiddenOpen        bool   // the rail's hidden-series disclosure is expanded
 	navWidth          *ui.Signal[float32]
 	connected         bool
 	failures          int
@@ -176,7 +178,8 @@ func newApp(p Paths) *App {
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
-	a.folded = readFolded(m)
+	a.folded = readGroupSet(m, "collapsedGroups")
+	a.hidden = readGroupSet(m, "hiddenGroups")
 	a.urlDraft.Set(a.serverURL)
 	a.keeper = readKeeper(p.Keeper)
 	a.ledger = readLedger(p.Ledger)
@@ -1077,12 +1080,35 @@ func (a *App) setTheme(name string) {
 	_ = a.set.Set(map[string]any{"consoleTheme": name})
 }
 
-func readFolded(m map[string]any) map[string]bool {
+func readGroupSet(m map[string]any, key string) map[string]bool {
 	out := map[string]bool{}
-	for _, k := range strSlice(m, "collapsedGroups") {
-		out[strings.ToLower(k)] = true
+	raw, ok := m[key].([]any)
+	if !ok {
+		return out
+	}
+	for _, item := range raw {
+		v, ok := item.(string)
+		if !ok || strings.TrimSpace(v) == "" {
+			continue
+		}
+		// Unknown-base groups are keyed as " " + m.ID (case-sensitive, leading space);
+		// known-base groups are lowercased repo names.
+		if strings.HasPrefix(v, " ") {
+			out[v] = true
+		} else {
+			out[strings.ToLower(strings.TrimSpace(v))] = true
+		}
 	}
 	return out
+}
+
+func (a *App) saveGroupSet(key string, set map[string]bool) {
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	_ = a.set.Set(map[string]any{key: keys})
 }
 
 func (a *App) groupFolded(key string) bool { return a.folded[key] }
@@ -1096,12 +1122,69 @@ func (a *App) toggleGroup(key string) {
 	} else {
 		a.folded[key] = true
 	}
-	keys := make([]string, 0, len(a.folded))
-	for k := range a.folded {
-		keys = append(keys, k)
+	a.saveGroupSet("collapsedGroups", a.folded)
+}
+
+func (a *App) groupActive(g modelGroup) bool {
+	return slices.ContainsFunc(g.Models, func(m Model) bool { return a.running(m) || a.switching == m.ID })
+}
+
+func (a *App) cannotHide(g modelGroup) string {
+	for _, m := range g.Models {
+		if a.switching == m.ID {
+			return "正在装载中，稍后再隐藏"
+		}
+		if a.running(m) {
+			return "正在运行中，先切换别的模型再隐藏"
+		}
 	}
-	slices.Sort(keys)
-	_ = a.set.Set(map[string]any{"collapsedGroups": keys})
+	return ""
+}
+
+func (a *App) groupHidden(key string) bool { return a.hidden[key] }
+
+func (a *App) setGroupHidden(key string, hide bool) {
+	if a.hidden == nil {
+		a.hidden = map[string]bool{}
+	}
+	if hide {
+		a.hidden[key] = true
+	} else {
+		delete(a.hidden, key)
+	}
+	a.saveGroupSet("hiddenGroups", a.hidden)
+	if !hide && len(a.hiddenGroups()) == 0 {
+		a.hiddenOpen = false
+	}
+}
+
+func (a *App) hideGroup(g modelGroup) {
+	if a.cannotHide(g) != "" {
+		return
+	}
+	a.setGroupHidden(g.Key, true)
+	a.say("已隐藏 "+g.label(), func() { a.setGroupHidden(g.Key, false) })
+}
+
+func (a *App) visibleGroups() []modelGroup {
+	all := a.groups()
+	out := make([]modelGroup, 0, len(all))
+	for _, g := range all {
+		if !a.groupHidden(g.Key) || a.groupActive(g) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func (a *App) hiddenGroups() []modelGroup {
+	var out []modelGroup
+	for _, g := range a.groups() {
+		if a.groupHidden(g.Key) && !a.groupActive(g) {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 func (a *App) saveAccessURLs() {

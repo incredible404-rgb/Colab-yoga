@@ -66,6 +66,9 @@ file when it changes. The console shows the models of one `base` (compared witho
 card and keeps them next to each other in its other lists; one without `base` stands by itself.
 A multi-version card in the rail can be folded from its header (remembered in `settings.json` as
 `collapsedGroups`), keeping one status line visible whenever one of its versions runs or loads.
+Any series can also be hidden from the rail via its context menu or **管理** (remembered as
+`hiddenGroups`, without altering the runners file), surfacing automatically while one of its
+models runs or loads and restorable from the collapsed hidden drawer at the foot of the rail.
 The console takes the access address (Tailscale Service host) from the
 `SERVICE_FQDN` in the scripts, else from the first `*.ts.net` host in them; when neither is
 there, fill it in by hand under "Connection" → "Access addresses".

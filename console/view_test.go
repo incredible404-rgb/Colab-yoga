@@ -455,6 +455,33 @@ func TestSnapshots(t *testing.T) {
 			a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
 			a.folded = map[string]bool{"qwen/qwen4-35b-a3b": true}
 		}},
+		{"groups_hidden_tray_dark_1440", 1440, 900, func(a *App) {
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.hidden = map[string]bool{"qwen/qwen4-35b-a3b": true, "zai-org/glm-5.3-flash": true}
+			a.hiddenOpen = true
+		}},
+		{"groups_hidden_tray_light_1440", 1440, 900, func(a *App) {
+			a.themeName = "light"
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.hidden = map[string]bool{"qwen/qwen4-35b-a3b": true, "zai-org/glm-5.3-flash": true}
+			a.hiddenOpen = true
+		}},
+		{"manage_hidden_dark_1440", 1440, 900, func(a *App) {
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.hidden = map[string]bool{"qwen/qwen4-35b-a3b": true}
+			a.add.open.Set(true)
+		}},
 	}
 	for _, s := range shots {
 		a := fakeApp(t)

@@ -519,7 +519,8 @@ func (a *App) navList() {
 			})
 			a.manageButton()
 		})
-		ui.For(a.follow(a.groups), groupKey, a.groupCard)
+		ui.For(a.follow(a.visibleGroups), groupKey, a.groupCard)
+		a.hiddenTray()
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
 			a.noModels()
 		})
@@ -666,14 +667,14 @@ func (a *App) running(m Model) bool {
 func (a *App) groupCard(g modelGroup) {
 	running := func() bool { return slices.ContainsFunc(g.Models, a.running) }
 	loading := func() bool { return slices.ContainsFunc(g.Models, func(m Model) bool { return a.switching == m.ID }) }
-	i := slices.IndexFunc(a.groups(), func(x modelGroup) bool { return x.Key == g.Key })
+	i := slices.IndexFunc(a.visibleGroups(), func(x modelGroup) bool { return x.Key == g.Key })
 	box := ui.Column().Style(s.Radius(10), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
 		s.BorderWidth(1.5), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
 		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
 		s.When(a.follow(running), s.BorderColor(pal.Success), s.Hover(s.BorderColor(pal.Success))), colorMotion)
 	arrive(box, time.Duration(i+2)*stagger, true)
 	if len(g.Models) == 1 {
-		box.Style(s.Padding(10, 12), s.Gap(3)).Children(func() { a.modelRow(g.Models[0], g.Models[0].Name) })
+		box.Style(s.Padding(10, 12), s.Gap(3)).Children(func() { a.modelRow(g, g.Models[0], g.Models[0].Name) })
 		return
 	}
 	folded := a.follow(func() bool { return a.groupFolded(g.Key) })
@@ -710,6 +711,10 @@ func (a *App) groupCard(g modelGroup) {
 				}
 				return "点击收起" + baseTip
 			})).
+			ContextMenu(func(menu *ui.Menu) {
+				menu.Item("在侧栏隐藏这个系列").Disabled(a.cannotHide(g) != "").OnClick(a.on(func() { a.hideGroup(g) }))
+				menu.Item("管理模型").OnClick(a.on(a.openManage))
+			}).
 			OnClick(a.on(func() { a.toggleGroup(g.Key) })).Children(func() {
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 				words(g.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
@@ -721,7 +726,7 @@ func (a *App) groupCard(g modelGroup) {
 			ui.Column().Style(s.Padding(0, 12, 10, 12), s.Gap(8), foldMotion).Children(func() {
 				for _, m := range g.Models {
 					ui.Column().Style(s.Padding(8, 0, 0, 0), s.BorderWidth(1, 0, 0, 0),
-						s.BorderColor(pal.Border), themeMotion).Children(func() { a.modelRow(m, versionName(g.Name, m.Name)) })
+						s.BorderColor(pal.Border), themeMotion).Children(func() { a.modelRow(g, m, versionName(g.Name, m.Name)) })
 				}
 			})
 		})
@@ -774,13 +779,62 @@ func (a *App) foldMark(folded func() bool) {
 	})
 }
 
+// hiddenTray sits quietly at the foot of the model list whenever one or more series are
+// hidden from the rail, letting the user bring any of them back in a click.
+func (a *App) hiddenTray() {
+	ui.Show(a.follow(func() bool { return len(a.hiddenGroups()) > 0 }), func() {
+		ui.Column().Style(s.Margin(4, 0, 6, 0), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border),
+			s.Background(pal.Raised.Alpha(0)), s.Overflow(s.Clip), foldMotion).Children(func() {
+			ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(8, 12), s.Cursor(s.CursorPointer),
+				s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
+				s.Pressed(s.Background(pal.Raised.Alpha(0.75))), colorMotion).
+				Label(a.follow(func() string {
+					if a.hiddenOpen {
+						return "收起已隐藏的模型"
+					}
+					return "查看已隐藏的模型"
+				})).
+				Tooltip("点开可随时把隐藏的模型重新放回侧栏").
+				OnClick(a.on(func() { a.hiddenOpen = !a.hiddenOpen })).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					words(a.follow(func() string { return fmt.Sprintf("已隐藏 %d 个系列", len(a.hiddenGroups())) }),
+						12, pal.Text3, s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
+					a.foldMark(a.follow(func() bool { return !a.hiddenOpen }))
+				})
+			})
+			ui.Show(a.follow(func() bool { return a.hiddenOpen }), func() {
+				ui.Column().Style(s.Padding(0, 10, 8, 10), s.Gap(4), foldMotion).Children(func() {
+					ui.For(a.follow(a.hiddenGroups), groupKey, func(g modelGroup) {
+						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
+							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
+							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Gap(1)).Children(func() {
+								words(g.label(), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).Tooltip(g.label())
+								if len(g.Models) > 1 {
+									words(fmt.Sprintf("%d 个版本", len(g.Models)), 11, pal.Text3, s.NoWrap(true))
+								}
+							})
+							a.button("显示", button{look: is(ghost), do: func() { a.setGroupHidden(g.Key, false) }},
+								s.Padding(3, 8), s.FontSize(12)).Label("显示 " + g.label())
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
 // modelRow is one model in its card, under the name given. While some model is being served,
 // loading this one is a switch.
-func (a *App) modelRow(m Model, name string) {
+func (a *App) modelRow(g modelGroup, m Model, name string) {
 	running := func() bool { return a.running(m) }
 	loading := func() bool { return a.switching == m.ID }
 	ask := ui.NewSignal(false)
+	hideLabel := "在侧栏隐藏"
+	if len(g.Models) > 1 {
+		hideLabel = "在侧栏隐藏这个系列"
+	}
 	row := ui.Column().Style(s.Gap(3), s.Width(s.Fill)).ContextMenu(func(menu *ui.Menu) {
+		menu.Item(hideLabel).Disabled(a.cannotHide(g) != "").OnClick(a.on(func() { a.hideGroup(g) }))
 		menu.Item("移除…").Danger().Disabled(a.cannotRemove(m) != "").OnClick(func() { ask.Set(true) })
 		menu.Item("管理模型").OnClick(a.on(a.openManage))
 	})

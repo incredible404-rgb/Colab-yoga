@@ -17,9 +17,10 @@ const (
 // 2-minute hardware sparklines. It carries no tokens, keys, runner scripts or raw logs.
 type hotswapState struct {
 	SavedAt   time.Time    `json:"saved_at"`
-	Page      string       `json:"page,omitempty"`
-	LogsOpen  bool         `json:"logs_open,omitempty"`
-	ServerURL string       `json:"server_url,omitempty"`
+	Page       string       `json:"page,omitempty"`
+	LogsOpen   bool         `json:"logs_open,omitempty"`
+	HiddenOpen bool         `json:"hidden_open,omitempty"`
+	ServerURL  string       `json:"server_url,omitempty"`
 	Connected bool         `json:"connected,omitempty"`
 	Status    *Status      `json:"status,omitempty"`
 	StatusAt  time.Time    `json:"status_at,omitempty"`
@@ -38,9 +39,10 @@ func (a *App) writeHotswap() {
 	}
 	snap := hotswapState{
 		SavedAt:   a.now(),
-		Page:      a.page,
-		LogsOpen:  a.logsOpen,
-		ServerURL: a.serverURL,
+		Page:       a.page,
+		LogsOpen:   a.logsOpen,
+		HiddenOpen: a.hiddenOpen,
+		ServerURL:  a.serverURL,
 		Connected: a.connected,
 		StatusAt:  a.statusAt,
 		Acct:      a.acct,
@@ -91,6 +93,7 @@ func (a *App) loadHotswap() {
 		a.page = snap.Page
 	}
 	a.logsOpen = snap.LogsOpen
+	a.hiddenOpen = snap.HiddenOpen
 	if snap.Acct.Known {
 		a.acct, a.acctAt = snap.Acct, snap.AcctAt
 	}

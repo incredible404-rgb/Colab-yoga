@@ -269,6 +269,107 @@ func TestGroupCardFoldsAndRemembers(t *testing.T) {
 	}
 }
 
+func TestHideSeriesInRailAndRestore(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1200, 800)
+	tt.Advance(2 * time.Second)
+
+	// Right-clicking a multi-version group header hides the whole series at once with an Undo.
+	if err := tt.RightClick("收起 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("在侧栏隐藏这个系列"); err != nil {
+		t.Fatalf("%v; menu %q", err, tt.Menu())
+	}
+	tt.Advance(2 * time.Second)
+	if tt.moving() {
+		t.Error("hiding a series must come to rest")
+	}
+	if tt.HasText("UD-Q8_K_XL") || tt.HasText("Unbound v1.4 (Q8_0)") {
+		t.Errorf("hidden series versions must leave the rail: %q", tt.Texts())
+	}
+	if !tt.HasText("已隐藏 1 个系列") {
+		t.Errorf("hidden tray must appear: %q", tt.Texts())
+	}
+
+	// Undo toast brings the just-hidden series right back.
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("UD-Q8_K_XL") || tt.HasText("已隐藏") {
+		t.Errorf("undo toast should restore the hidden series: %q", tt.Texts())
+	}
+
+	// Hide both the multi-version series and a base-less solo model (leading-space key), and verify persistence.
+	if err := tt.RightClick("收起 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("在侧栏隐藏这个系列"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.RightClick("GLM-5.3-Flash (320B-A18B)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("在侧栏隐藏"); err != nil {
+		t.Fatalf("%v; menu %q", err, tt.Menu())
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("已隐藏 2 个系列") || tt.HasExactText("GLM-5.3-Flash (320B-A18B)") {
+		t.Errorf("both hidden series should move to tray: %q", tt.Texts())
+	}
+	restarted := newApp(a.paths)
+	if !restarted.groupHidden("qwen/qwen4-35b-a3b") || !restarted.groupHidden(" glm53-flash") {
+		t.Errorf("restarted console must keep both base-keyed and solo hidden groups: %+v", restarted.hidden)
+	}
+
+	// A running model cannot be hidden from the rail.
+	if a.cannotHide(modelGroup{Key: " gemma4-31b", Models: []Model{*a.modelByID("gemma4-31b")}}) == "" {
+		t.Error("a running model must not be hideable")
+	}
+
+	// If a version inside a hidden series starts running, the series surfaces in the rail automatically.
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Unbound v1.4 (Q8_0)") || !tt.HasText("已隐藏 1 个系列") {
+		t.Errorf("a hidden series whose version runs must surface in the rail: %q", tt.Texts())
+	}
+	// Switching back returns it cleanly to the hidden tray.
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Gemma-4-31B-it-ARA-Heretic-Q8_0", "gemma4-31b"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("已隐藏 2 个系列") {
+		t.Errorf("switching away should leave the hidden preference intact: %q", tt.Texts())
+	}
+
+	// Expanding the tray lets the user bring hidden series back in one click.
+	if err := tt.Click("查看已隐藏的模型"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if err := tt.Click("显示 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("UD-Q8_K_XL") || !tt.HasText("已隐藏 1 个系列") {
+		t.Errorf("restoring one series should bring it back: %q", tt.Texts())
+	}
+	if err := tt.Click("显示 GLM-5.3-Flash (320B-A18B)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if tt.HasText("已隐藏") || a.hiddenOpen || tt.moving() {
+		t.Errorf("restoring the last hidden series must close and hide the tray cleanly: open=%v moving=%v texts=%q",
+			a.hiddenOpen, tt.moving(), tt.Texts())
+	}
+	if got := readGroupSet(a.set.Load(), "hiddenGroups"); len(got) != 0 {
+		t.Errorf("restoring all series should clear hiddenGroups: %+v", got)
+	}
+}
+
 func TestTheScriptsKeysAreNeverKept(t *testing.T) {
 	runners, err := readRunners(writeRunners(t, t.TempDir(), shippedRunners))
 	if err != nil {

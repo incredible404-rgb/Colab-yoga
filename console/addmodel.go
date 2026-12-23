@@ -507,14 +507,19 @@ func (a *App) libraryList() {
 		})
 		ui.For(a.follow(a.groups), groupKey, func(g modelGroup) {
 			ui.Column().Style(s.Padding(4, 0)).Children(func() {
+				hidden := a.follow(func() bool { return a.groupHidden(g.Key) })
 				if len(g.Models) == 1 {
-					a.libraryRow(g.Models[0], g.Models[0].Name)
+					a.libraryRow(g.Models[0], g.Models[0].Name, hidden, &g)
 					return
 				}
-				words(g.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Padding(4, 0)).Tooltip("基模 " + g.Models[0].Base)
+				ui.Row().Style(libraryLine).Children(func() {
+					words(g.Name, 13, pal.Text, s.When(hidden, s.TextColor(pal.Text3)), s.FontWeight(600),
+						s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40), colorMotion).Tooltip("基模 " + g.Models[0].Base)
+					a.hideToggle(g)
+				})
 				ui.Column().Style(s.Padding(0, 0, 0, 12), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderStrong), themeMotion).Children(func() {
 					for _, m := range g.Models {
-						a.libraryRow(m, versionName(g.Name, m.Name))
+						a.libraryRow(m, versionName(g.Name, m.Name), hidden, nil)
 					}
 				})
 			})
@@ -536,14 +541,49 @@ func (a *App) libraryList() {
 
 var libraryLine = s.Of(s.Gap(10), s.Align(s.Center), s.Padding(2, 0))
 
-func (a *App) libraryRow(m Model, name string) {
+func (a *App) hideToggle(g modelGroup) {
+	a.button(a.follow(func() string {
+		if a.groupHidden(g.Key) {
+			return "显示"
+		}
+		return "隐藏"
+	}), button{
+		look: is(ghost),
+		off: func() string {
+			if a.groupHidden(g.Key) {
+				return ""
+			}
+			return a.cannotHide(g)
+		},
+		tip: func() string {
+			if a.groupHidden(g.Key) {
+				return "在左栏重新显示"
+			}
+			return "在左栏隐藏，不删配置，随时可再显示"
+		},
+		do: func() {
+			a.setGroupHidden(g.Key, !a.groupHidden(g.Key))
+		},
+	}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(func() string {
+		if a.groupHidden(g.Key) {
+			return "显示 " + g.label()
+		}
+		return "隐藏 " + g.label()
+	}))
+}
+
+func (a *App) libraryRow(m Model, name string, hidden func() bool, solo *modelGroup) {
 	ui.Row().Style(libraryLine).Children(func() {
-		words(name, 13, pal.Text, s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
+		words(name, 13, pal.Text, s.When(hidden, s.TextColor(pal.Text3)), s.SingleLine(true),
+			s.Grow(1), s.Shrink(1), s.MinWidth(40), colorMotion).Tooltip(m.Name)
 		if m.Added {
 			words("自己添加", 12, pal.Text3, s.NoWrap(true))
 		}
 		if m.SizeGB > 0 {
 			words(gigabytes(m.SizeGB), 12, pal.Text3, digits, s.NoWrap(true))
+		}
+		if solo != nil {
+			a.hideToggle(*solo)
 		}
 		ask := ui.NewSignal(false)
 		b := a.button("移除", button{look: is(ghost), off: func() string { return a.cannotRemove(m) }, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label("移除 " + m.Name)

@@ -47,7 +47,7 @@ Conventions shared across components (directory layout, APIs, state fields, and 
 
 **Removing models**: click **移除** in the same window, or right-click a model in the list. It only leaves the list; the one on the G4 has to be unloaded first. A model you added comes back by pasting its link again; one that came with colab-gpu-llm-service stays under **已移除** (Removed) at the foot of the window and can be put back at any time.
 
-**Versions of one base model stand together**: quantisations and fine-tunes are traced through their Hugging Face model cards to the original model and share one card, with nothing to sort by hand. Click a multi-version card's header to collapse it (the choice is remembered, and a running or loading version still shows in one line while folded).
+**Versions of one base model stand together**: quantisations and fine-tunes are traced through their Hugging Face model cards to the original model and share one card, with nothing to sort by hand. Click a multi-version card's header to collapse it (the choice is remembered, and a running or loading version still shows in one line while folded); right-click a card or use **管理** to temporarily hide a series from the rail without removing it, and restore it in one click from the **已隐藏** drawer at the foot of the list.
 
 Without colab-gpu-llm-service, Colab-yoga still signs in, wakes, keeps alive and releases instances on its own; there are just no models to load.
 

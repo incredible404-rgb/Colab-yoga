@@ -167,6 +167,13 @@ func groupModels(models []Model) []modelGroup {
 
 func groupKey(g modelGroup) string { return g.Key }
 
+func (g modelGroup) label() string {
+	if len(g.Models) == 1 || g.Name == "" {
+		return g.Models[0].Name
+	}
+	return g.Name
+}
+
 // versionName is what tells a model from the others of its group: its name without the
 // original's, which stands above them. A name that does not start with that stays whole.
 func versionName(group, name string) string {
