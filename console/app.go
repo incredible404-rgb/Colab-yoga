@@ -65,6 +65,11 @@ type App struct {
 	hfToken                string
 	folded                 map[string]bool // modelGroup keys folded in the left rail
 	hidden                 map[string]bool // modelGroup keys hidden from the left rail
+	hiddenModels           map[string]bool // individual model IDs hidden from the left rail
+	pinnedGroups           map[string]bool // modelGroup keys pinned to the top of the rail
+	pinnedModels           map[string]bool // individual model IDs pinned to the top of their group
+	groupOrder             []string        // custom display order of modelGroup keys
+	modelOrder             []string        // custom display order of model IDs within their group
 
 	// live
 	page              string // "dashboard" | "connection"
@@ -180,6 +185,11 @@ func newApp(p Paths) *App {
 	a.lastModel = str(m, "selectedModelID", "")
 	a.folded = readGroupSet(m, "collapsedGroups")
 	a.hidden = readGroupSet(m, "hiddenGroups")
+	a.hiddenModels = readStringSet(m, "hiddenModels")
+	a.pinnedGroups = readGroupSet(m, "pinnedGroups")
+	a.pinnedModels = readStringSet(m, "pinnedModels")
+	a.groupOrder = readGroupOrder(m, "groupOrder")
+	a.modelOrder = readStringList(m, "modelOrder")
 	a.urlDraft.Set(a.serverURL)
 	a.keeper = readKeeper(p.Keeper)
 	a.ledger = readLedger(p.Ledger)
@@ -1102,6 +1112,49 @@ func readGroupSet(m map[string]any, key string) map[string]bool {
 	return out
 }
 
+func readStringSet(m map[string]any, key string) map[string]bool {
+	out := map[string]bool{}
+	for _, v := range strSlice(m, key) {
+		out[v] = true
+	}
+	return out
+}
+
+func readStringList(m map[string]any, key string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range strSlice(m, key) {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func readGroupOrder(m map[string]any, key string) []string {
+	raw, ok := m[key].([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, item := range raw {
+		v, ok := item.(string)
+		if !ok || strings.TrimSpace(v) == "" {
+			continue
+		}
+		if !strings.HasPrefix(v, " ") {
+			v = strings.ToLower(strings.TrimSpace(v))
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func (a *App) saveGroupSet(key string, set map[string]bool) {
 	keys := make([]string, 0, len(set))
 	for k := range set {
@@ -1109,6 +1162,13 @@ func (a *App) saveGroupSet(key string, set map[string]bool) {
 	}
 	slices.Sort(keys)
 	_ = a.set.Set(map[string]any{key: keys})
+}
+
+func (a *App) saveStringList(key string, list []string) {
+	if list == nil {
+		list = []string{}
+	}
+	_ = a.set.Set(map[string]any{key: list})
 }
 
 func (a *App) groupFolded(key string) bool { return a.folded[key] }
@@ -1125,23 +1185,36 @@ func (a *App) toggleGroup(key string) {
 	a.saveGroupSet("collapsedGroups", a.folded)
 }
 
+func (a *App) modelActive(m Model) bool {
+	return a.running(m) || a.switching == m.ID
+}
+
 func (a *App) groupActive(g modelGroup) bool {
-	return slices.ContainsFunc(g.Models, func(m Model) bool { return a.running(m) || a.switching == m.ID })
+	return slices.ContainsFunc(g.Models, a.modelActive)
+}
+
+func (a *App) cannotHideModel(m Model) string {
+	if a.switching == m.ID {
+		return "正在装载中，稍后再隐藏"
+	}
+	if a.running(m) {
+		return "正在运行中，先切换别的模型再隐藏"
+	}
+	return ""
 }
 
 func (a *App) cannotHide(g modelGroup) string {
 	for _, m := range g.Models {
-		if a.switching == m.ID {
-			return "正在装载中，稍后再隐藏"
-		}
-		if a.running(m) {
-			return "正在运行中，先切换别的模型再隐藏"
+		if why := a.cannotHideModel(m); why != "" {
+			return why
 		}
 	}
 	return ""
 }
 
 func (a *App) groupHidden(key string) bool { return a.hidden[key] }
+
+func (a *App) modelHidden(id string) bool { return a.hiddenModels[id] }
 
 func (a *App) setGroupHidden(key string, hide bool) {
 	if a.hidden == nil {
@@ -1153,7 +1226,7 @@ func (a *App) setGroupHidden(key string, hide bool) {
 		delete(a.hidden, key)
 	}
 	a.saveGroupSet("hiddenGroups", a.hidden)
-	if !hide && len(a.hiddenGroups()) == 0 {
+	if !hide && !a.hasHiddenInRail() {
 		a.hiddenOpen = false
 	}
 }
@@ -1166,15 +1239,170 @@ func (a *App) hideGroup(g modelGroup) {
 	a.say("已隐藏 "+g.label(), func() { a.setGroupHidden(g.Key, false) })
 }
 
+func (a *App) setModelHidden(id string, hide bool) {
+	if a.hiddenModels == nil {
+		a.hiddenModels = map[string]bool{}
+	}
+	if hide {
+		a.hiddenModels[id] = true
+	} else {
+		delete(a.hiddenModels, id)
+	}
+	a.saveGroupSet("hiddenModels", a.hiddenModels)
+	if !hide && !a.hasHiddenInRail() {
+		a.hiddenOpen = false
+	}
+}
+
+func (a *App) hideModel(m Model) {
+	if a.cannotHideModel(m) != "" {
+		return
+	}
+	a.setModelHidden(m.ID, true)
+	a.say("已隐藏 "+m.Name, func() { a.setModelHidden(m.ID, false) })
+}
+
+func (a *App) groupPinned(key string) bool { return a.pinnedGroups[key] }
+
+func (a *App) modelPinned(id string) bool { return a.pinnedModels[id] }
+
+func (a *App) setGroupPinned(key string, pin bool) {
+	if a.pinnedGroups == nil {
+		a.pinnedGroups = map[string]bool{}
+	}
+	if pin {
+		a.pinnedGroups[key] = true
+	} else {
+		delete(a.pinnedGroups, key)
+	}
+	a.saveGroupSet("pinnedGroups", a.pinnedGroups)
+}
+
+func (a *App) toggleGroupPin(key string) {
+	a.setGroupPinned(key, !a.groupPinned(key))
+}
+
+func (a *App) setModelPinned(id string, pin bool) {
+	if a.pinnedModels == nil {
+		a.pinnedModels = map[string]bool{}
+	}
+	if pin {
+		a.pinnedModels[id] = true
+	} else {
+		delete(a.pinnedModels, id)
+	}
+	a.saveGroupSet("pinnedModels", a.pinnedModels)
+}
+
+func (a *App) toggleModelPin(id string) {
+	a.setModelPinned(id, !a.modelPinned(id))
+}
+
+// orderedGroups returns all groups with pinned groups first, then custom groupOrder,
+// and within each group pinned models first, then custom modelOrder.
+func (a *App) orderedGroups() []modelGroup {
+	base := groupModels(a.catalog)
+	mRank := make(map[string]int, len(a.modelOrder))
+	for i, id := range a.modelOrder {
+		mRank[id] = i
+	}
+	for i := range base {
+		ms := slices.Clone(base[i].Models)
+		slices.SortStableFunc(ms, func(x, y Model) int {
+			px, py := a.modelPinned(x.ID), a.modelPinned(y.ID)
+			if px != py {
+				if px {
+					return -1
+				}
+				return 1
+			}
+			rx, okX := mRank[x.ID]
+			ry, okY := mRank[y.ID]
+			switch {
+			case okX && okY:
+				return rx - ry
+			case okX:
+				return -1
+			case okY:
+				return 1
+			default:
+				return 0
+			}
+		})
+		base[i].Models = ms
+	}
+	gRank := make(map[string]int, len(a.groupOrder))
+	for i, k := range a.groupOrder {
+		gRank[k] = i
+	}
+	slices.SortStableFunc(base, func(x, y modelGroup) int {
+		px, py := a.groupPinned(x.Key), a.groupPinned(y.Key)
+		if px != py {
+			if px {
+				return -1
+			}
+			return 1
+		}
+		rx, okX := gRank[x.Key]
+		ry, okY := gRank[y.Key]
+		switch {
+		case okX && okY:
+			return rx - ry
+		case okX:
+			return -1
+		case okY:
+			return 1
+		default:
+			return 0
+		}
+	})
+	return base
+}
+
+func (a *App) fullGroup(key string) modelGroup {
+	for _, g := range a.orderedGroups() {
+		if g.Key == key {
+			return g
+		}
+	}
+	return modelGroup{}
+}
+
+func (a *App) visibleGroup(key string) modelGroup {
+	for _, g := range a.visibleGroups() {
+		if g.Key == key {
+			return g
+		}
+	}
+	return modelGroup{}
+}
+
 func (a *App) visibleGroups() []modelGroup {
 	all := a.groups()
 	out := make([]modelGroup, 0, len(all))
 	for _, g := range all {
-		if !a.groupHidden(g.Key) || a.groupActive(g) {
-			out = append(out, g)
+		if a.groupHidden(g.Key) {
+			if a.groupActive(g) {
+				out = append(out, g)
+			}
+			continue
+		}
+		kept := make([]Model, 0, len(g.Models))
+		for _, m := range g.Models {
+			if !a.modelHidden(m.ID) || a.modelActive(m) {
+				kept = append(kept, m)
+			}
+		}
+		if len(kept) > 0 {
+			out = append(out, modelGroup{Key: g.Key, Name: g.Name, Models: kept})
 		}
 	}
 	return out
+}
+
+type hiddenModelItem struct {
+	Group modelGroup
+	Model Model
 }
 
 func (a *App) hiddenGroups() []modelGroup {
@@ -1185,6 +1413,157 @@ func (a *App) hiddenGroups() []modelGroup {
 		}
 	}
 	return out
+}
+
+func (a *App) hiddenModelsList() []hiddenModelItem {
+	var out []hiddenModelItem
+	for _, g := range a.groups() {
+		if a.groupHidden(g.Key) && !a.groupActive(g) {
+			continue
+		}
+		for _, m := range g.Models {
+			if a.modelHidden(m.ID) && !a.modelActive(m) {
+				out = append(out, hiddenModelItem{Group: g, Model: m})
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) hasHiddenInRail() bool {
+	return len(a.hiddenGroups()) > 0 || len(a.hiddenModelsList()) > 0
+}
+
+// moveSliceItem moves src to dst's slot: before dst when dragging upward, after dst when downward.
+func moveSliceItem(items []string, src, dst string) ([]string, bool) {
+	if src == dst {
+		return items, false
+	}
+	si := slices.Index(items, src)
+	di := slices.Index(items, dst)
+	if si < 0 || di < 0 {
+		return items, false
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == src {
+			continue
+		}
+		if item == dst && si > di {
+			out = append(out, src, item)
+		} else if item == dst && si < di {
+			out = append(out, item, src)
+		} else {
+			out = append(out, item)
+		}
+	}
+	return out, true
+}
+
+// reorderGroup drags srcKey onto dstKey in the rail, adopting dstKey's pin partition if crossed.
+func (a *App) reorderGroup(srcKey, dstKey string) {
+	if srcKey == dstKey {
+		return
+	}
+	all := a.groups()
+	keys := make([]string, len(all))
+	for i, g := range all {
+		keys[i] = g.Key
+	}
+	next, ok := moveSliceItem(keys, srcKey, dstKey)
+	if !ok {
+		return
+	}
+	if a.groupPinned(srcKey) != a.groupPinned(dstKey) {
+		a.setGroupPinned(srcKey, a.groupPinned(dstKey))
+	}
+	a.groupOrder = next
+	a.saveStringList("groupOrder", a.groupOrder)
+}
+
+// canMoveGroup reports whether key can step by delta (-1 up, +1 down) within its visible pin partition.
+func (a *App) canMoveGroup(key string, delta int) bool {
+	vis := a.visibleGroups()
+	i := slices.IndexFunc(vis, func(g modelGroup) bool { return g.Key == key })
+	j := i + delta
+	if i < 0 || j < 0 || j >= len(vis) {
+		return false
+	}
+	return a.groupPinned(vis[i].Key) == a.groupPinned(vis[j].Key)
+}
+
+func (a *App) moveGroup(key string, delta int) {
+	vis := a.visibleGroups()
+	i := slices.IndexFunc(vis, func(g modelGroup) bool { return g.Key == key })
+	j := i + delta
+	if i < 0 || j < 0 || j >= len(vis) || a.groupPinned(vis[i].Key) != a.groupPinned(vis[j].Key) {
+		return
+	}
+	a.reorderGroup(vis[i].Key, vis[j].Key)
+}
+
+// reorderModel drags srcID onto dstID inside groupKey, adopting dstID's pin partition if crossed.
+func (a *App) reorderModel(groupKey, srcID, dstID string) {
+	if srcID == dstID {
+		return
+	}
+	g := a.fullGroup(groupKey)
+	if len(g.Models) < 2 {
+		return
+	}
+	ids := make([]string, len(g.Models))
+	for i, m := range g.Models {
+		ids[i] = m.ID
+	}
+	nextGroup, ok := moveSliceItem(ids, srcID, dstID)
+	if !ok {
+		return
+	}
+	if a.modelPinned(srcID) != a.modelPinned(dstID) {
+		a.setModelPinned(srcID, a.modelPinned(dstID))
+	}
+	// Rebuild flat modelOrder preserving other groups' relative order and updating this group's order.
+	inGroup := make(map[string]bool, len(nextGroup))
+	for _, id := range nextGroup {
+		inGroup[id] = true
+	}
+	var merged []string
+	inserted := false
+	for _, id := range a.modelOrder {
+		if inGroup[id] {
+			if !inserted {
+				merged = append(merged, nextGroup...)
+				inserted = true
+			}
+			continue
+		}
+		merged = append(merged, id)
+	}
+	if !inserted {
+		merged = append(merged, nextGroup...)
+	}
+	a.modelOrder = merged
+	a.saveStringList("modelOrder", a.modelOrder)
+}
+
+func (a *App) canMoveModel(groupKey, id string, delta int) bool {
+	vg := a.visibleGroup(groupKey)
+	i := slices.IndexFunc(vg.Models, func(m Model) bool { return m.ID == id })
+	j := i + delta
+	if i < 0 || j < 0 || j >= len(vg.Models) {
+		return false
+	}
+	return a.modelPinned(vg.Models[i].ID) == a.modelPinned(vg.Models[j].ID)
+}
+
+func (a *App) moveModel(groupKey, id string, delta int) {
+	vg := a.visibleGroup(groupKey)
+	i := slices.IndexFunc(vg.Models, func(m Model) bool { return m.ID == id })
+	j := i + delta
+	if i < 0 || j < 0 || j >= len(vg.Models) || a.modelPinned(vg.Models[i].ID) != a.modelPinned(vg.Models[j].ID) {
+		return
+	}
+	a.reorderModel(groupKey, vg.Models[i].ID, vg.Models[j].ID)
 }
 
 func (a *App) saveAccessURLs() {

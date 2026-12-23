@@ -66,6 +66,10 @@ file when it changes. The console shows the models of one `base` (compared witho
 card and keeps them next to each other in its other lists; one without `base` stands by itself.
 A multi-version card in the rail can be folded from its header (remembered in `settings.json` as
 `collapsedGroups`), keeping one status line visible whenever one of its versions runs or loads.
+Series and individual versions can also be hidden from the rail without leaving the catalog
+(`hiddenGroups` / `hiddenModels`, surfaced automatically while running and restored from the
+bottom disclosure), pinned to the top (`pinnedGroups` / `pinnedModels`), and reordered by
+vertical drag-and-drop or context menu (`groupOrder` / `modelOrder`).
 Any series can also be hidden from the rail via its context menu or **管理** (remembered as
 `hiddenGroups`, without altering the runners file), surfacing automatically while one of its
 models runs or loads and restorable from the collapsed hidden drawer at the foot of the rail.

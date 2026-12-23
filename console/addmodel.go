@@ -506,21 +506,39 @@ func (a *App) libraryList() {
 			words("清单是空的。", 13, pal.Text3, s.Margin(8, 0))
 		})
 		ui.For(a.follow(a.groups), groupKey, func(g modelGroup) {
+			key := g.Key
 			ui.Column().Style(s.Padding(4, 0)).Children(func() {
-				hidden := a.follow(func() bool { return a.groupHidden(g.Key) })
+				gHidden := a.follow(func() bool { return a.groupHidden(key) })
 				if len(g.Models) == 1 {
-					a.libraryRow(g.Models[0], g.Models[0].Name, hidden, &g)
+					a.libraryRow(g, g.Models[0], g.Models[0].Name, gHidden, true)
 					return
 				}
 				ui.Row().Style(libraryLine).Children(func() {
-					words(g.Name, 13, pal.Text, s.When(hidden, s.TextColor(pal.Text3)), s.FontWeight(600),
+					words(g.Name, 13, pal.Text, s.When(gHidden, s.TextColor(pal.Text3)), s.FontWeight(600),
 						s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40), colorMotion).Tooltip("基模 " + g.Models[0].Base)
+					a.pinButton(
+						func() bool { return a.groupPinned(key) },
+						func() string {
+							if a.groupPinned(key) {
+								return "取消置顶 " + g.Name
+							}
+							return "置顶 " + g.Name
+						},
+						func() string {
+							if a.groupPinned(key) {
+								return "已置顶该系列，点击取消"
+							}
+							return "置顶该系列到侧栏顶部"
+						},
+						func() { a.toggleGroupPin(key) },
+					)
 					a.hideToggle(g)
 				})
 				ui.Column().Style(s.Padding(0, 0, 0, 12), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderStrong), themeMotion).Children(func() {
-					for _, m := range g.Models {
-						a.libraryRow(m, versionName(g.Name, m.Name), hidden, nil)
-					}
+					ui.For(a.follow(func() []Model { return a.fullGroup(key).Models }), func(m Model) string { return m.ID }, func(m Model) {
+						mHidden := a.follow(func() bool { return a.groupHidden(key) || a.modelHidden(m.ID) })
+						a.libraryRow(g, m, versionName(g.Name, m.Name), mHidden, false)
+					})
 				})
 			})
 		})
@@ -542,37 +560,74 @@ func (a *App) libraryList() {
 var libraryLine = s.Of(s.Gap(10), s.Align(s.Center), s.Padding(2, 0))
 
 func (a *App) hideToggle(g modelGroup) {
+	key := g.Key
 	a.button(a.follow(func() string {
-		if a.groupHidden(g.Key) {
+		if a.groupHidden(key) {
 			return "显示"
 		}
 		return "隐藏"
 	}), button{
 		look: is(ghost),
 		off: func() string {
-			if a.groupHidden(g.Key) {
+			if a.groupHidden(key) {
 				return ""
 			}
-			return a.cannotHide(g)
+			return a.cannotHide(a.fullGroup(key))
 		},
 		tip: func() string {
-			if a.groupHidden(g.Key) {
+			if a.groupHidden(key) {
 				return "在左栏重新显示"
 			}
 			return "在左栏隐藏，不删配置，随时可再显示"
 		},
 		do: func() {
-			a.setGroupHidden(g.Key, !a.groupHidden(g.Key))
+			a.setGroupHidden(key, !a.groupHidden(key))
 		},
 	}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(func() string {
-		if a.groupHidden(g.Key) {
+		if a.groupHidden(key) {
 			return "显示 " + g.label()
 		}
 		return "隐藏 " + g.label()
 	}))
 }
 
-func (a *App) libraryRow(m Model, name string, hidden func() bool, solo *modelGroup) {
+func (a *App) hideModelToggle(g modelGroup, m Model) {
+	key := g.Key
+	a.button(a.follow(func() string {
+		if a.modelHidden(m.ID) {
+			return "显示"
+		}
+		return "隐藏"
+	}), button{
+		look: is(ghost),
+		off: func() string {
+			if a.groupHidden(key) {
+				return "整个系列已隐藏"
+			}
+			if a.modelHidden(m.ID) {
+				return ""
+			}
+			return a.cannotHideModel(m)
+		},
+		tip: func() string {
+			if a.modelHidden(m.ID) {
+				return "在左栏重新显示这个版本"
+			}
+			return "只在左栏隐藏这个版本，不删配置"
+		},
+		do: func() {
+			a.setModelHidden(m.ID, !a.modelHidden(m.ID))
+		},
+	}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(func() string {
+		if a.modelHidden(m.ID) {
+			return "显示 " + m.Name
+		}
+		return "隐藏 " + m.Name
+	}))
+}
+
+func (a *App) libraryRow(g modelGroup, m Model, name string, hidden func() bool, solo bool) {
+	key := g.Key
 	ui.Row().Style(libraryLine).Children(func() {
 		words(name, 13, pal.Text, s.When(hidden, s.TextColor(pal.Text3)), s.SingleLine(true),
 			s.Grow(1), s.Shrink(1), s.MinWidth(40), colorMotion).Tooltip(m.Name)
@@ -582,8 +637,42 @@ func (a *App) libraryRow(m Model, name string, hidden func() bool, solo *modelGr
 		if m.SizeGB > 0 {
 			words(gigabytes(m.SizeGB), 12, pal.Text3, digits, s.NoWrap(true))
 		}
-		if solo != nil {
-			a.hideToggle(*solo)
+		if solo {
+			a.pinButton(
+				func() bool { return a.groupPinned(key) },
+				func() string {
+					if a.groupPinned(key) {
+						return "取消置顶 " + m.Name
+					}
+					return "置顶 " + m.Name
+				},
+				func() string {
+					if a.groupPinned(key) {
+						return "已置顶，点击取消"
+					}
+					return "置顶到侧栏顶部"
+				},
+				func() { a.toggleGroupPin(key) },
+			)
+			a.hideToggle(g)
+		} else {
+			a.pinButton(
+				func() bool { return a.modelPinned(m.ID) },
+				func() string {
+					if a.modelPinned(m.ID) {
+						return "取消置顶 " + m.Name
+					}
+					return "置顶 " + m.Name
+				},
+				func() string {
+					if a.modelPinned(m.ID) {
+						return "已置顶该版本，点击取消"
+					}
+					return "置顶到本系列最上方"
+				},
+				func() { a.toggleModelPin(m.ID) },
+			)
+			a.hideModelToggle(g, m)
 		}
 		ask := ui.NewSignal(false)
 		b := a.button("移除", button{look: is(ghost), off: func() string { return a.cannotRemove(m) }, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label("移除 " + m.Name)

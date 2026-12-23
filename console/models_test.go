@@ -370,6 +370,145 @@ func TestHideSeriesInRailAndRestore(t *testing.T) {
 	}
 }
 
+func TestHideSingleVersionInGroupAndRestore(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1200, 800)
+	tt.Advance(2 * time.Second)
+
+	// Right-clicking one version inside a multi-version group hides only that version.
+	if err := tt.RightClick("Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("隐藏这个版本"); err != nil {
+		t.Fatalf("%v; menu %q", err, tt.Menu())
+	}
+	tt.Advance(2 * time.Second)
+	if tt.HasExactText("Unbound v1.4 (Q8_0)") {
+		t.Errorf("individually hidden version must leave the rail: %q", tt.Texts())
+	}
+	if !tt.HasText("Qwen4-35B-A3B (UD-Q8_K_XL)") || !tt.HasText("已隐藏 1 个版本") {
+		t.Errorf("sibling should remain visible and tray should count the version: %q", tt.Texts())
+	}
+
+	// Undo restores the version cleanly.
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Unbound v1.4 (Q8_0)") || tt.HasText("已隐藏") {
+		t.Errorf("undo should restore the version: %q", tt.Texts())
+	}
+
+	// Hide again and verify persistence across restart + auto-surface while running.
+	if err := tt.RightClick("Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("隐藏这个版本"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	restarted := newApp(a.paths)
+	if !restarted.modelHidden("qwen4-unbound") {
+		t.Errorf("restarted console must keep hiddenModels: %+v", restarted.hiddenModels)
+	}
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !tt.HasExactText("Unbound v1.4 (Q8_0)") || tt.HasExactText("已隐藏 1 个版本") {
+		t.Errorf("hidden version that starts running must surface in the rail: %q", tt.Texts())
+	}
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Gemma-4-31B-it-ARA-Heretic-Q8_0", "gemma4-31b"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+
+	// Restore from the bottom hidden tray in one click.
+	if err := tt.Click("查看已隐藏的模型"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if err := tt.Click("显示 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Unbound v1.4 (Q8_0)") || tt.HasText("已隐藏") {
+		t.Errorf("restoring the last hidden version must clear the tray: %q", tt.Texts())
+	}
+}
+
+func TestPinAndReorderSeriesAndVersions(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1200, 800)
+	tt.Advance(2 * time.Second)
+
+	// Star-pinning a solo card moves it to the top of the rail.
+	if err := tt.Click("置顶 GLM-5.3-Flash (320B-A18B)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	vis := a.visibleGroups()
+	if len(vis) < 2 || vis[0].Key != " glm53-flash" {
+		t.Fatalf("pinned solo card must be first: %+v", vis)
+	}
+	glmBox, ok1 := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	qwenBox, ok2 := tt.Find("Qwen4-35B-A3B")
+	if !ok1 || !ok2 || glmBox.Y >= qwenBox.Y {
+		t.Errorf("pinned card should render above unpinned: glm=%.1f qwen=%.1f", glmBox.Y, qwenBox.Y)
+	}
+
+	// Star-pinning a version inside a multi-version group puts it first inside that group.
+	if err := tt.Click("置顶 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	qg := a.visibleGroup("qwen/qwen4-35b-a3b")
+	if len(qg.Models) != 2 || qg.Models[0].ID != "qwen4-unbound" {
+		t.Fatalf("pinned version must be first in its group: %+v", qg.Models)
+	}
+	uBox, okU := tt.Find("Unbound v1.4 (Q8_0)")
+	qBox, okQ := tt.Find("UD-Q8_K_XL")
+	if !okU || !okQ || uBox.Y >= qBox.Y {
+		t.Errorf("pinned version should render above sibling: unbound=%.1f ud=%.1f", uBox.Y, qBox.Y)
+	}
+
+	// Unpin both and reorder via context menu + drag helper; verify persistence across restart.
+	if err := tt.Click("取消置顶 GLM-5.3-Flash (320B-A18B)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("取消置顶 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+
+	if err := tt.RightClick("Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("上移"); err != nil {
+		t.Fatalf("%v; menu %q", err, tt.Menu())
+	}
+	tt.Advance(2 * time.Second)
+	if got := a.visibleGroup("qwen/qwen4-35b-a3b").Models[0].ID; got != "qwen4-unbound" {
+		t.Errorf("moving version up should put it first: %q", got)
+	}
+
+	a.reorderGroup(" glm53-flash", "qwen/qwen4-35b-a3b")
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if got := a.visibleGroups()[0].Key; got != " glm53-flash" {
+		t.Errorf("drag reorderGroup should move target to top: %q", got)
+	}
+
+	restarted := newApp(a.paths)
+	if restarted.visibleGroups()[0].Key != " glm53-flash" ||
+		restarted.visibleGroup("qwen/qwen4-35b-a3b").Models[0].ID != "qwen4-unbound" {
+		t.Errorf("restarted console must preserve custom groupOrder and modelOrder: groups=%+v qwen=%+v",
+			restarted.visibleGroups(), restarted.visibleGroup("qwen/qwen4-35b-a3b").Models)
+	}
+}
+
 func TestTheScriptsKeysAreNeverKept(t *testing.T) {
 	runners, err := readRunners(writeRunners(t, t.TempDir(), shippedRunners))
 	if err != nil {
