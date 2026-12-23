@@ -519,7 +519,7 @@ func (a *App) navList() {
 			})
 			a.manageButton()
 		})
-		ui.For(a.follow(a.visibleGroups), groupCardKey, a.groupCard)
+		ui.For(a.follow(a.visibleGroupSlots), groupSlotKey, a.groupCard)
 		a.hiddenTray()
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
 			a.noModels()
@@ -663,13 +663,6 @@ func (a *App) running(m Model) bool {
 type dragGroup struct{ Key string }
 type dragModel struct{ GroupKey, ID string }
 
-func groupCardKey(g modelGroup) string {
-	if len(g.Models) == 1 {
-		return "1:" + g.Key
-	}
-	return "N:" + g.Key
-}
-
 // pinButton draws a compact 5-point star that toggles pin/favorite state in one click.
 func (a *App) pinButton(pinned func() bool, label, tip func() string, onClick func()) {
 	btn := ui.ButtonBase().Style(s.Size(20, 20), s.Radius(6), s.Cursor(s.CursorPointer),
@@ -681,6 +674,8 @@ func (a *App) pinButton(pinned func() bool, label, tip func() string, onClick fu
 		icon := ui.Box().Style(s.Size(12, 12), s.NoShrink(true))
 		warm := steady(icon, pal.Warning)
 		muted := steady(icon, pal.Text3)
+		a.redrawOn(icon, pinned)
+		press(btn, icon, 0.85, nil)
 		icon.Draw(func(pt *ui.Painter, r ui.Rect) {
 			var p ui.Path
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
@@ -706,31 +701,38 @@ func (a *App) pinButton(pinned func() bool, label, tip func() string, onClick fu
 // card, so that what belongs together shows without a word. Multi-version cards can be
 // folded from their header; while folded, a running or loading version still shows in one
 // line. Cards and versions can be pinned, individually hidden, and reordered by drag or menu.
-func (a *App) groupCard(g modelGroup) {
-	key := g.Key
+func (a *App) groupCard(slot groupSlot) {
+	key := slot.Key
 	live := func() modelGroup {
 		if cur := a.visibleGroup(key); cur.Key != "" {
 			return cur
 		}
-		return g
+		return modelGroup{Key: slot.Key, Name: slot.Name}
 	}
 	full := func() modelGroup {
 		if cur := a.fullGroup(key); cur.Key != "" {
 			return cur
 		}
-		return g
+		return live()
 	}
 	running := func() bool { return slices.ContainsFunc(live().Models, a.running) }
 	loading := func() bool { return slices.ContainsFunc(live().Models, func(m Model) bool { return a.switching == m.ID }) }
+	lifted := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase == 1 })
+	onTop := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase > 0 })
+	hasFlyingRow := a.follow(func() bool {
+		return a.flyingModel != "" && a.flyPhase > 0 && slices.ContainsFunc(live().Models, func(m Model) bool { return m.ID == a.flyingModel })
+	})
 	dragging := ui.NewSignal(false)
 	dropOver := ui.NewSignal(false)
-	i := slices.IndexFunc(a.visibleGroups(), func(x modelGroup) bool { return x.Key == key })
 	box := ui.Column().Style(s.Radius(10), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
 		s.BorderWidth(1.5), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
+		s.When(hasFlyingRow, s.ZIndex(10)),
+		s.When(onTop, s.ZIndex(30)),
+		s.When(lifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyCardShadow),
 		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
 		s.When(a.follow(running), s.BorderColor(pal.Success), s.Hover(s.BorderColor(pal.Success))),
 		s.When(dragging.Get, s.Opacity(0.5)),
-		s.When(dropOver.Get, s.BorderColor(pal.Accent), s.Background(pal.Raised.Alpha(0.35))), colorMotion).
+		s.When(dropOver.Get, s.BorderColor(pal.Accent), s.Background(pal.Raised.Alpha(0.35))), reorderMotion).
 		OnDragOver(func(d dragGroup, over bool) { dropOver.Set(over && d.Key != key) }).
 		OnDrop(func(d dragGroup, _ ui.Point) {
 			dropOver.Set(false)
@@ -738,10 +740,14 @@ func (a *App) groupCard(g modelGroup) {
 				a.on(func() { a.reorderGroup(d.Key, key) })()
 			}
 		})
-	arrive(box, time.Duration(i+2)*stagger, true)
-	if len(g.Models) == 1 {
+	flyLift(box, lifted)
+	if slot.Solo {
 		box.Drag(dragGroup{Key: key}).DragAxis(s.Vertical).OnDragging(func(on bool) { dragging.Set(on) })
-		box.Style(s.Padding(10, 12), s.Gap(3)).Children(func() { a.modelRow(key, g.Models[0], g.Models[0].Name, true) })
+		box.Style(s.Padding(10, 12), s.Gap(3)).Children(func() {
+			ui.For(a.follow(func() []Model { return live().Models }), modelID, func(m Model) {
+				a.modelRow(key, m, m.Name, true)
+			})
+		})
 		return
 	}
 	folded := a.follow(func() bool { return a.groupFolded(key) })
@@ -759,27 +765,29 @@ func (a *App) groupCard(g modelGroup) {
 		}
 		return Model{}, false
 	}
-	baseTip := ""
-	if g.Models[0].Base != "" {
-		baseTip = " · 基模 " + g.Models[0].Base
+	baseTip := func() string {
+		if ms := live().Models; len(ms) > 0 && ms[0].Base != "" {
+			return " · 基模 " + ms[0].Base
+		}
+		return ""
 	}
-	box.Style(s.Overflow(s.Clip)).Children(func() {
+	box.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 0)).Children(func() {
-			ui.ButtonBase().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Padding(10, 4, 10, 12), s.Cursor(s.CursorPointer),
+			ui.ButtonBase().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Padding(10, 4, 10, 12), s.Radius(9), s.Cursor(s.CursorPointer),
 				s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
 				s.Pressed(s.Background(pal.Raised.Alpha(0.75))), colorMotion).
 				Drag(dragGroup{Key: key}).DragAxis(s.Vertical).OnDragging(func(on bool) { dragging.Set(on) }).
 				Label(a.follow(func() string {
 					if a.groupFolded(key) {
-						return "展开 " + g.Name
+						return "展开 " + slot.Name
 					}
-					return "收起 " + g.Name
+					return "收起 " + slot.Name
 				})).
 				Tooltip(a.follow(func() string {
 					if a.groupFolded(key) {
-						return "点击展开 · 拖动排序" + baseTip
+						return "点击展开 · 拖动排序" + baseTip()
 					}
-					return "点击收起 · 拖动排序" + baseTip
+					return "点击收起 · 拖动排序" + baseTip()
 				})).
 				ContextMenu(func(menu *ui.Menu) {
 					pinLabel := "置顶这个系列"
@@ -794,7 +802,7 @@ func (a *App) groupCard(g modelGroup) {
 				}).
 				OnClick(a.on(func() { a.toggleGroup(key) })).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-					words(g.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
+					words(slot.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
 					words(a.follow(func() string { return fmt.Sprintf("%d 个版本", len(live().Models)) }), 12, pal.Text3, s.NoWrap(true))
 					a.foldMark(folded)
 				})
@@ -803,9 +811,9 @@ func (a *App) groupCard(g modelGroup) {
 				func() bool { return a.groupPinned(key) },
 				func() string {
 					if a.groupPinned(key) {
-						return "取消置顶 " + g.Name
+						return "取消置顶 " + slot.Name
 					}
-					return "置顶 " + g.Name
+					return "置顶 " + slot.Name
 				},
 				func() string {
 					if a.groupPinned(key) {
@@ -817,14 +825,19 @@ func (a *App) groupCard(g modelGroup) {
 			)
 		})
 		ui.Show(a.follow(func() bool { return !a.groupFolded(key) }), func() {
-			ui.Column().Style(s.Padding(0, 12, 10, 12), s.Gap(8), foldMotion).Children(func() {
-				ui.For(a.follow(func() []Model { return live().Models }), func(m Model) string { return m.ID }, func(m Model) {
+			ui.Column().Style(s.Padding(0, 6, 6, 6), s.Gap(2), foldMotion).Children(func() {
+				ui.For(a.follow(func() []Model { return live().Models }), modelID, func(m Model) {
 					mDragging := ui.NewSignal(false)
 					mDropOver := ui.NewSignal(false)
-					ui.Column().Style(s.Padding(8, 0, 0, 0), s.BorderWidth(1, 0, 0, 0),
-						s.BorderColor(pal.Border),
+					mLifted := a.follow(func() bool { return a.flyingModel == m.ID && a.flyPhase == 1 })
+					mOnTop := a.follow(func() bool { return a.flyingModel == m.ID && a.flyPhase > 0 })
+					rowBox := ui.Column().Style(s.Padding(7, 8, 7, 8), s.Radius(8),
+						s.BorderWidth(1), s.BorderColor(pal.Border.Alpha(0)),
+						s.Background(pal.Card),
+						s.When(mOnTop, s.ZIndex(30)),
+						s.When(mLifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyRowShadow),
 						s.When(mDragging.Get, s.Opacity(0.5)),
-						s.When(mDropOver.Get, s.BorderColor(pal.Accent)), themeMotion).
+						s.When(mDropOver.Get, s.BorderColor(pal.Accent)), reorderMotion).
 						Drag(dragModel{GroupKey: key, ID: m.ID}).DragAxis(s.Vertical).
 						OnDragging(func(on bool) { mDragging.Set(on) }).
 						OnDragOver(func(d dragModel, over bool) { mDropOver.Set(over && d.GroupKey == key && d.ID != m.ID) }).
@@ -833,8 +846,13 @@ func (a *App) groupCard(g modelGroup) {
 							if d.GroupKey == key && d.ID != m.ID {
 								a.on(func() { a.reorderModel(key, d.ID, m.ID) })()
 							}
-						}).
-						Children(func() { a.modelRow(key, m, versionName(g.Name, m.Name), false) })
+						})
+					flyLift(rowBox, mLifted)
+					rowBox.Children(func() {
+						ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(6), s.Right(6), s.Height(1),
+							s.Background(pal.Border), s.When(mLifted, s.Opacity(0)), colorMotion).IgnoreInput(true)
+						a.modelRow(key, m, versionName(slot.Name, m.Name), false)
+					})
 				})
 			})
 		})
@@ -845,7 +863,7 @@ func (a *App) groupCard(g modelGroup) {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 						words(a.follow(func() string {
 							if m, ok := active(); ok {
-								return versionName(g.Name, m.Name)
+								return versionName(slot.Name, m.Name)
 							}
 							return ""
 						}), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).

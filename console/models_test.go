@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -444,10 +445,22 @@ func TestPinAndReorderSeriesAndVersions(t *testing.T) {
 	tt := show(t, a, 1200, 800)
 	tt.Advance(2 * time.Second)
 
-	// Star-pinning a solo card moves it to the top of the rail.
+	// Star-pinning a solo card elevates it immediately and glides it monotonically to the top.
+	glmBefore, _ := tt.Find("GLM-5.3-Flash (320B-A18B)")
 	if err := tt.Click("置顶 GLM-5.3-Flash (320B-A18B)"); err != nil {
 		t.Fatal(err)
 	}
+	if a.flyingGroup != " glm53-flash" || a.flyPhase != 1 {
+		t.Errorf("pinning a card should elevate it during flight: flyingGroup=%q phase=%d", a.flyingGroup, a.flyPhase)
+	}
+	tt.Advance(60 * time.Millisecond)
+	glm60, _ := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	tt.Advance(70 * time.Millisecond)
+	glm130, _ := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	tt.Advance(90 * time.Millisecond)
+	glm220, _ := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	a.settleFlight()
+	tt.Frame()
 	tt.Advance(2 * time.Second)
 	vis := a.visibleGroups()
 	if len(vis) < 2 || vis[0].Key != " glm53-flash" {
@@ -458,11 +471,28 @@ func TestPinAndReorderSeriesAndVersions(t *testing.T) {
 	if !ok1 || !ok2 || glmBox.Y >= qwenBox.Y {
 		t.Errorf("pinned card should render above unpinned: glm=%.1f qwen=%.1f", glmBox.Y, qwenBox.Y)
 	}
+	if !(glmBefore.Y > glm60.Y && glm60.Y > glm130.Y && glm130.Y > glm220.Y && glm220.Y >= glmBox.Y-2) {
+		t.Errorf("pinned card should glide monotonically along critically-damped curve: before=%.1f t60=%.1f t130=%.1f t220=%.1f after=%.1f",
+			glmBefore.Y, glm60.Y, glm130.Y, glm220.Y, glmBox.Y)
+	}
 
-	// Star-pinning a version inside a multi-version group puts it first inside that group.
+	// Star-pinning a version inside a multi-version group elevates it without shifting the group box.
+	qwenHeaderBefore, _ := tt.Find("收起 Qwen4-35B-A3B")
+	uBefore, _ := tt.Find("Unbound v1.4 (Q8_0)")
 	if err := tt.Click("置顶 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
 		t.Fatal(err)
 	}
+	if a.flyingModel != "qwen4-unbound" || a.flyPhase != 1 {
+		t.Errorf("pinning a version should elevate it during flight: flyingModel=%q phase=%d", a.flyingModel, a.flyPhase)
+	}
+	tt.Advance(60 * time.Millisecond)
+	u60, _ := tt.Find("Unbound v1.4 (Q8_0)")
+	qwenHeader60, _ := tt.Find("收起 Qwen4-35B-A3B")
+	tt.Advance(70 * time.Millisecond)
+	u130, _ := tt.Find("Unbound v1.4 (Q8_0)")
+	qwenHeader130, _ := tt.Find("收起 Qwen4-35B-A3B")
+	a.settleFlight()
+	tt.Frame()
 	tt.Advance(2 * time.Second)
 	qg := a.visibleGroup("qwen/qwen4-35b-a3b")
 	if len(qg.Models) != 2 || qg.Models[0].ID != "qwen4-unbound" {
@@ -472,6 +502,14 @@ func TestPinAndReorderSeriesAndVersions(t *testing.T) {
 	qBox, okQ := tt.Find("UD-Q8_K_XL")
 	if !okU || !okQ || uBox.Y >= qBox.Y {
 		t.Errorf("pinned version should render above sibling: unbound=%.1f ud=%.1f", uBox.Y, qBox.Y)
+	}
+	if qwenHeader60.Y != qwenHeaderBefore.Y || qwenHeader130.Y != qwenHeaderBefore.Y {
+		t.Errorf("pinning a version must not shift the outer series box: before=%.1f t60=%.1f t130=%.1f",
+			qwenHeaderBefore.Y, qwenHeader60.Y, qwenHeader130.Y)
+	}
+	if !(uBefore.Y > u60.Y && u60.Y > u130.Y && u130.Y >= uBox.Y-2) {
+		t.Errorf("pinned version should glide monotonically without bounce: before=%.1f t60=%.1f t130=%.1f after=%.1f",
+			uBefore.Y, u60.Y, u130.Y, uBox.Y)
 	}
 
 	// Unpin both and reorder via context menu + drag helper; verify persistence across restart.
@@ -483,18 +521,33 @@ func TestPinAndReorderSeriesAndVersions(t *testing.T) {
 	}
 	tt.Advance(2 * time.Second)
 
+	// Pinning an item already at the top skips flight elevation while still pinning it.
+	if err := tt.Click("置顶 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	if a.flyPhase != 0 || !a.groupPinned("qwen/qwen4-35b-a3b") {
+		t.Errorf("pinning already-first card should not elevate: phase=%d pinned=%v", a.flyPhase, a.groupPinned("qwen/qwen4-35b-a3b"))
+	}
+	if err := tt.Click("取消置顶 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+
 	if err := tt.RightClick("Unbound v1.4 (Q8_0)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.ChooseMenuItem("上移"); err != nil {
 		t.Fatalf("%v; menu %q", err, tt.Menu())
 	}
+	a.settleFlight()
+	tt.Frame()
 	tt.Advance(2 * time.Second)
 	if got := a.visibleGroup("qwen/qwen4-35b-a3b").Models[0].ID; got != "qwen4-unbound" {
 		t.Errorf("moving version up should put it first: %q", got)
 	}
 
 	a.reorderGroup(" glm53-flash", "qwen/qwen4-35b-a3b")
+	a.settleFlight()
 	tt.Frame()
 	tt.Advance(2 * time.Second)
 	if got := a.visibleGroups()[0].Key; got != " glm53-flash" {
@@ -506,6 +559,52 @@ func TestPinAndReorderSeriesAndVersions(t *testing.T) {
 		restarted.visibleGroup("qwen/qwen4-35b-a3b").Models[0].ID != "qwen4-unbound" {
 		t.Errorf("restarted console must preserve custom groupOrder and modelOrder: groups=%+v qwen=%+v",
 			restarted.visibleGroups(), restarted.visibleGroup("qwen/qwen4-35b-a3b").Models)
+	}
+}
+
+// TestPinFlightSnapshots writes mid-flight and settled rail PNGs when SNAP_DIR is set.
+func TestPinFlightSnapshots(t *testing.T) {
+	dir := os.Getenv("SNAP_DIR")
+	if dir == "" {
+		t.Skip("set SNAP_DIR to write pin flight screenshots")
+	}
+	save := func(tt *window, name string) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, theme := range []string{"dark", "light"} {
+		a := fakeApp(t)
+		a.themeName = theme
+		writeRunners(t, a.paths.ConfigDir, family())
+		a.reloadCatalog()
+		tt := show(t, a, 1200, 800)
+		tt.Advance(2 * time.Second)
+
+		if err := tt.Click("置顶 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(110 * time.Millisecond)
+		save(tt, "pin_version_midflight_"+theme)
+		a.settleFlight()
+		tt.Frame()
+		tt.Advance(2 * time.Second)
+
+		if err := tt.Click("置顶 GLM-5.3-Flash (320B-A18B)"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(110 * time.Millisecond)
+		save(tt, "pin_card_midflight_"+theme)
+		a.settleFlight()
+		tt.Frame()
+		tt.Advance(2 * time.Second)
+		save(tt, "pin_settled_"+theme)
 	}
 }
 

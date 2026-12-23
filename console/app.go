@@ -74,6 +74,10 @@ type App struct {
 	// live
 	page              string // "dashboard" | "connection"
 	hiddenOpen        bool   // the rail's hidden-series disclosure is expanded
+	flyingGroup       string // group key elevated while gliding over sibling cards
+	flyingModel       string // model ID elevated while gliding over sibling rows
+	flyPhase          int    // 0 rest, 1 elevated+top, 2 landing+top (keeps ZIndex until settled)
+	flyGen            uint64 // guards delayed touchdown against rapid successive clicks
 	navWidth          *ui.Signal[float32]
 	connected         bool
 	failures          int
@@ -1278,8 +1282,62 @@ func (a *App) setGroupPinned(key string, pin bool) {
 	a.saveGroupSet("pinnedGroups", a.pinnedGroups)
 }
 
+// elevateGroup / elevateModel lift the moving item above its siblings immediately so it
+// flies over them along springApple, touch down softly near arrival (phase 2), and release
+// its top ZIndex only after the glide has cleared every sibling (phase 0).
+const (
+	flyTouchdown = 340 * time.Millisecond
+	flyFinish    = 580 * time.Millisecond
+)
+
+func (a *App) startFlight(groupKey, modelID string) {
+	a.flyGen++
+	gen := a.flyGen
+	a.flyingGroup, a.flyingModel, a.flyPhase = groupKey, modelID, 1
+	if !a.disableBackground {
+		time.AfterFunc(flyTouchdown, func() {
+			a.apply(func() {
+				if a.flyGen == gen {
+					a.flyPhase = 2
+				}
+			})
+		})
+		time.AfterFunc(flyFinish, func() {
+			a.apply(func() {
+				if a.flyGen == gen {
+					a.flyingGroup, a.flyingModel, a.flyPhase = "", "", 0
+				}
+			})
+		})
+	}
+}
+
+func (a *App) elevateGroup(key string) { a.startFlight(key, "") }
+
+func (a *App) elevateModel(id string) { a.startFlight("", id) }
+
+func (a *App) settleFlight() {
+	a.flyGen++
+	a.flyingGroup, a.flyingModel, a.flyPhase = "", "", 0
+}
+
+func (a *App) visibleModelIndex(id string) int {
+	for _, g := range a.visibleGroups() {
+		if i := slices.IndexFunc(g.Models, func(m Model) bool { return m.ID == id }); i >= 0 {
+			return i
+		}
+	}
+	return -1
+}
+
 func (a *App) toggleGroupPin(key string) {
-	a.setGroupPinned(key, !a.groupPinned(key))
+	pin := !a.groupPinned(key)
+	before := slices.IndexFunc(a.visibleGroups(), func(g modelGroup) bool { return g.Key == key })
+	a.setGroupPinned(key, pin)
+	after := slices.IndexFunc(a.visibleGroups(), func(g modelGroup) bool { return g.Key == key })
+	if pin && before >= 0 && after >= 0 && after != before {
+		a.elevateGroup(key)
+	}
 }
 
 func (a *App) setModelPinned(id string, pin bool) {
@@ -1295,7 +1353,13 @@ func (a *App) setModelPinned(id string, pin bool) {
 }
 
 func (a *App) toggleModelPin(id string) {
-	a.setModelPinned(id, !a.modelPinned(id))
+	pin := !a.modelPinned(id)
+	before := a.visibleModelIndex(id)
+	a.setModelPinned(id, pin)
+	after := a.visibleModelIndex(id)
+	if pin && before >= 0 && after >= 0 && after != before {
+		a.elevateModel(id)
+	}
 }
 
 // orderedGroups returns all groups with pinned groups first, then custom groupOrder,
@@ -1400,6 +1464,30 @@ func (a *App) visibleGroups() []modelGroup {
 	return out
 }
 
+type groupSlot struct {
+	Key  string
+	Name string
+	Solo bool
+}
+
+func groupSlotKey(slot groupSlot) string {
+	if slot.Solo {
+		return "1:" + slot.Key
+	}
+	return "N:" + slot.Key
+}
+
+// visibleGroupSlots omits the Models slice so ui.For keeps each groupCard mounted when
+// versions inside it reorder; inner version rows then FLIP-glide without recreating the card.
+func (a *App) visibleGroupSlots() []groupSlot {
+	vis := a.visibleGroups()
+	out := make([]groupSlot, len(vis))
+	for i, g := range vis {
+		out[i] = groupSlot{Key: g.Key, Name: g.Name, Solo: len(g.Models) == 1}
+	}
+	return out
+}
+
 type hiddenModelItem struct {
 	Group modelGroup
 	Model Model
@@ -1477,6 +1565,7 @@ func (a *App) reorderGroup(srcKey, dstKey string) {
 	if a.groupPinned(srcKey) != a.groupPinned(dstKey) {
 		a.setGroupPinned(srcKey, a.groupPinned(dstKey))
 	}
+	a.elevateGroup(srcKey)
 	a.groupOrder = next
 	a.saveStringList("groupOrder", a.groupOrder)
 }
@@ -1522,6 +1611,7 @@ func (a *App) reorderModel(groupKey, srcID, dstID string) {
 	if a.modelPinned(srcID) != a.modelPinned(dstID) {
 		a.setModelPinned(srcID, a.modelPinned(dstID))
 	}
+	a.elevateModel(srcID)
 	// Rebuild flat modelOrder preserving other groups' relative order and updating this group's order.
 	inGroup := make(map[string]bool, len(nextGroup))
 	for _, id := range nextGroup {
