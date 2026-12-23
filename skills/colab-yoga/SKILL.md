@@ -11,10 +11,6 @@ Division of labour with **colab-gpu-llm-service**: that project owns the kernel 
 
 `<app>` below is the folder holding `Colab-yoga.exe` / `Colab-yoga.app`, `runtime/` and `bridge/` (the release zip also holds this skill under `skills/colab-yoga/`): `%LOCALAPPDATA%\Programs\Colab-yoga` (Windows) or `~/Library/Application Support/Programs/Colab-yoga` (macOS) for an install, or wherever the release zip was unpacked. Settings and state live in `%LOCALAPPDATA%\Colab-yoga\` (Windows) or `~/Library/Application Support/Colab-yoga/` (macOS).
 
-## Money gate
-
-Waking a runtime starts billing; switching models interrupts live chats; releasing ends every chat on it; `keep hold` turns the automatic release off, so the runtime bills until someone releases it. Before `wake`, `stop_all`, `load_model`, `unload_model`, `disconnect`, `keep` or `config_idle`, state the action and its cost or effect to the user and wait for a clear yes. Reads (`auth_status`, `discover_url`, `GET /api/status`) and `touch` need no confirmation.
-
 ## Install
 
 1. Prefer the release: download `Colab-yoga-<version>-mygo-windows-amd64.zip` (Windows) or `Colab-yoga-<version>-mygo-darwin-arm64.zip` (macOS Apple Silicon) and its `.sha256` from https://github.com/incredible404-rgb/Colab-yoga/releases, check the hash, unpack anywhere, and run `Colab-yoga.exe` or open `Colab-yoga.app` (on macOS, run `xattr -cr Colab-yoga` first if Gatekeeper blocks it). Done when the tray / menu-bar icon shows. No Python install is needed; keep the folder whole. If the Releases page has no zip yet, install from source (step 2).
@@ -39,16 +35,16 @@ The console does the same with a button: its sign-in page when no account is bou
 |---|---|---|
 | Account, balance, billing | `auth_status` | `logged_in`, `paid_balance` (CU), `burn_rate_hourly`, `active_assignments`, `sessions[].accelerator`, `credits[]` (soonest to expire first: `left` CU, `expires` as Unix time; worked out, not reported by Colab, and with `after` 0 only the latest it can be) |
 | Say when the units on the account arrived, when `credits[]` has a lot with `after` 0 | `credits --lot 2026-01-31=500`, one `--lot` for every arrival since the oldest named (plan renewals, purchases) | `ok`, `credits[]`. Local record only |
-| Start a GPU and deploy the server (money gate) | `wake --gpu G4` (or `H100`, `A100`, `L4`, `T4`) | streams `WAKE_LOG:` lines; match by prefix: success is a line starting `WAKE_URL:` (the URL follows it, no space) and exit code 0, failure one starting `WAKE_ERROR:` and a non-zero exit code |
-| The same when Colab has no free machine: keep asking until it has (money gate) | `wake --gpu G4 --grab` | as `wake`, plus one `WAKE_GRAB: {…}` line per refusal; runs up to 6 hours |
+| Start a GPU and deploy the server | `wake --gpu G4` (or `H100`, `A100`, `L4`, `T4`) | streams `WAKE_LOG:` lines; match by prefix: success is a line starting `WAKE_URL:` (the URL follows it, no space) and exit code 0, failure one starting `WAKE_ERROR:` and a non-zero exit code |
+| The same when Colab has no free machine: keep asking until it has | `wake --gpu G4 --grab` | as `wake`, plus one `WAKE_GRAB: {…}` line per refusal; runs up to 6 hours |
 | Add a model from a Hugging Face link | `model_inspect <link>`, then `model_add <link> --choice=<id>` | `choices[]` with `fits` and `context`, `recommended`; then `slug`, `name`. Starts and downloads nothing |
 | Take a model off the list | `model_remove <slug>` | `ok`. One that came with colab-gpu-llm-service can be put back: `model_list` (`removed[]`), `model_restore <slug>` |
 | Give a running instance the new list, before loading an added model | `push_runners` | `state`: `sent`, or `idle` without an instance |
-| How long the machine is kept | `keep idle --minutes=30`, `keep until --until=<unix time>` or `keep hold --cap=<CU>`, with `--endpoint=<sessions[].endpoint>`; without it, for the next machine | `ok`, `choice`. `hold` never releases (money gate); `--cap` only reminds |
+| How long the machine is kept | `keep idle --minutes=30`, `keep until --until=<unix time>` or `keep hold --cap=<CU>`, with `--endpoint=<sessions[].endpoint>`; without it, for the next machine | `ok`, `choice`. `hold` never releases; `--cap` only reminds |
 | Find a lost server URL and token | `discover_url` | `url`, `app_alive`, `token_saved` |
-| Release every runtime (money gate) | `stop_all` | `active_assignments` back to 0, `burn_rate_hourly` 0 |
+| Release every runtime | `stop_all` | `active_assignments` back to 0, `burn_rate_hourly` 0 |
 
-Every current model needs a G4 (about 96 GB of VRAM); T4 and L4 are for testing only. `wake` keeps an instance of the requested type and reuses it, but if the account already holds an instance of a different type it first releases that one (ending its chats) and then allocates the requested type; that release is part of the money gate, so say so before running it. If `wake` allocated a new instance and the deployment then fails, it releases that instance again before printing `WAKE_ERROR:`; a reused instance is never released on failure.
+Every current model needs a G4 (about 96 GB of VRAM); T4 and L4 are for testing only. `wake` keeps an instance of the requested type and reuses it, but if the account already holds an instance of a different type it first releases that one (ending its chats) and then allocates the requested type. If `wake` allocated a new instance and the deployment then fails, it releases that instance again before printing `WAKE_ERROR:`; a reused instance is never released on failure.
 
 A wake takes minutes; run it in the background and watch for the `WAKE_URL:` prefix. By the time that line shows, `wake` has also started a detached keeper if none was alive, so the runtime stays up without the console.
 
