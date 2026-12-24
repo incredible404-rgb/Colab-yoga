@@ -57,6 +57,18 @@ class Llama(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.read()
         self.note(body)
+        if b"think" in body:  # a long prompt: no word until it is read
+            try:
+                while not self.gone.wait(0.05):
+                    self.connection.settimeout(0.01)
+                    try:
+                        if not self.connection.recv(1):
+                            self.gone.set()
+                    except TimeoutError:
+                        pass
+            except OSError:
+                self.gone.set()
+            return
         if b"stream" not in body:
             return self.answer(b'{"ok":1}', Content_Type="application/json")
         self.send_response(200)
@@ -146,6 +158,17 @@ class PassToLlmTest(unittest.TestCase):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         c.request("POST", "/llm/x", b"stream", AUTH)
         c.getresponse().read(10)
+        c.close()
+        self.assertTrue(Llama.gone.wait(5), "llama-server went on for nobody")
+
+    def test_a_client_that_leaves_before_the_first_word_ends_it_too(self):
+        Llama.gone.clear()
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/llm/x", b"think", AUTH)
+        while not Llama.seen:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        self.assertFalse(Llama.gone.is_set())
         c.close()
         self.assertTrue(Llama.gone.wait(5), "llama-server went on for nobody")
 

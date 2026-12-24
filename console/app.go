@@ -62,6 +62,7 @@ type App struct {
 	gate           *gateway
 	localErr       string           // why there is no local address
 	agentMay       *ui.Signal[bool] // agents may wake and release
+	notice         string           // what the user was last notified of
 	agents         agentShelf
 	catalog        []Model // from colab_kernel_runners.json
 	catalogSig     runnersSig
@@ -535,6 +536,7 @@ func (a *App) warnIdle() {
 }
 
 func (a *App) notify(title, body string) {
+	a.notice = title + "：" + body
 	a.logf("%s：%s", title, body)
 	a.logsAlert = !a.logsOpen
 	if !a.live {
@@ -676,13 +678,13 @@ func parseAccount(m map[string]any) (Account, string) {
 func (a *App) accessJob() func() {
 	// With a server connected, what counts is the way agents and the browser take. Without one,
 	// a model may still answer over Tailscale.
-	model, mcp, epoch := a.tsURL.Peek(), a.mcpURL, a.accessEpoch
-	if a.connected && a.localErr == "" {
-		model = a.localURL()
+	ts, mcp, epoch := a.tsURL.Peek(), a.mcpURL, a.accessEpoch
+	model, local := ts, a.localURL()
+	if a.connected && a.localWorks() {
+		model = local
 	}
-	local := a.localURL()
 	return func() {
-		acc := probeAccess(model, local, mcp)
+		acc := probeAccess(model, mcp, local, ts)
 		a.applyIf(func() bool { return a.applyAccess(epoch, acc) })
 	}
 }
@@ -923,13 +925,20 @@ func (a *App) touch() {
 func (a *App) webURL() string {
 	ts := a.tsURL.Get()
 	switch {
-	case ts != "" && (a.localErr != "" || !a.connected && a.access.Llama.OK):
+	case ts != "" && (!a.localWorks() || !a.connected && a.access.Llama.OK):
 		return ts
 	case a.localErr != "":
 		return ""
 	}
 	return a.localURL()
 }
+
+// localWorks: the address is open, and the server that runs, if any, is new enough to serve it.
+func (a *App) localWorks() bool {
+	return a.localErr == "" && !(a.reporting() && newerThan(localSince, a.status.ServerVersion))
+}
+
+const localSince = "1.5.0"
 
 func (a *App) openWeb() { a.openURL(ui.Untrack(a.webURL)) }
 

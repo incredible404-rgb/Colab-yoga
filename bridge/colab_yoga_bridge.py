@@ -18,6 +18,7 @@ Supports subcommands:
                    redeploying
   - keeper       : Detached heartbeat daemon that keeps the Colab runtime alive while active
 """
+import contextlib
 import errno
 import os
 import re
@@ -1058,7 +1059,7 @@ def _on_wake_url(token: str, line: str = "") -> None:
     if line:
         print(line, flush=True)
 
-    if not local_mcp_tunnel_configured():
+    if not local_mcp_wanted():
         return  # no reverse tunnel: the local MCP is optional and starts only by hand
     mcp = ensure_local_mcp()
     if mcp["state"] == "started":
@@ -2237,7 +2238,7 @@ def cmd_keeper():
     mcp_fails = [0]  # consecutive failed automatic starts, written by the check thread
 
     def keeper_mcp_check():
-        if not local_mcp_tunnel_configured():
+        if not local_mcp_wanted():
             return
         if local_mcp_healthy():
             mcp_fails[0] = 0
@@ -2494,12 +2495,18 @@ def _install_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _in_kit(script: str) -> bool:
+    """Whether script belongs to the copy an install carries, this one's or another's."""
+    return os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(script)), "KIT"))
+
+
 def local_mcp_script_path(install_dir: str = None, env=None, home: str = None):
     """The helper script: the first existing of $COLAB_LOCAL_MCP_SCRIPT, the install's
     local_mcp_bridge.json "script", the config dir's %LOCALAPPDATA%/Colab-yoga/
     local_mcp_bridge.json "script" (colab_kernel.py writes it on export), the
     colab-gpu-llm-service skill under ~/.agents and ~/.claude, then the copy an install carries
-    (models/). A clone of the user's own comes first: it may hold models of theirs. Relative
+    (models/). A clone of the user's own comes first: it may hold models of theirs. The copy of
+    another install, whose path an export left in local_mcp_bridge.json, is not one. Relative
     paths count from the install dir. None when there is none."""
     install_dir = _install_dir() if install_dir is None else install_dir
     env = os.environ if env is None else env
@@ -2517,14 +2524,14 @@ def local_mcp_script_path(install_dir: str = None, env=None, home: str = None):
         except Exception:
             pass
     candidates += [os.path.join(home, ".agents", LOCAL_MCP_SKILL_SCRIPT),
-                   os.path.join(home, ".claude", LOCAL_MCP_SKILL_SCRIPT),
-                   os.path.join(install_dir, KIT_SCRIPTS, "local_mcp.py")]
+                   os.path.join(home, ".claude", LOCAL_MCP_SKILL_SCRIPT)]
     for cand in candidates:
         if cand:
             path = os.path.abspath(os.path.join(install_dir, cand))
-            if os.path.isfile(path):
+            if os.path.isfile(path) and not _in_kit(path):
                 return path
-    return None
+    own = os.path.join(os.path.abspath(install_dir), KIT_SCRIPTS, "local_mcp.py")
+    return own if os.path.isfile(own) else None
 
 
 def _local_mcp_python() -> str:
@@ -2635,6 +2642,8 @@ def _status_confirms_running(st) -> bool:
 def cmd_mcp_start() -> dict:
     """The console's manual fallback for the local MCP. It starts that server and nothing else:
     no GPU is woken or kept, so it works with no runtime running."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(_mcp_off_mark())
     mcp = ensure_local_mcp()
     if mcp["state"] == "absent":
         return {"ok": False, "state": "absent",
@@ -2648,7 +2657,20 @@ def cmd_mcp_start() -> dict:
     return {"ok": True, "state": mcp["state"], "error": ""}
 
 
+def _mcp_off_mark() -> str:
+    return os.path.join(_colab_yoga_config_dir(), "local_mcp_off")
+
+
+def local_mcp_wanted() -> bool:
+    """Whether a wake and the keeper start the local MCP by themselves: the cloud is set up to reach
+    it, and the user has not stopped it since."""
+    return local_mcp_tunnel_configured() and not os.path.exists(_mcp_off_mark())
+
+
 def cmd_mcp_stop() -> dict:
+    """Stop the local MCP, and keep it stopped until the user starts it again."""
+    with open(_mcp_off_mark(), "w", encoding="ascii"):
+        pass
     res = stop_local_mcp()
     if res is None:
         return {"ok": False, "state": "absent", "error": "没找到本机 MCP 桥脚本 local_mcp.py。"}
@@ -2680,8 +2702,10 @@ def cmd_mcp_folder(folder: str) -> dict:
         os.umask(before)
     if not local_mcp_healthy():
         return {"ok": True, "state": "saved", "error": ""}
-    stopped = cmd_mcp_stop()
-    return cmd_mcp_start() if stopped["ok"] else stopped
+    res = stop_local_mcp() or {}
+    if not res.get("ok"):
+        return {"ok": False, "state": "failed", "error": str(res.get("error") or "没能停下正在运行的那个")}
+    return cmd_mcp_start()
 
 
 # ─── Adding a model ───────────────────────────────────────────────────────────
@@ -2701,11 +2725,6 @@ def add_model_script_path():
     return path if os.path.isfile(path) else ""
 
 
-def _in_kit(script: str) -> bool:
-    kit = os.path.join(os.path.abspath(_install_dir()), KIT_SCRIPTS)
-    return os.path.normcase(os.path.dirname(os.path.abspath(script))) == os.path.normcase(kit)
-
-
 def _model_env(script: str) -> dict:
     """The environment for a script of colab-gpu-llm-service. An install is replaced whole by the next
     version, so what the user has of models and settings is kept in the config dir instead."""
@@ -2719,10 +2738,27 @@ def _model_env(script: str) -> dict:
     return env
 
 
+def _list_made_by() -> str:
+    """The commit of the kit that made the model list; "" for a list that is the user's own."""
+    try:
+        with open(os.path.join(_colab_yoga_config_dir(), "models", "made_by"), "r", encoding="ascii") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _is_list(path: str) -> bool:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return isinstance(json.load(f), dict)
+    except ValueError:
+        return False
+
+
 def cmd_model_init() -> dict:
     """Make the model list where there is none, and again where an earlier version of this install
-    made it. A list from the user's own colab-gpu-llm-service is theirs and stays. "state": made,
-    current, own or absent."""
+    made it. A list from the user's own colab-gpu-llm-service is theirs and stays; one that cannot
+    be read is put aside. "state": made, current, own or absent."""
     helper = local_mcp_script_path()
     if helper is None:
         return {"ok": True, "state": "absent"}
@@ -2734,13 +2770,12 @@ def cmd_model_init() -> dict:
         version = f.read().strip()
     env = _model_env(helper)
     stamp = os.path.join(_colab_yoga_config_dir(), "models", "made_by")
-    try:
-        with open(stamp, "r", encoding="ascii") as f:
-            made_by = f.read().strip()
-    except OSError:
-        made_by = ""
-    if os.path.isfile(runners) and made_by in ("", version):
-        return {"ok": True, "state": "current" if made_by else "own"}
+    made_by = _list_made_by()
+    if os.path.isfile(runners):
+        if not _is_list(runners):
+            os.replace(runners, runners + ".broken")
+        elif made_by in ("", version):
+            return {"ok": True, "state": "current" if made_by else "own"}
     done = subprocess.run([_local_mcp_python(), "-X", "utf8", os.path.join(os.path.dirname(helper), "colab_kernel.py"),
                            "--runners-only", "--no-sync-magpie"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, timeout=ADD_MODEL_TIMEOUT_S, env=env, **_NO_WINDOW)
@@ -2762,6 +2797,11 @@ def cmd_model(*args) -> dict:
     if not script:
         return {"ok": False, "state": "outdated",
                 "error": "本机的 colab-gpu-llm-service 版本太旧，还不能添加模型。在它的目录里运行 git pull 更新。"}
+    if _in_kit(script) and os.path.isfile(resolve_runners_path()) and not _list_made_by():
+        # An export from here would put this install's list in place of theirs.
+        return {"ok": False, "state": "foreign",
+                "error": "这份模型清单来自你自己的 colab-gpu-llm-service，但现在找不到它了，改动会覆盖掉你的清单。"
+                         f"把它放回原处再试；不要这份清单了，就删掉 {resolve_runners_path()}，重开 Colab-yoga 会生成一份新的。"}
     env = _model_env(script)
     if not env.get("HF_TOKEN"):
         token = _setting("hfToken")

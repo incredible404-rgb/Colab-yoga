@@ -1189,7 +1189,12 @@ func logLines(lines []string) []logLine {
 func (a *App) dialogs() {
 	a.manageDialog()
 	a.agentsDialog()
-	ui.Watch(a.agentMay.Get, func(may, _ bool) { _ = a.set.Set(map[string]any{"agentsMayWakeAndRelease": may}) })
+	ui.Watch(a.agentMay.Get, func(may, _ bool) {
+		if err := a.set.Set(map[string]any{"agentsMayWakeAndRelease": may}); err != nil {
+			a.agentMay.Set(false) // what cannot be written down would be another after a restart
+			a.flash("没能保存这个开关：" + shortErr(err))
+		}
+	})
 	a.quitDialog()
 	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；正在进行的对话都会断开。",
 		ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "释放", OnClick: a.on(a.release)})

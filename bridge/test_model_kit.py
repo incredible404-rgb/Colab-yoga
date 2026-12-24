@@ -16,9 +16,11 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 import colab_yoga_bridge as cb  # noqa: E402
 import model_kit  # noqa: E402
 
-# Stands for colab_kernel.py: writes the list where the real one does, and tells what it was given.
+# Stands for colab_kernel.py: writes what the real one does where it does, and tells what it was given.
 KERNEL = """import json, os, sys
 d = os.path.join(os.environ["LOCALAPPDATA"], "Colab-yoga")
+json.dump({"script": os.path.join(os.path.dirname(os.path.abspath(__file__)), "local_mcp.py")},
+          open(os.path.join(d, "local_mcp_bridge.json"), "w"))
 json.dump({"args": sys.argv[1:], "user": os.environ["COLAB_USER_MODELS"], "secrets": os.environ["COLAB_LLM_SECRETS"]},
           open(os.path.join(d, "colab_kernel_runners.json"), "w"))
 """
@@ -37,12 +39,8 @@ class Case(unittest.TestCase):
 class ListTests(Case):
     def setUp(self) -> None:
         super().setUp()
-        self.app, self.local = self.dir / "app", self.dir / "local"
-        kit = self.app / cb.KIT_SCRIPTS
-        kit.mkdir(parents=True)
-        (kit / "local_mcp.py").write_text("")
-        (kit / "colab_kernel.py").write_text(KERNEL)
-        self.version("one")
+        self.local = self.dir / "local"
+        self.install("app", "one")
         env = {k: v for k, v in os.environ.items() if not k.startswith("COLAB_")}
         env.update(LOCALAPPDATA=str(self.local), HOME=str(self.dir / "home"), USERPROFILE=str(self.dir / "home"))
         self.enter(mock.patch.dict(os.environ, env, clear=True))
@@ -50,6 +48,15 @@ class ListTests(Case):
         self.runners = self.local / "Colab-yoga" / "colab_kernel_runners.json"
         self.enter(mock.patch.object(cb, "resolve_runners_path", lambda: str(self.runners)))
         (self.local / "Colab-yoga").mkdir(parents=True)
+
+    def install(self, folder: str, version: str) -> None:
+        """Unpack a version, in a folder of its own, and run that one from here on."""
+        self.app = self.dir / folder
+        kit = self.app / cb.KIT_SCRIPTS
+        kit.mkdir(parents=True)
+        (kit / "local_mcp.py").write_text("")
+        (kit / "colab_kernel.py").write_text(KERNEL)
+        self.version(version)
 
     def version(self, v: str) -> None:
         (self.app / "models" / "KIT").write_text(v + "\n")
@@ -71,6 +78,31 @@ class ListTests(Case):
         self.init()
         self.version("two")
         self.assertEqual([self.init(), self.init()], ["made", "current"])
+
+    def test_a_new_version_beside_the_old_one_uses_its_own_kit(self) -> None:
+        self.init()
+        self.install("app-2", "two")
+        helper = Path(cb.local_mcp_script_path())
+        self.assertEqual(helper, self.app / cb.KIT_SCRIPTS / "local_mcp.py", "not the path the old one's export left")
+        self.assertEqual(self.init(), "made")
+        user = Path(json.loads(self.runners.read_text())["user"])
+        self.assertEqual(user, self.local / "Colab-yoga" / "models" / "user_models.json", "both versions share what the user added")
+
+    def test_a_list_cut_short_is_put_aside_and_made_again(self) -> None:
+        self.runners.write_text('{"gemma": {"co')
+        self.assertEqual(self.init(), "made")
+        self.assertIn("args", json.loads(self.runners.read_text()))
+        self.assertTrue(self.runners.with_name(self.runners.name + ".broken").exists())
+
+    def test_a_change_never_replaces_a_list_that_is_not_ours(self) -> None:
+        (self.app / cb.KIT_SCRIPTS / "add_model.py").write_text("raise SystemExit('ran')")
+        self.runners.write_text('{"mine": 1}')
+        out = cb.cmd_model("remove", "--", "x")
+        self.assertEqual((out["ok"], out["state"]), (False, "foreign"))
+        self.assertEqual(self.runners.read_text(), '{"mine": 1}')
+        self.runners.unlink()
+        self.init()
+        self.assertIn("ran", cb.cmd_model("remove", "--", "x")["error"], "ours is changed")
 
     def test_a_list_of_the_users_own_stays(self) -> None:
         self.runners.write_text('{"mine": 1}')

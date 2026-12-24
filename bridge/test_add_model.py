@@ -164,6 +164,17 @@ class GatewayTests(Case):
 
 
 class McpFolderTests(Case):
+    def test_stopped_by_the_user_it_stays_stopped(self) -> None:
+        self.patch(cb, "_colab_yoga_config_dir", lambda: str(self.dir))
+        self.patch(cb, "local_mcp_tunnel_configured", lambda: True)
+        self.assertTrue(cb.local_mcp_wanted())
+        self.assertTrue(self.cli("mcp_stop")["ok"])
+        self.assertFalse(cb.local_mcp_wanted(), "the keeper would start it again within the minute")
+        self.up = True
+        self.cli("mcp_folder", str(self.dir))
+        self.cli("mcp_start")
+        self.assertTrue(cb.local_mcp_wanted())
+
     def setUp(self) -> None:
         super().setUp()
         self.patch(cb.os.path, "expanduser", lambda p: p.replace("~", str(self.dir)))

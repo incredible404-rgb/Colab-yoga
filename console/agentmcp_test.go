@@ -142,6 +142,20 @@ func TestAgentNeedsLeaveToWakeAndRelease(t *testing.T) {
 	if text, failed := call(t, b, "release", `{}`); failed || !b.releasing {
 		t.Errorf("release: %s", text)
 	}
+	c := fakeApp(t)
+	c.agentMay.Set(true)
+	stateIdle(c)
+	c.acct = Account{} // not read yet: a machine may be billing
+	if text, failed := call(t, c, "release", `{}`); !failed {
+		t.Errorf("nothing to release, it says: %s", text)
+	}
+	if text, _ := call(t, c, "status", `{}`); state(t, text).Machine.State != "unknown" {
+		t.Error(text)
+	}
+	b.finishRelease(map[string]any{"error": "Colab 没有应答"}, nil)
+	if text, _ := call(t, b, "status", `{}`); !strings.Contains(state(t, text).Notice, "Colab 没有应答") {
+		t.Errorf("a failed release has to say why: %s", text)
+	}
 	if newApp(a.paths).agentMay.Peek() {
 		t.Error("leave is off until it is given in the window")
 	}

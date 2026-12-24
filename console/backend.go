@@ -999,7 +999,7 @@ func magpieExe() string {
 // probeAccess checks each way in. The checks do not depend on one another (the tailnet
 // probe, the Magpie gateway CLI, the local MCP port), so they run together and a probe
 // takes as long as the slowest rather than their sum.
-func probeAccess(model, local, mcpURL string) Access {
+func probeAccess(model, mcpURL string, ours ...string) Access {
 	a := Access{At: time.Now()}
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -1008,7 +1008,7 @@ func probeAccess(model, local, mcpURL string) Access {
 		defer wg.Done()
 		a.MCPUp, a.MCPName, a.MCPErr = probeMCP(mcpURL)
 	}()
-	a.Magpie = findMagpie(local, model)
+	a.Magpie = findMagpie(ours...)
 	if !a.Magpie.Installed {
 		a.Magpie.Installed = magpieExe() != ""
 	}

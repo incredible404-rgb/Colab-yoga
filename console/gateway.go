@@ -58,10 +58,12 @@ type gateway struct {
 	proxy   *httputil.ReverseProxy
 	addr    string // the host:port it answers at
 
-	mu      sync.Mutex // held while the bridge is asked, for one question at a time
+	mu      sync.Mutex // never held while the bridge is asked: the window's thread takes it too
 	up      upstream
 	failed  error
 	triedAt time.Time
+	asking  chan struct{} // closed when the question under way is answered; nil when there is none
+	epoch   int           // counts forget: an answer to a question from before it is dropped
 }
 
 func newGateway(find func() (upstream, error), token func() string, refused func()) *gateway {
@@ -92,30 +94,51 @@ func (g *gateway) serve(ln net.Listener) error {
 func (g *gateway) forget() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.epoch++
 	g.up, g.failed, g.triedAt = upstream{}, nil, time.Time{}
 }
 
-// way is the way to the machine, asked for when there is none yet or its pass is about to end.
-func (g *gateway) way() (upstream, error) {
+// way is the way to the machine, asked for when there is none yet. One whose pass is about to end
+// still serves while the next is asked for.
+func (g *gateway) way(ctx context.Context) (upstream, error) {
+	for {
+		g.mu.Lock()
+		now := g.now()
+		left := g.up.expires.Sub(now)
+		resting := g.failed != nil && now.Sub(g.triedAt) < upstreamRetry
+		if g.asking == nil && !resting && (g.up.url == nil || left < upstreamSpare) {
+			g.asking = make(chan struct{})
+			go g.ask(g.epoch, g.asking)
+		}
+		up, failed, asking := g.up, g.failed, g.asking
+		g.mu.Unlock()
+		if up.url != nil && left > 0 {
+			return up, nil
+		}
+		if asking == nil {
+			return upstream{}, failed
+		}
+		select {
+		case <-asking:
+		case <-ctx.Done():
+			return upstream{}, ctx.Err()
+		}
+	}
+}
+
+// ask puts the question to the bridge, one at a time.
+func (g *gateway) ask(epoch int, done chan struct{}) {
+	up, err := g.find()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	now := g.now()
-	if g.up.url != nil && now.Before(g.up.expires.Add(-upstreamSpare)) {
-		return g.up, nil
-	}
-	if g.failed != nil && now.Sub(g.triedAt) < upstreamRetry {
-		return upstream{}, g.failed
-	}
-	up, err := g.find()
-	g.triedAt, g.failed = g.now(), err
-	if err != nil {
-		if g.up.url != nil && now.Before(g.up.expires) { // it still holds for a while
-			return g.up, nil
+	if epoch == g.epoch {
+		g.triedAt, g.failed = g.now(), err
+		if err == nil {
+			g.up = up
 		}
-		return upstream{}, err
 	}
-	g.up = up
-	return up, nil
+	g.asking = nil
+	close(done)
 }
 
 // findUpstream asks the bridge for the way to the machine.
@@ -158,7 +181,15 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "This address answers only as "+g.addr+".")
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
+	if origin := r.Header.Get("Origin"); origin == "" {
+		// Without one, the browser still tells where a request comes from. Another site may link to
+		// the chat page; it may not have the browser fetch or open anything else here.
+		if site := r.Header.Get("Sec-Fetch-Site"); (site == "cross-site" || site == "same-site") &&
+			!(r.Method == http.MethodGet && r.URL.Path == "/" && r.Header.Get("Sec-Fetch-Mode") == "navigate") {
+			apiError(w, http.StatusForbidden, "Pages of other sites may not use this address.")
+			return
+		}
+	} else {
 		if !trustedOrigin(origin) {
 			apiError(w, http.StatusForbidden, "Pages of other sites may not use this address.")
 			return
@@ -178,7 +209,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.mcp(w, r)
 		return
 	}
-	up, err := g.way()
+	up, err := g.way(r.Context())
 	if err != nil {
 		apiError(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -221,7 +252,9 @@ func (g *gateway) rewrite(pr *httputil.ProxyRequest) {
 	}
 	out.URL.RawQuery = pr.In.URL.RawQuery
 	// Cookies belong to 127.0.0.1 whatever the port, so these are other programs'.
-	for _, k := range []string{"Cookie", "Origin", "Referer"} {
+	// Where a request comes from was judged here; llama-server would judge it again, by rules that
+	// know nothing of this address.
+	for _, k := range []string{"Cookie", "Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User"} {
 		out.Header.Del(k)
 	}
 	out.Header.Del("Authorization") // the client's, which means nothing there; Colab's proxy drops it anyway

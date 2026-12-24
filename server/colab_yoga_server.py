@@ -6,6 +6,7 @@ runner boot, an idle watchdog that releases the runtime, and the detached MCP fo
 Over Tailscale a conversation reaches llama-server directly. Through the console's local address
 it passes here, under /llm/, unread and unlogged: one port and one token for everything.
 """
+import asyncio
 import ctypes
 import gzip
 import inspect
@@ -1883,7 +1884,8 @@ def get_status() -> Dict[str, Any]:
 # Said about the connection, not the request (RFC 9110, 7.6.1), or about who asks: the token is this
 # server's, and llama-server refuses a page's Origin it was not started with.
 _NOT_PASSED_ON = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
-                  "transfer-encoding", "upgrade", "host", "authorization", TOKEN_HEADER, "origin", "referer"}
+                  "transfer-encoding", "upgrade", "host", "authorization", TOKEN_HEADER, "origin", "referer",
+                  "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user"}
 # Colab's port proxy hands on a stream 4 KiB at a time. An event stream comment of that size after
 # each event pushes it out at once; every client skips comments, and the console takes them out.
 STREAM_PUSH = b":" + b" " * 4096 + b"\n\n"
@@ -1905,13 +1907,27 @@ def _llm_client():
 async def _pass_to_llm(request: Request) -> Response:
     import httpx
 
+    async def client_left():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
     client = _llm_client()
+    # Whole first: after it, the only news from the client is that it left.
+    body = await request.body()
     headers = [(k, v) for k, v in request.headers.items() if k.lower() not in _NOT_PASSED_ON]
-    body = request.stream() if request.method not in ("GET", "HEAD") else None
     query = request.scope["query_string"]
     url = client.base_url.copy_with(raw_path=request.scope["raw_path"].removeprefix(b"/llm") + (b"?" + query if query else b""))
+    # Reading a long prompt, or writing an answer that is not streamed, says nothing for minutes. Who
+    # leaves meanwhile must not leave the model working for nobody.
+    send = asyncio.create_task(client.send(client.build_request(request.method, url, headers=headers, content=body or None), stream=True))
+    left = asyncio.create_task(client_left())
+    await asyncio.wait({send, left}, return_when=asyncio.FIRST_COMPLETED)
+    if not send.done():
+        send.cancel()
+        return Response(status_code=499)  # nobody reads it
+    left.cancel()
     try:
-        answer = await client.send(client.build_request(request.method, url, headers=headers, content=body), stream=True)
+        answer = send.result()
     except httpx.TransportError:
         return JSONResponse({"error": {"code": 503, "type": "unavailable_error", "message": "No model is loaded."}},
                             status_code=503)

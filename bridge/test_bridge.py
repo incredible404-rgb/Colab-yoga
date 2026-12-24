@@ -837,6 +837,7 @@ class LocalMcpTests(unittest.TestCase):
         self._patch(cb, "local_mcp_script_path", lambda: self.script)
         self.tunnel = True
         self._patch(cb, "local_mcp_tunnel_configured", lambda: self.tunnel)
+        self._patch(cb, "_mcp_off_mark", lambda: os.path.join(self.id(), "nowhere"))
         self._patch(cb.time, "time", lambda: self.now)
         self._patch(cb.time, "sleep", sleep)
 

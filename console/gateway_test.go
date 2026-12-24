@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -214,17 +215,27 @@ func TestGatewayRenewsItsPass(t *testing.T) {
 		return upstream{url: &url.URL{Host: "x"}, pass: fmt.Sprint(asked), expires: now.Add(time.Hour)}, fail
 	}, nil, nil)
 	g.now = func() time.Time { return now }
+	answered := func() { // the question under way, if any
+		g.mu.Lock()
+		asking := g.asking
+		g.mu.Unlock()
+		if asking != nil {
+			<-asking
+		}
+	}
 	step := func(d time.Duration, wantPass string, wantAsked int) {
 		t.Helper()
 		now = now.Add(d)
-		up, err := g.way()
+		up, err := g.way(t.Context())
+		answered()
 		if (err != nil) != (wantPass == "") || up.pass != wantPass || asked != wantAsked {
 			t.Fatalf("pass %q (asked %d, %v), want %q (%d)", up.pass, asked, err, wantPass, wantAsked)
 		}
 	}
 	step(0, "1", 1)
 	step(54*time.Minute, "1", 1)
-	step(2*time.Minute, "2", 2)
+	step(2*time.Minute, "1", 2) // it serves on while the next is asked for
+	step(0, "2", 2)
 	fail = errors.New("offline")
 	step(56*time.Minute, "2", 3) // it holds four more minutes
 	step(5*time.Minute, "", 4)
@@ -233,4 +244,84 @@ func TestGatewayRenewsItsPass(t *testing.T) {
 	step(upstreamRetry, "5", 5)
 	g.forget()
 	step(0, "6", 6)
+}
+
+// The window's thread calls forget; an agent that retries keeps the bridge busy for up to a minute.
+func TestForgetDoesNotWaitForTheBridge(t *testing.T) {
+	asked, let := make(chan int, 9), make(chan string)
+	n := 0
+	g := newGateway(func() (upstream, error) {
+		n++
+		asked <- n
+		return upstream{url: &url.URL{Host: "x"}, pass: <-let, expires: time.Now().Add(time.Hour)}, nil
+	}, nil, nil)
+	got := make(chan string, 9)
+	for range 3 {
+		go func() { up, _ := g.way(t.Context()); got <- up.pass }()
+	}
+	<-asked
+	start := time.Now()
+	g.forget()
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("it waited %v", took)
+	}
+	let <- "the old machine's"
+	if n := <-asked; n != 2 {
+		t.Fatalf("question %d", n)
+	}
+	let <- "the new one's"
+	for range 3 {
+		if pass := <-got; pass != "the new one's" {
+			t.Errorf("a way to %s", pass)
+		}
+	}
+	// Who leaves does not wait either.
+	g.forget()
+	ctx, leave := context.WithCancel(t.Context())
+	left := make(chan error)
+	go func() { _, err := g.way(ctx); left <- err }()
+	<-asked
+	leave()
+	if err := <-left; !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	let <- "nobody's"
+}
+
+// A request without an Origin is judged by where the browser says it comes from, here and not by
+// llama-server, which refuses what it did not start with.
+func TestGatewayJudgesWhereARequestComesFrom(t *testing.T) {
+	_, base, _ := startGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		for k := range r.Header {
+			if strings.HasPrefix(k, "Sec-Fetch") {
+				t.Errorf("%s was passed on", k)
+			}
+		}
+		w.Header().Set(serverMark, "1.5.0")
+	})
+	for _, tc := range []struct {
+		path, site, mode, origin string
+		want                     int
+	}{
+		{"/", "cross-site", "navigate", "", 200}, // a link to the chat page
+		{"/cors-proxy?url=http://evil.example", "cross-site", "navigate", "", 403},
+		{"/v1/models", "cross-site", "no-cors", "", 403},
+		{"/slots", "same-site", "no-cors", "", 403}, // another program's page on this PC
+		{"/", "cross-site", "no-cors", "", 403},
+		{"/v1/models", "same-origin", "cors", "", 200},
+		{"/cors-proxy?url=x", "none", "navigate", "", 200}, // typed by the user
+		{"/v1/models", "cross-site", "cors", "vscode-webview://abc", 200},
+		{"/v1/models", "same-site", "cors", "http://localhost:3000", 200},
+		{"/v1/models", "", "", "", 200}, // no browser
+	} {
+		req, _ := http.NewRequest("GET", base+tc.path, nil)
+		for k, v := range map[string]string{"Sec-Fetch-Site": tc.site, "Sec-Fetch-Mode": tc.mode, "Origin": tc.origin} {
+			if v != "" {
+				req.Header.Set(k, v)
+			}
+		}
+		if r := must(http.DefaultClient.Do(req)); r.StatusCode != tc.want {
+			t.Errorf("%+v: %d", tc, r.StatusCode)
+		}
+	}
 }

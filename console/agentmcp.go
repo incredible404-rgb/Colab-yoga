@@ -149,7 +149,7 @@ type agentState struct {
 		Burn     float64 `json:"burning_cu_per_hour"`
 	} `json:"account"`
 	Machine struct {
-		State     string `json:"state"` // none | waking | waiting_for_a_free_gpu | running | unreachable | releasing
+		State     string `json:"state"` // unknown | none | waking | waiting_for_a_free_gpu | running | unreachable | releasing
 		GPU       string `json:"gpu,omitempty"`
 		Step      string `json:"step,omitempty"`
 		LastError string `json:"last_error,omitempty"`
@@ -162,8 +162,9 @@ type agentState struct {
 		Progress float64 `json:"progress,omitempty"`
 		Step     string  `json:"step,omitempty"`
 	} `json:"model"`
-	API *agentAPI `json:"api,omitempty"` // once a model is ready
-	May bool      `json:"may_wake_and_release"`
+	API    *agentAPI `json:"api,omitempty"`         // once a model is ready
+	Notice string    `json:"last_notice,omitempty"` // such as why a load or a release failed
+	May    bool      `json:"may_wake_and_release"`
 }
 
 type agentAPI struct {
@@ -177,7 +178,7 @@ type agentAPI struct {
 func (a *App) agentStatus() agentState {
 	var s agentState
 	s.Account.SignedIn, s.Account.Balance, s.Account.Burn = a.acct.LoggedIn, a.acct.Balance, a.acct.Burn
-	s.May = a.agentMay.Peek()
+	s.May, s.Notice = a.agentMay.Peek(), a.notice
 	m := &s.Machine
 	switch {
 	case a.releasing:
@@ -193,6 +194,8 @@ func (a *App) agentStatus() agentState {
 		}
 	case a.acct.Active > 0:
 		m.State, m.GPU = "unreachable", a.acct.Accel
+	case !a.acct.Known:
+		m.State = "unknown"
 	default:
 		m.State, m.LastError = "none", a.wakeErr
 	}
@@ -267,6 +270,7 @@ func (a *App) act(do func() error) (any, error) {
 	var s agentState
 	var err error
 	a.apply(func() {
+		a.notice = ""
 		if err = do(); err == nil {
 			s = a.agentStatus()
 		}
@@ -348,6 +352,8 @@ func (a *App) agentReleaseTool(context.Context, json.RawMessage) (any, error) {
 		switch {
 		case !a.agentMay.Peek():
 			return errAgentMayNot
+		case !a.acct.Known:
+			return fmt.Errorf("the account has not been read yet, so whether a machine runs is unknown. Try again in some seconds")
 		case a.acct.Active == 0 && !a.connected && !a.waking:
 			return nil
 		}
