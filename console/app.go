@@ -46,6 +46,7 @@ type App struct {
 	live     bool         // running under mygo (false in tests)
 	win      *mygo.Window // nil while only the tray icon shows
 	tray     *mygo.Tray
+	menu     trayMenu
 	trayHeld bool // the tray icon carries the mark of a machine held
 	paths    Paths
 	set      *Settings
@@ -118,6 +119,7 @@ type App struct {
 	logsOpen          bool
 	logsAlert         bool
 	waking            bool
+	wakeGPU           string
 	mcpStarting       bool      // a manual start of the local MCP is in flight
 	mcpStartErr       string    // why the last manual start failed; cleared by the next start or a success
 	wakeAt            time.Time // when the wake in flight began
@@ -340,6 +342,7 @@ func (a *App) run() {
 func (a *App) step(tick int, ledger Ledger) bool {
 	hidden, active := a.live && a.win == nil, a.acct.Active
 	changed := a.acceptLedger(ledger)
+	a.updateTray()
 	due := schedule(tick, hidden, a.connected, a.acct.Active)
 	if due.status && !a.loadingModel() {
 		a.requestStatus()
@@ -490,6 +493,7 @@ func (a *App) applyStatus(st *Status) {
 		}
 	}
 	a.warnIdle()
+	a.updateTray()
 }
 
 func (a *App) warnIdle() {
@@ -527,41 +531,6 @@ func (a *App) name() string {
 		return "Colab-yoga · MyGo"
 	}
 	return "Colab-yoga " + a.version + " · MyGo"
-}
-
-// updateTray keeps the tray tooltip on the two numbers that matter.
-func (a *App) updateTray() {
-	if a.tray == nil {
-		return
-	}
-	tip, held := a.name(), false
-	switch {
-	case a.grab != nil:
-		tip += " · " + a.grab.grabStatus()
-	case !a.acct.Known:
-	case !a.acct.LoggedIn:
-		tip += " · 未绑定 Google 账号"
-	case a.acct.Active > 0:
-		rate, _, _ := a.burnRate(a.now())
-		tip += fmt.Sprintf(" · 计费中 %.2f CU/h · 余额 %s CU", rate, thousands(a.balance()))
-		held = a.kept().Mode == keepHold
-		if held {
-			tip += " · 一直留着"
-		}
-	default:
-		tip += fmt.Sprintf(" · 不在计费 · 余额 %s CU", thousands(a.balance()))
-	}
-	a.tray.SetToolTip(tip)
-	if held != a.trayHeld {
-		a.trayHeld = held
-		icon := trayIcon
-		if held {
-			icon = heldIcon(trayIcon)
-		}
-		if err := a.tray.SetIcon(icon, false); err != nil {
-			a.logf("托盘图标没换成：%s", err)
-		}
-	}
 }
 
 // ─── Google account (bridge auth_url / auth_code / auth_logout) ───────────────
@@ -756,6 +725,7 @@ func (a *App) ensureKeeper() {
 			a.keep = keep
 		}
 		a.passOn(reminders)
+		a.updateTray()
 		old = k.Alive && k.Rev < keeperRev
 		spawn = (!k.Alive || old) && a.acct.LoggedIn && a.acct.Active > 0 && a.connected &&
 			time.Since(a.lastKeeperSpawn) > 90*time.Second
@@ -1025,6 +995,7 @@ func (a *App) startWake(grab *grabRun) {
 	if a.redeploying && slices.Contains(gpuChoices, a.acct.Accel) {
 		gpu = a.acct.Accel // another type would give this machine back first
 	}
+	a.wakeGPU = gpu
 	args, limit := a.wakeArgs(gpu, grab != nil), 15*time.Minute
 	var started func(io.WriteCloser)
 	if grab == nil {
