@@ -66,6 +66,8 @@ type App struct {
 	catalog        []Model // from colab_kernel_runners.json
 	catalogSig     runnersSig
 	catalogSHA     string    // names that file's content
+	listMaking     bool      // the list is being made for the first time
+	listErr        string    // why it could not be
 	listChanged    bool      // the file changed while this console ran
 	sentSHA        string    // the list this console last sent to the instance
 	pushedAt       time.Time // when that was last tried
@@ -331,6 +333,7 @@ func (a *App) run() {
 		a.requestAccount()
 		a.once("access", a.accessJob())
 	})
+	a.once("models", a.makeList)
 	go a.secondHand()
 	t := time.NewTicker(statusInterval)
 	for tick := 1; ; tick++ {

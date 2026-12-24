@@ -134,5 +134,63 @@ class PushRunnersTests(Case):
         self.assertIn("OSError", self.cli("push_runners")["error"])
 
 
+
+class GatewayTests(Case):
+    """Where Colab's port proxy has the server: asked for the port the server is at, of our machine."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.calls = []
+
+        def request(url, params, headers, schema):
+            self.calls.append((url, params))
+            return schema.model_validate({"token": "pass", "tokenExpiresInSeconds": 3600, "url": "https://7860-vm2.colab.dev"})
+        client = types.SimpleNamespace(colab_domain="https://colab.example", _issue_request=request)
+        self.patch(cb, "state", types.SimpleNamespace(client=client))
+        machines = [types.SimpleNamespace(endpoint=e) for e in ("vm1", "vm2")]
+        self.sync = ({"easycolab": types.SimpleNamespace(endpoint="vm2")}, machines, True)
+        self.patch(cb, "_safe_sync_sessions", lambda with_status=False: self.sync)
+
+    def test_the_way_to_our_machine(self) -> None:
+        self.assertEqual(self.cli("gateway"), {"ok": True, "url": "https://7860-vm2.colab.dev", "pass": "pass", "expires_in": 3600})
+        self.assertEqual(self.calls, [("https://colab.example/tun/m/runtime-proxy-token", {"endpoint": "vm2", "port": "7860"})])
+
+    def test_no_machine_and_no_answer_are_two_things(self) -> None:
+        self.sync = ({}, [], True)
+        self.assertIn("没有实例", self.cli("gateway")["error"])
+        self.sync = ({}, [], False)
+        self.assertIn("查不到", self.cli("gateway")["error"])
+        self.assertEqual(self.calls, [])
+
+
+class McpFolderTests(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        self.patch(cb.os.path, "expanduser", lambda p: p.replace("~", str(self.dir)))
+        self.file = self.dir / ".config" / "colab-cli" / "local-mcp.json"
+        self.ran = []
+        self.patch(cb, "run_local_mcp", lambda action: self.ran.append(action) or {"ok": True, "running": True, "started": True})
+        self.up = False
+        self.patch(cb, "local_mcp_healthy", lambda: self.up)
+
+    def test_the_folder_goes_where_the_mcp_reads_it(self) -> None:
+        self.assertTrue(self.cli("mcp_folder", str(self.dir))["ok"])
+        self.assertEqual(json.loads(self.file.read_text(encoding="utf-8")), {"cwd": str(self.dir)})
+        self.assertEqual(self.ran, [])
+        self.file.write_text('{"token": "t", "cwd": "old"}', encoding="utf-8")
+        self.up = True
+        self.assertTrue(self.cli("mcp_folder", str(self.dir))["ok"])
+        self.assertEqual(json.loads(self.file.read_text(encoding="utf-8")), {"token": "t", "cwd": str(self.dir)})
+        self.assertEqual(self.ran, ["stop", "start", "status"], "it reads its folder as it starts")
+
+    def test_nothing_is_written_that_would_break_it(self) -> None:
+        self.assertFalse(self.cli("mcp_folder", str(self.dir / "nowhere"))["ok"])
+        self.assertFalse(self.file.exists())
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text("{broken", encoding="utf-8")
+        self.assertFalse(self.cli("mcp_folder", str(self.dir))["ok"])
+        self.assertEqual(self.file.read_text(encoding="utf-8"), "{broken")
+
+
 if __name__ == "__main__":
     unittest.main()

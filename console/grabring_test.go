@@ -68,12 +68,12 @@ func TestGrabbingIsNoFault(t *testing.T) {
 	}
 }
 
-func TestWithNoModelListTheCardPointsToTheSteps(t *testing.T) {
+func TestWithNoModelListTheCardPointsToTheLibrary(t *testing.T) {
 	a := fakeApp(t)
 	stateNoModel(a)
 	a.catalog = nil
 	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "点「怎么导出」") || hasTextPart(tt, "默认选中上次用的那个") {
+	if !hasTextPart(tt, "点左栏的「管理」") || hasTextPart(tt, "默认选中上次用的那个") {
 		t.Errorf("the card must not point to a button that cannot be used; texts %q", tt.Texts())
 	}
 }

@@ -281,7 +281,7 @@ func (a *App) agentsDialog() {
 			words("在这台电脑上用。Colab-yoga 要开着，收在托盘里也行。", 13, pal.Text2, s.Pretty(true))
 		})
 		size := ui.Current().Size()
-		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(640, size.Get().Height-190) }), s.Width(s.Fill), s.Gap(20)).Children(func() {
+		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(640, size.Get().Height-240) }), s.Width(s.Fill), s.Gap(20)).Children(func() {
 			section("用云端的模型", "地址和模型名固定，换机器、换模型都不用改。下面的命令只管这一次启动，不动原来的配置。", func() {
 				ui.Show(has("claude"), func() {
 					row("Claude Code", "", func() {

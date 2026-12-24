@@ -42,6 +42,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import model_kit  # noqa: E402
+
 # Bundled CPython 3.12.10 runtimes (pinned by URL and SHA-256):
 # - Windows x64: python.org embeddable zip (MD5 fe8ef205f2e9c3ba44d0cf9954e1abd3)
 # - macOS arm64: python-build-standalone 20250529 install_only_stripped
@@ -1223,7 +1226,11 @@ def layout_install_dir(
                 continue
             copy_file_if_changed(py, paths.target_install / sub / py.name, dry_run)
 
-    # 4. The bundled runtime must run the bridge.
+    # 4. models/: what lists the models, from colab-gpu-llm-service.
+    if not dry_run:
+        model_kit.ensure(paths.target_install / "models", paths.cache_dir)
+
+    # 5. The bundled runtime must run the bridge.
     if not dry_run:
         msg = verify_bridge(paths.target_install, paths.local_appdata if paths.is_sandbox else None, write_bytecode)
         print(f"install: {msg}")

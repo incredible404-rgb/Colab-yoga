@@ -313,7 +313,7 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 			case a.canPick():
 				return ""
 			case a.connected:
-				return "还没有模型：左栏的「怎么导出」里有步骤"
+				return "还没有模型：点左栏的「管理」添加"
 			case a.waking:
 				return "唤醒完成后可用"
 			case a.acct.Active > 0:

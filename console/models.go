@@ -219,6 +219,24 @@ func defaultTailscaleURL(p Paths) string {
 	return tailnetURLFrom(runners)
 }
 
+// makeList has the bridge make the model list on a first start, and again after an update of the
+// models an install carries.
+func (a *App) makeList() {
+	a.apply(func() { a.listMaking, a.listErr = true, "" })
+	m, err := a.bridge.RunJSON(pushTimeout, "model_init")
+	a.apply(func() {
+		a.listMaking = false
+		if ok, _ := m["ok"].(bool); err != nil || !ok {
+			a.listErr = str(m, "error", "没能生成模型清单。")
+			if err != nil {
+				a.listErr = "没能生成模型清单：" + shortErr(err)
+			}
+			a.logf("%s", a.listErr)
+		}
+		a.reloadCatalog()
+	})
+}
+
 // loadCatalog reads the runners file when it changed since `last` (same path, size and
 // modification time means unchanged). found is false when there is no file or it holds no
 // model, which the views turn into the "export the runners" hint.

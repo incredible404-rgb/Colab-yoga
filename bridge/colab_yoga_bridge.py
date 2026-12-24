@@ -2478,6 +2478,7 @@ LOCAL_MCP_CHECK_S = 60  # while a session is live, the keeper checks the local M
 LOCAL_MCP_TIMEOUT_S = 15  # the helper waits up to 8 s for readiness; past this the call counts as failed
 LOCAL_MCP_BACKOFF_S = (60, 300, 1800)  # the keeper's wait after 1, 2, 3+ failed starts in a row
 LOCAL_MCP_CONFIG = "local_mcp_bridge.json"
+KIT_SCRIPTS = os.path.join("models", "scripts")  # tools/model_kit.py puts them there
 
 
 def local_mcp_retry_s(failures: int) -> int:
@@ -2496,10 +2497,10 @@ def _install_dir() -> str:
 def local_mcp_script_path(install_dir: str = None, env=None, home: str = None):
     """The helper script: the first existing of $COLAB_LOCAL_MCP_SCRIPT, the install's
     local_mcp_bridge.json "script", the config dir's %LOCALAPPDATA%/Colab-yoga/
-    local_mcp_bridge.json "script" (colab_kernel.py writes it on export), then the
-    colab-gpu-llm-service skill under ~/.agents and ~/.claude. Relative paths count from the
-    install dir. None when there is none, which is the normal state of an install without the
-    local MCP."""
+    local_mcp_bridge.json "script" (colab_kernel.py writes it on export), the
+    colab-gpu-llm-service skill under ~/.agents and ~/.claude, then the copy an install carries
+    (models/). A clone of the user's own comes first: it may hold models of theirs. Relative
+    paths count from the install dir. None when there is none."""
     install_dir = _install_dir() if install_dir is None else install_dir
     env = os.environ if env is None else env
     home = os.path.expanduser("~") if home is None else home
@@ -2516,7 +2517,8 @@ def local_mcp_script_path(install_dir: str = None, env=None, home: str = None):
         except Exception:
             pass
     candidates += [os.path.join(home, ".agents", LOCAL_MCP_SKILL_SCRIPT),
-                   os.path.join(home, ".claude", LOCAL_MCP_SKILL_SCRIPT)]
+                   os.path.join(home, ".claude", LOCAL_MCP_SKILL_SCRIPT),
+                   os.path.join(install_dir, KIT_SCRIPTS, "local_mcp.py")]
     for cand in candidates:
         if cand:
             path = os.path.abspath(os.path.join(install_dir, cand))
@@ -2699,6 +2701,57 @@ def add_model_script_path():
     return path if os.path.isfile(path) else ""
 
 
+def _in_kit(script: str) -> bool:
+    kit = os.path.join(os.path.abspath(_install_dir()), KIT_SCRIPTS)
+    return os.path.normcase(os.path.dirname(os.path.abspath(script))) == os.path.normcase(kit)
+
+
+def _model_env(script: str) -> dict:
+    """The environment for a script of colab-gpu-llm-service. An install is replaced whole by the next
+    version, so what the user has of models and settings is kept in the config dir instead."""
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    if _in_kit(script):
+        kept = os.path.join(_colab_yoga_config_dir(), "models")
+        os.makedirs(kept, exist_ok=True)
+        env.setdefault("COLAB_USER_MODELS", os.path.join(kept, "user_models.json"))
+        env.setdefault("COLAB_LLM_SECRETS", os.path.join(kept, "secrets.json"))
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def cmd_model_init() -> dict:
+    """Make the model list where there is none, and again where an earlier version of this install
+    made it. A list from the user's own colab-gpu-llm-service is theirs and stays. "state": made,
+    current, own or absent."""
+    helper = local_mcp_script_path()
+    if helper is None:
+        return {"ok": True, "state": "absent"}
+    runners = resolve_runners_path()
+    if not _in_kit(helper):
+        return {"ok": True, "state": "own"}
+    kit = os.path.dirname(os.path.dirname(helper))
+    with open(os.path.join(kit, "KIT"), "r", encoding="ascii") as f:
+        version = f.read().strip()
+    env = _model_env(helper)
+    stamp = os.path.join(_colab_yoga_config_dir(), "models", "made_by")
+    try:
+        with open(stamp, "r", encoding="ascii") as f:
+            made_by = f.read().strip()
+    except OSError:
+        made_by = ""
+    if os.path.isfile(runners) and made_by in ("", version):
+        return {"ok": True, "state": "current" if made_by else "own"}
+    done = subprocess.run([_local_mcp_python(), "-X", "utf8", os.path.join(os.path.dirname(helper), "colab_kernel.py"),
+                           "--runners-only", "--no-sync-magpie"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=ADD_MODEL_TIMEOUT_S, env=env, **_NO_WINDOW)
+    if done.returncode != 0 or not os.path.isfile(resolve_runners_path()):
+        tail = done.stdout.decode("utf-8", errors="replace").strip().splitlines()[-1:]
+        return {"ok": False, "state": "failed", "error": "没能生成模型清单" + (f"：{tail[0][:200]}" if tail else "。")}
+    with open(stamp, "w", encoding="ascii") as f:
+        f.write(version)
+    return {"ok": True, "state": "made"}
+
+
 def cmd_model(*args) -> dict:
     """Run add_model.py with args and return the JSON object it ends with. "state" says why there
     is none to run: absent or outdated."""
@@ -2709,7 +2762,7 @@ def cmd_model(*args) -> dict:
     if not script:
         return {"ok": False, "state": "outdated",
                 "error": "本机的 colab-gpu-llm-service 版本太旧，还不能添加模型。在它的目录里运行 git pull 更新。"}
-    env = {**os.environ, "PYTHONUTF8": "1"}
+    env = _model_env(script)
     if not env.get("HF_TOKEN"):
         token = _setting("hfToken")
         if isinstance(token, str) and token.strip():
@@ -2854,6 +2907,7 @@ def main(argv=None):
     p_add.add_argument("--choice", default="", help="A choice id from model_inspect; default: the recommended one")
     sub.add_parser("model_remove", help="Take a model off the list").add_argument("slug")
     sub.add_parser("model_restore", help="Put back a removed one that came with colab-gpu-llm-service").add_argument("slug")
+    sub.add_parser("model_init", help="Make the model list from the copy of colab-gpu-llm-service an install carries, if it has none")
     sub.add_parser("model_list", help="The removed models that model_restore can put back")
     p_keep = sub.add_parser("keep", help="How long the machine is kept: until idle, until a time, or until released")
     p_keep.add_argument("mode", choices=["idle", "until", "hold"])
@@ -2905,6 +2959,8 @@ def main(argv=None):
         print(json.dumps(cmd_model("remove", "--", args.slug), ensure_ascii=False), flush=True)
     elif args.cmd == "model_restore":
         print(json.dumps(cmd_model("restore", "--", args.slug), ensure_ascii=False), flush=True)
+    elif args.cmd == "model_init":
+        print(json.dumps(cmd_model_init(), ensure_ascii=False), flush=True)
     elif args.cmd == "model_list":
         print(json.dumps(cmd_model("list"), ensure_ascii=False), flush=True)
     elif args.cmd == "keep":
