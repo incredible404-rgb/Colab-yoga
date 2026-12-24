@@ -84,10 +84,8 @@ move the exe out of it.
 
 - Settings and state are kept in %LOCALAPPDATA%\\Colab-yoga (not in this folder).
 - First time: the window opens on a sign-in page; sign in with your Google account there.
-- To start models, run `python -X utf8 scripts/colab_kernel.py --all` in
-  colab-gpu-llm-service: it writes colab_kernel_runners.json (with your API keys) to
-  %LOCALAPPDATA%\\Colab-yoga automatically, so this folder works from anywhere without copying
-  files by hand (a file next to Colab-yoga.exe overrides it). This package ships without it.
+- The model list comes along. After waking a GPU, load a model and open the web chat, or point an
+  agent at http://127.0.0.1:3427/v1 (the dashboard's Connect button has it ready).
 - For an AI agent (Claude Code, Codex, ...): copy skills\\colab-yoga\\ (the whole folder) into
   the agent's skills directory, e.g. ~/.claude/skills/ or ~/.agents/skills/. It tells the
   agent how to bind, wake, check and release, and references\\api.md has the server API.
@@ -100,10 +98,8 @@ Colab-yoga {version} · MyGo（Windows x64，免安装）
 
 - 设置和状态保存在 %LOCALAPPDATA%\\Colab-yoga，不在这个文件夹里。
 - 第一次使用：窗口打开就是登录页，在那里用 Google 账号登录。
-- 要启动模型，在 colab-gpu-llm-service 中运行 `python -X utf8 scripts/colab_kernel.py --all`：
-  它会自动把 colab_kernel_runners.json（含你的 API 密钥）写入 %LOCALAPPDATA%\\Colab-yoga，
-  免安装包放在任意位置都能直接读取，无需手动拷文件（放在 Colab-yoga.exe 旁的同名文件优先）。
-  本包不带这个文件。
+- 模型清单已经带好：唤醒 GPU、加载一个模型，就能打开网页对话，或把 agent 接到
+  http://127.0.0.1:3427/v1（仪表盘的「接入…」里有现成的配置）。
 - 给 AI agent（Claude Code、Codex 等）用：把 skills\\colab-yoga\\ 整个文件夹复制到 agent 的
   技能目录（如 ~/.claude/skills/ 或 ~/.agents/skills/）。技能讲清绑定、唤醒、查看、释放怎么做，
   references\\api.md 是服务端接口说明。
@@ -125,11 +121,8 @@ Colab-yoga.app out of this folder on its own.
   on this unpacked folder, then open Colab-yoga.app again.
 - Settings and state are kept in ~/Library/Application Support/Colab-yoga (not in this folder).
 - First time: the window opens on a sign-in page; sign in with your Google account there.
-- To start models, run `python3 -X utf8 scripts/colab_kernel.py --all` in
-  colab-gpu-llm-service: it writes colab_kernel_runners.json (with your API keys) to
-  ~/Library/Application Support/Colab-yoga automatically, so this folder works from anywhere
-  without copying files by hand (a file next to Colab-yoga.app overrides it). This package ships
-  without it.
+- The model list comes along. After waking a GPU, load a model and open the web chat, or point an
+  agent at http://127.0.0.1:3427/v1 (the dashboard's Connect button has it ready).
 - For an AI agent (Claude Code, Codex, ...): copy skills/colab-yoga/ (the whole folder) into
   the agent's skills directory, e.g. ~/.claude/skills/ or ~/.agents/skills/.
 - Delete the folder to uninstall; delete ~/Library/Application Support/Colab-yoga to forget settings.
@@ -144,10 +137,8 @@ Colab-yoga {version} · MyGo（macOS Apple Silicon arm64，免安装）
   再双击打开 Colab-yoga.app 即可。
 - 设置和状态保存在 ~/Library/Application Support/Colab-yoga，不在这个文件夹里。
 - 第一次使用：窗口打开就是登录页，在那里用 Google 账号登录。
-- 要启动模型，在 colab-gpu-llm-service 中运行 `python3 -X utf8 scripts/colab_kernel.py --all`：
-  它会自动把 colab_kernel_runners.json（含你的 API 密钥）写入 ~/Library/Application Support/Colab-yoga，
-  免安装包放在任意位置都能直接读取，无需手动拷文件（放在 Colab-yoga.app 旁的同名文件优先）。
-  本包不带这个文件。
+- 模型清单已经带好：唤醒 GPU、加载一个模型，就能打开网页对话，或把 agent 接到
+  http://127.0.0.1:3427/v1（仪表盘的「接入…」里有现成的配置）。
 - 给 AI agent（Claude Code、Codex 等）用：把 skills/colab-yoga/ 整个文件夹复制到 agent 的
   技能目录（如 ~/.claude/skills/ 或 ~/.agents/skills/）。
 - 卸载：删除这个文件夹；想连设置一起清掉，再删 ~/Library/Application Support/Colab-yoga。

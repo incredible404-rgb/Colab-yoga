@@ -6,7 +6,9 @@
 
 A system tray console for self-hosted LLMs on paid Google Colab GPUs: wake or release the instance in one click, keep an eye on your balance and on whether each endpoint is reachable, and let it shut down on its own when nobody is using it.
 
-Run your own large language models on paid Google Colab GPUs (default: G4 · RTX PRO 6000 96 GB, natively supporting both `llama.cpp` and `Strata` runners) and expose `:8081` over Tailscale to web chat, Magpie, and the local MCP bridge. Chat traffic does not pass through Colab-yoga; Colab-yoga only manages the GPU: how much it costs, which model is running, whether each entrypoint is reachable, keeping the instance alive while in use, and releasing it automatically when idle.
+Run your own large language models on paid Google Colab GPUs (default: G4 · RTX PRO 6000 96 GB) and use them on this PC at one fixed address: `http://127.0.0.1:3427`. It is the web chat and an API in the OpenAI, Anthropic and Responses formats at once. It stays the same whichever machine and model run, so Claude Code, Codex, OpenCode and other agents are set up once.
+
+Download, sign in, wake: no Python to install, no network to configure, no keys to fill in. Unused, the machine releases itself and billing stops.
 
 ![Colab-yoga UI & Non-linear Motion](docs/motion.gif)
 
@@ -14,16 +16,17 @@ Run your own large language models on paid Google Colab GPUs (default: G4 · RTX
 |---|---|
 | ![Dark dashboard](docs/dashboard-dark.png) | ![Light dashboard](docs/dashboard-light.png) |
 
-The model runtime itself (`colab_kernel` startup script, model catalog, Chinese thinking-template patches, and local MCP service) lives in the `colab-gpu-llm-service` repository, not here. The console's model list is whatever the exported `colab_kernel_runners.json` holds, so models you add yourself show up too.
+The model list comes with the package, from [colab-gpu-llm-service](https://github.com/incredible404-rgb/colab-gpu-llm-service) (engines: `llama.cpp` and `Strata`). A Hugging Face link adds a model of your own.
 
 ## Implemented features
 
 - GPU and models: wake, load and switch models, extend, release, independent keepalive, and idle shutdown.
 - Expiring compute units: the balance is kept by arrival, and the bill card shows how much expires first, on which day, and the daily use that wastes none. Colab reports no such breakdown; it is worked out from "90 days from arrival, soonest to expire is used first". Units that were there before the console only have a latest day; 每一批 (every lot) on the card is where to say when they arrived.
 - Where it went: the bill card splits what this session was actually charged into inference, getting ready and loading, and idle. Every session leaves a record of what it used and why it ended; **往次** (past sessions) shows the last 10 and the past 7 days. The record stays on this computer.
-- Status and usage: balance, burn rate, VRAM, inference slots, and connectivity for web chat, API, Magpie, and local MCP. A model that is loading, one that serves and one that no longer answers are told apart.
-- Local MCP: automatic start on wake, recovery checks every 60 seconds while a GPU session is active, and safe shutdown when the last session ends.
-- Manual fallback: the MCP card's **Start** button also works with no GPU. It runs in the background, prevents duplicate clicks, and shows failures with a retry action, using the existing components and motion.
+- One address on this PC: web chat and API are at `http://127.0.0.1:3427`, through Colab's own port proxy. Only this PC can reach it.
+- For agents: **接入** (connect) has the start commands for Claude Code and Codex, the OpenCode config, and adds a provider to Magpie with one click. An MCP server lets an agent read the balance, switch models and change the idle time; waking and releasing need your leave first.
+- Status and usage: balance, burn rate, VRAM, inference slots, and whether each way in works. A model that is loading, one that serves and one that no longer answers are told apart.
+- The cloud's model on this PC (optional): the model in the web chat can read and write files here and run commands. It starts with a wake and stops when the last session ends.
 - Native UI: system tray, dark and light palettes, spring motion, press feedback, and reduced motion. Not connected, it draws no frames at all; connected, only for a new reading, a change of state, or a load.
 
 ## Components
@@ -32,17 +35,21 @@ The model runtime itself (`colab_kernel` startup script, model catalog, Chinese 
 |---|---|---|
 | `console/` | Local machine | `Colab-yoga.exe` (Windows) / `Colab-yoga.app` (macOS): native UI built with Go + [MyGo](https://github.com/egoist/mygo), resident in the system tray / menu bar |
 | `bridge/` | Local machine | `colab_yoga_bridge.py`: Google account auth, wake, endpoint discovery, release, and background keepalive (`keeper`) |
-| `server/` | Colab VM | `colab_yoga_server.py`: HTTP API, idle watchdog, and MCP forwarding; `vm_boot.py`: executed inside the VM kernel on wake |
+| `server/` | Colab VM | `colab_yoga_server.py`: HTTP API, the way from the local address to the model, idle watchdog, and MCP forwarding; `vm_boot.py`: executed inside the VM kernel on wake |
+| `models/` (installs only) | Local machine | The part of colab-gpu-llm-service that registers models and writes their boot scripts, pinned by `tools/model_kit.json` |
 | `tools/` | Local machine | `install.py`: checks, build, runtime and dependency setup, installation, shortcuts, and config migration; `package.py`: builds the portable release zip |
 
 Conventions shared across components (directory layout, APIs, state fields, and keepalive rules) are documented in [docs/architecture.md](docs/architecture.md).
 
-## Getting started (first model in 4 steps)
+## Getting started
 
-1. **Sign in**: unzip the portable package, run `Colab-yoga.exe` (Windows) or open `Colab-yoga.app` (macOS), and sign in with your Google account.
-2. **Set up Tailscale**: configure a Tailscale Service once, as described in colab-gpu-llm-service; web chat, the API and MCP all use that address.
-3. **Export the model list**: clone [colab-gpu-llm-service](https://github.com/incredible404-rgb/colab-gpu-llm-service), fill in the 4 required fields of `.secrets.json` (`api_key`, `ts_client_id`, `ts_client_secret`, `tailnet_fqdn`), and run `python -X utf8 scripts/colab_kernel.py --all` (`python3` on macOS). It writes `%LOCALAPPDATA%\Colab-yoga\colab_kernel_runners.json` (`~/Library/Application Support/Colab-yoga/colab_kernel_runners.json` on macOS) automatically, and the console lists the models right away.
-4. **Use it**: back in the console, click **Wake G4**, load a model, then chat on the web or call the `/v1` API.
+You need a Google account and paid Colab compute units (Colab Pro, Pro+, or [bought alone](https://colab.research.google.com/signup)).
+
+1. **Download**: unzip the [portable package](https://github.com/incredible404-rgb/Colab-yoga/releases), run `Colab-yoga.exe` (Windows) or open `Colab-yoga.app` (macOS), and sign in with Google.
+2. **Wake**: click **唤醒 G4** (wake). Beside it stands about what it costs an hour and how long the balance lasts. Billing starts once there is a machine, ready within a minute or two.
+3. **Load a model**: click **加载** (load) on one in the left rail. Downloading and loading take some minutes; then open the web chat.
+
+For agents, click **接入…** on the dashboard; see [Agents](#agents). Click **释放** (release) when done. Forgotten, it releases itself after 30 minutes without use.
 
 **Adding other models**: click **管理** (Manage) beside the model list and paste a Hugging Face link. It lists every version in the repository, says whether the G4 holds it and with how long a context, and recommends one; for a link to original weights it offers GGUF versions others have made. The model shows up in the list at once, and a running G4 gets the new list without being woken again. This only registers the model; the download happens on load.
 
@@ -50,7 +57,6 @@ Conventions shared across components (directory layout, APIs, state fields, and 
 
 **Versions of one base model stand together**: quantisations and fine-tunes are traced through their Hugging Face model cards to the original model and share one card, with nothing to sort by hand. Click a multi-version card's header to collapse it (the choice is remembered, and a running or loading version still shows in one line while folded); click the star or right-click to pin a series or individual version, drag vertically (or use Move Up / Down in the menu) to reorder cards and versions, and hide either a whole series or a single version without removing it (restore in one click from the **已隐藏** drawer at the foot of the list).
 
-Without colab-gpu-llm-service, Colab-yoga still signs in, wakes, keeps alive and releases instances on its own; there are just no models to load.
 
 ## Deployment
 
@@ -61,7 +67,7 @@ Two ways, and neither depends on another application's install directory: Colab-
 1. Download `Colab-yoga-<version>-mygo-windows-amd64.zip` or `Colab-yoga-<version>-mygo-darwin-arm64.zip` (with its `.sha256` next to it) from [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases).
 2. Unzip it anywhere and run `Colab-yoga.exe` (Windows) or open `Colab-yoga.app` (macOS; if Gatekeeper blocks a browser download, run `xattr -cr Colab-yoga` once). No separate Python install is needed. The whole folder can be moved as a unit; do not take `Colab-yoga.exe` / `Colab-yoga.app` out of it on its own.
 3. Settings and state live in `%LOCALAPPDATA%\Colab-yoga` (Windows) or `~/Library/Application Support/Colab-yoga` (macOS), not in the unzipped folder. The package creates no shortcuts and writes nothing to the registry; delete the folder to uninstall.
-4. The model list `colab_kernel_runners.json` (exported by colab-gpu-llm-service's `colab_kernel.py`, contains API keys) and the local MCP config `local_mcp_bridge.json` are both written to that config directory by default, and the console reads them from there, so the package works from any folder with no files to copy by hand; a file of the same name next to the app binary takes precedence. The package ships neither; without a model list the model library is empty and says how to export one.
+4. The model list is made on the first start, as `colab_kernel_runners.json` in that config directory; models you add are kept in `models/` beside it and survive an update. If you have a clone of colab-gpu-llm-service, the list it exports is used and never overwritten.
 
 **Update notice.** At most once a day the console asks GitHub for the version number of the latest release; when there is a newer one, a row "新版本 x.y.z" appears above the account at the bottom left and opens that release's page. It only tells you: nothing is downloaded or replaced on its own. Getting the new package and unpacking it over the old one is up to you, and settings and state are untouched. To stop the request, add `"updateCheck": "off"` to `settings.json`.
 
@@ -99,27 +105,47 @@ python3 tools/package.py --out <a directory outside the repo>
 
 It stages the package the same way an install does, in a temporary directory, zips it to `Colab-yoga-<version>-mygo-windows-amd64.zip` or `Colab-yoga-<version>-mygo-darwin-arm64.zip` (plus a `.sha256`), and audits the result: no `colab_kernel_runners.json`, `settings.json`, `keeper.json`, token or credential files, `.pyc` files, or key-shaped strings. If anything turns up, the zip is deleted and the build fails.
 
-## Local MCP bridge
+## Agents
 
-The local MCP and Magpie are both optional: when they are not installed or configured, their cards show a quiet note instead of errors.
+Colab-yoga has to be running; in the tray is enough. The dashboard's **接入…** has a button for all of this.
 
-The local MCP needs `scripts/local_mcp.py` and its neighboring `local_mcp.mjs` from [colab-gpu-llm-service](https://github.com/incredible404-rgb/colab-gpu-llm-service), plus Node.js and Pi; cloud forwarding also needs `local_tailscale_ip` set in the model list. By default the local MCP listens only on `127.0.0.1` and the configured `local_tailscale_ip`, never on the public LAN.
+**Using the cloud's model**
 
-The console looks for `COLAB_LOCAL_MCP_SCRIPT`, the `script` field in `local_mcp_bridge.json` beside the exe, the `script` field in `%LOCALAPPDATA%\Colab-yoga\local_mcp_bridge.json` (written by `colab_kernel.py` on export), then `~/.agents/skills/colab-gpu-llm-service/scripts/local_mcp.py` (also accepting `~/.claude/skills/`). Usually there is nothing to write by hand; to point it somewhere yourself, use:
+| Field | Value |
+|---|---|
+| OpenAI-compatible URL (Chat Completions, Responses) | `http://127.0.0.1:3427/v1` |
+| Anthropic-compatible URL | `http://127.0.0.1:3427` |
+| Model | `colab`, whichever model runs |
+| API key | anything: only this PC can reach the address, and it is not checked |
 
-```json
-{"script": "C:/tools/colab-gpu-llm-service/scripts/local_mcp.py"}
+- **Claude Code, Codex**: copy the start command into a terminal. It holds for that terminal window and changes none of your settings.
+- **OpenCode**: copy the config and merge it into `opencode.json`.
+- **[Magpie](https://github.com/yetone/magpie)**: shown when installed. **添加** (add) has Magpie's own command add a provider; then pick `colab-yoga/colab` in any agent. **移除** takes it away.
+
+**Letting an agent manage the machine**: `http://127.0.0.1:3427/mcp` is an MCP server (Streamable HTTP) that reads balance and state, lists and loads models, and changes the idle time. The buttons for Claude Code and Codex run:
+
+```bash
+claude mcp add --scope user --transport http colab-yoga http://127.0.0.1:3427/mcp
+codex mcp add colab-yoga --url http://127.0.0.1:3427/mcp
 ```
 
-Wake starts the local bridge automatically and reuses a running instance. If it fails, choose **Start** on the dashboard's MCP card; this works without waking a GPU. Health checks verify the service identity. An unrelated listener on port 3426 is reported as a conflict and is left running. The card turns green only after a cloud-to-PC probe confirms reachability; local readiness, a disconnected cloud or a pending check stays gray. A confirmed release clears cached model/MCP health and rejects late results from probes started before release.
+Waking costs money and releasing ends conversations, so agents may do neither until you turn on **允许 agent 唤醒和释放**. Each time they do, a notification says so.
 
-`local_mcp` directly reuses Pi's `read`, `write`, `edit`, and `bash` with the current Windows user's permissions. The working directory is a default, and other accessible paths remain available. Pi session skills, rules, and approval hooks are not loaded by this bridge. Its dedicated Bearer token stays in local `~/.config/colab-cli/local-mcp.json`; configure `Authorization` once in the WebUI's private client MCP settings. Real tokens are excluded from notebooks, runners, and public WebUI defaults. See the service repository for complete setup instructions.
+An agent that works without the window can use the skill [skills/colab-yoga/SKILL.md](skills/colab-yoga/SKILL.md): copy the folder into its skills directory (such as `~/.claude/skills/`). The package has a copy too.
 
-![MCP conflict reason and retry action](docs/mcp-fallback.png)
+**Security**: the address listens on `127.0.0.1` only and refuses requests from other sites' pages. Conversations go through Google's Colab proxy to your runtime and through no third party; Colab-yoga neither reads nor logs them.
 
-## For agents
+## From other devices (optional)
 
-[skills/colab-yoga/SKILL.md](skills/colab-yoga/SKILL.md) is a skill for Claude Code, Codex and other agents: install, bind the account, wake / release, read balance and model, switch models. Copy the whole `skills/colab-yoga` folder (it includes `references/api.md`, the server API) into the agent's skills directory (e.g. `~/.claude/skills/` or `~/.agents/skills/`). The portable release zip carries the same folder under `skills\colab-yoga\`. Model deployment itself is covered by the skill that ships with [colab-gpu-llm-service](https://github.com/incredible404-rgb/colab-gpu-llm-service).
+A phone or another PC needs [Tailscale](https://tailscale.com/). Set up a Service as [colab-gpu-llm-service describes](https://github.com/incredible404-rgb/colab-gpu-llm-service/blob/main/references/tailscale-serve.md), clone that project, fill in the three Tailscale values of its `.secrets.json` and export the list once. After the next wake the console knows the address; it can also be typed under Connection → 从其他设备访问.
+
+## The cloud's model on this PC (optional)
+
+With this on, the model in the web chat can work on this PC with `read`, `write`, `edit` and `bash`, **with your own rights**; the folder is only where it starts. Turn it on only for a model you trust.
+
+It needs Node.js, Pi and the Tailscale setup above. Choose the folder and start it under Connection → 让云端的模型用这台电脑; a start that fails says why. It listens on `127.0.0.1` and your Tailscale address only, with a token of its own in `~/.config/colab-cli/local-mcp.json`, which the web chat's MCP settings ask for once.
+
+![A port conflict shows its reason and a retry](docs/mcp-fallback.png)
 
 ## Daily Usage
 
@@ -130,7 +156,6 @@ Wake starts the local bridge automatically and reuses a running instance. If it 
 - **Grabbing a machine**: when Colab has no free G4, choose **一直抢 G4** (keep grabbing) in the wake button's arrow menu, on the card of a failed wake, or on the **Connection** page. Colab holds a request it cannot fill for about 30 seconds before refusing it, so the next request follows at once and no gap is left. A machine that comes is deployed to and **starts billing** right away, with a system notification. Closing the window keeps grabbing; **停止抢** (stop) or quitting ends it, and it gives up after 6 hours. It never releases an instance you hold to change its type. An account that never used Colab in a browser must accept the terms once at colab.research.google.com, or every request is refused.
 - **Load right after waking** (Connection → 服务就绪后): with **加载上次的模型** (load the last model) a new machine starts downloading the model used last as soon as it is yours, without waiting for its address and two clicks; that saves most when a machine is grabbed while you are away. The default is **等我选模型** (wait for me). It applies to newly allocated machines only. Load a model that needs authorization to download by hand: no Hugging Face token goes with the automatic load.
 - **Where this session went, and past ones**: after 5 minutes the bill card shows how much went into inference, getting ready and loading, and idling, dividing the official charge by a look every 5 seconds at what the machine does. With no instance the same line shows the last session, what it used and why it ended, and **往次** opens the last 10. A "≥" means that a stretch was not seen, or that the last charge is not booked yet (about 7 minutes).
-- The access address (the Tailscale Service host) is picked up from the scripts in the model list file (`SERVICE_FQDN` first, then any `*.ts.net` host). If it cannot be recognized, enter it by hand under **Connection → Access addresses**.
 - **How long the GPU stays is your choice** (Connection → 留多久): released when idle (15, 30 or 60 minutes), kept until a time, or kept until you release it. The choice is for one machine: every new one starts with 30 idle minutes, and what you choose while there is none is used once, by the next. A machine you hold is not released for having no model, no use or a failed cloud service; only your release or Colab itself ends it (usually after about 12 hours, up to about 24 on Pro+).
 - **So that it is not forgotten**, a held machine puts an orange mark on the tray icon, and notifications come at the CU line you set, after 1 hour without use (then less and less often), at 11 and 23 hours, and after 10 minutes without a heartbeat. They **only remind, never release**. Quitting the console asks first while a GPU bills.
 - On Windows a scheduled task, `Colab-yoga keeper`, checks every 5 minutes and restarts a keeper that died; it is removed when no instance is left.

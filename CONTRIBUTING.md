@@ -12,7 +12,7 @@ Open an issue first and say what you want to change. A new platform, a new depen
 
 ### What belongs here
 
-Colab-yoga manages a Colab GPU runtime for any model exported to it. It knows no particular model, prompt or folder: the model list, with its display names and tags, is whatever the runners file holds. One person's setup (their models, working folders, presets, migration paths for their own old installs) stays out of the code; settings and the runners file are where it goes. `bridge/test_generic_repo.py` fails when a known personal marker comes back.
+Colab-yoga manages a Colab GPU runtime for any model exported to it. It knows no particular model, prompt or folder: the model list, with its display names and tags, is whatever the runners file holds. A release carries colab-gpu-llm-service's list, pinned in `tools/model_kit.json`; changes to it belong in that repository. One person's setup (their models, working folders, presets, migration paths for their own old installs) stays out of the code; settings and the runners file are where it goes. `bridge/test_generic_repo.py` fails when a known personal marker comes back.
 
 ### Set up and check
 
@@ -57,7 +57,7 @@ Contributions are licensed under Apache License 2.0, the license of this reposit
 
 ### 什么该进这个仓库
 
-Colab-yoga 管理一台 Colab GPU 运行时，对导出给它的任何模型一视同仁。它不认识具体的模型、提示词或目录：模型列表连同显示名和标签，都来自 runners 文件。某一个人的环境（他的模型、工作目录、预设、他自己旧安装的迁移路径）不进代码，放在设置项和 runners 文件里。已知的个人化标记再出现时，`bridge/test_generic_repo.py` 会失败。
+Colab-yoga 管理一台 Colab GPU 运行时，对导出给它的任何模型一视同仁。它不认识具体的模型、提示词或目录：模型列表连同显示名和标签，都来自 runners 文件。发布包里带的清单来自 colab-gpu-llm-service，版本锁在 `tools/model_kit.json`；要改模型，去那个仓库改。某一个人的环境（他的模型、工作目录、预设、他自己旧安装的迁移路径）不进代码，放在设置项和 runners 文件里。已知的个人化标记再出现时，`bridge/test_generic_repo.py` 会失败。
 
 ### 环境与检查
 

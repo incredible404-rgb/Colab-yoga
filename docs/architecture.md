@@ -1,8 +1,8 @@
 # Colab-yoga architecture
 
 Colab-yoga runs the owner's own LLMs (colab-gpu-llm-service's colab_kernel runners, using either
-`llama-server` or `Strata`) on a Colab GPU and serves them on `:8081` over Tailscale to the web UI,
-Magpie and a local MCP bridge. Conversations never pass through Colab-yoga; it manages the GPU:
+`llama-server` or `Strata`) on a Colab GPU and serves them on `:8081`. The console passes
+`http://127.0.0.1:3427` on this PC through to it, unread and unlogged. Beyond that it manages the GPU:
 what it costs, which model runs, whether each way in works, and that the runtime stays alive
 exactly as long as it is used. LLM only: no video, image, ComfyUI or Gradio API gateway.
 
@@ -98,6 +98,46 @@ otherwise miss a model. Unasked it sends each list once, so that two computers' 
 take turns. The server reads the file at every load, so nothing restarts. A server
 that reports no `runners_sha` gets the file when it changes while the console runs.
 
+### The local address
+
+`console/gateway.go` listens on `127.0.0.1:3427` (loopback only, a fixed port, since agents are
+configured with it) and passes a request on in three steps:
+
+1. The bridge's `gateway` command asks Colab for its own port proxy to the runtime
+   (`GET /tun/m/runtime-proxy-token?endpoint=…&port=7860`, what Colab's page and VS Code extension
+   use). The answer is a URL and a pass good for an hour; the console renews it five minutes
+   early and asks again after a failure, at most every 5 s.
+2. The request goes there as `/llm/<path>`, with the pass and the server's token
+   (`X-Colab-Yoga-Token`: Google's proxy drops `Authorization`).
+3. The server hands it to `:8081` as `/<path>` without the client's `Authorization`, `Origin`,
+   `Referer` and `Cookie`, and the answer comes back as it is.
+
+Google's proxy hands on a stream 4 KiB at a time. After each event the server therefore adds an
+event stream comment of that size, which pushes it out at once, and the console takes the comments
+out. Every answer of the server carries `X-Colab-Yoga: <version>`; one without it is the proxy's
+own, meaning the machine is gone. Measured on 2026-12-24 with a T4: 73 ms a round trip, 5 ms
+between tokens at 208 a second, 320 s without a byte and a 10-minute stream uncut. The gradio
+tunnel that carries the control calls ends a stream after 60 s of silence, so conversations never
+use it.
+
+The address answers only to its own name (against DNS rebinding) and refuses pages of other sites
+by their `Origin`; pages this PC serves and apps' own schemes are let in with CORS headers.
+
+`/mcp` there is answered by the console itself (`console/agentmcp.go`): MCP over Streamable HTTP,
+one JSON answer to a request, no session. Its tools call the console's own actions. `wake` and
+`release` do nothing until `agentsMayWakeAndRelease` is true in settings.json, which only the
+switch in the window sets.
+
+### The models an install carries
+
+`tools/model_kit.py` puts the files of colab-gpu-llm-service named in `tools/model_kit.json` into
+`<app>/models/`, each checked against its SHA-256. On its start the console runs the bridge's
+`model_init`, which writes `colab_kernel_runners.json` with them where there is none, and again
+when the pinned commit changed (`models/made_by` in the config dir). It leaves alone a list it did
+not make, and does nothing where the user has a clone of their own. What the user adds goes to
+`models/user_models.json` in the config dir: an update replaces the install whole. The scripts made
+this way hold no secret and leave Tailscale out.
+
 ### Local MCP lifecycle
 
 The PC bridge is supplied by colab-gpu-llm-service: `local_mcp.py start|status|stop`
@@ -111,7 +151,7 @@ Wake starts it after it has printed the server URL. The keeper asks its `/health
 Automatic cleanup rechecks account assignments and live CLI keepers; unknown or still-active
 accounts keep the bridge. The dashboard offers an asynchronous start independent of any GPU,
 locks the button during a request, then refreshes identity-based `/health` before presenting
-the result. A foreign listener is never considered healthy or stopped. A green MCP card requires
+the result. A foreign listener is never considered healthy or stopped. A green row requires
 a confirmed cloud-to-PC probe; loopback health alone leaves it idle while cloud connectivity
 is unknown. A confirmed release invalidates both cached model/MCP health and probes started
 before release, then requests fresh access status. Failed, partial or unconfirmed releases
