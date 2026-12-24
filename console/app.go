@@ -17,15 +17,16 @@ import (
 
 // Account is what colab_bridge auth_status reports (official Colab ledger).
 type Account struct {
-	Known    bool
-	LoggedIn bool
-	Email    string
-	Balance  float64
-	Burn     float64
-	Active   int
-	Endpoint string
-	Accel    string
-	Credits  []CreditLot // soonest to expire first
+	Known          bool
+	LoggedIn       bool
+	Email          string
+	Balance        float64
+	Burn           float64
+	Active         int
+	Endpoint       string
+	OtherEndpoints []string // the keeper may be on any of the account's machines
+	Accel          string
+	Credits        []CreditLot // soonest to expire first
 }
 
 const histLen = 48
@@ -213,6 +214,7 @@ func newApp(p Paths) *App {
 	a.ledger = readLedger(p.Ledger)
 	a.acceptHistory(a.historyFile.check(p.History))
 	a.loadHotswap()
+	a.dropForeignLedger()
 	return a
 }
 
@@ -652,10 +654,15 @@ func parseAccount(m map[string]any) (Account, string) {
 	acct.Burn = num(m, "burn_rate_hourly", 0)
 	acct.Active = int(num(m, "active_assignments", 0))
 	acct.Credits = readCredits(m)
-	if ss, ok := m["sessions"].([]any); ok && len(ss) > 0 {
-		if s0, ok := ss[0].(map[string]any); ok {
-			acct.Endpoint, _ = s0["endpoint"].(string)
-			acct.Accel, _ = s0["accelerator"].(string)
+	ss, _ := m["sessions"].([]any)
+	for i, s := range ss {
+		session, _ := s.(map[string]any)
+		endpoint, _ := session["endpoint"].(string)
+		if i == 0 {
+			acct.Endpoint = endpoint
+			acct.Accel, _ = session["accelerator"].(string)
+		} else if endpoint != "" {
+			acct.OtherEndpoints = append(acct.OtherEndpoints, endpoint)
 		}
 	}
 	return acct, ""
@@ -732,6 +739,7 @@ func (a *App) ensureKeeper() {
 	a.applyIf(func() bool {
 		alive, machine, kept, seen := a.keeper.Alive, a.machine(), a.kept(), a.remindSeen
 		a.keeper = k
+		dropped := a.dropForeignLedger()
 		if alive && !k.Alive {
 			a.account.usingLedger = false
 			a.requestAccount()
@@ -747,7 +755,7 @@ func (a *App) ensureKeeper() {
 		if spawn {
 			a.lastKeeperSpawn = time.Now()
 		}
-		return alive != k.Alive || machine != a.machine() || kept != a.kept() || seen != a.remindSeen
+		return dropped || alive != k.Alive || machine != a.machine() || kept != a.kept() || seen != a.remindSeen
 	})
 	if !spawn {
 		return
