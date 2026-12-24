@@ -241,7 +241,7 @@ def fixtures(home, server, mode):
     online, loading = mode != "offline", mode == "loading"
     bridge = home / "bridge"
     bridge.mkdir(exist_ok=True)
-    account = dict(ok=True, logged_in=True, email="bench@example.invalid", active_assignments=int(online),
+    account = dict(ok=True, logged_in=True, email="bench@example.com", active_assignments=int(online),
                    sessions=[dict(endpoint="gpu-bench", accelerator="Test GPU")] if online else [],
                    paid_balance=250, burn_rate_hourly=10 if online else 0)
     (bridge / "colab_yoga_bridge.py").write_text(f"print({json.dumps(account)!r})\n")
