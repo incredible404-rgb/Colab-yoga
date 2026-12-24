@@ -10,6 +10,8 @@ export interface Paths {
   keeper: string;
   /** The official balance as the keeper samples it (colab_yoga_bridge.py ledger_observe). */
   ledger: string;
+  /** Completed session history written by the bridge (read-only by the console). */
+  history: string;
   /** Per-machine keep policy (bridge keep / keep_policy.py). */
   keep: string;
   /** Keeper-emitted reminders about a running machine. */
@@ -63,6 +65,7 @@ export function pathsFor(local: string, appDir: string, env: Env): Paths {
     settings: `${cfg}/settings.json`,
     keeper: `${cfg}/keeper.json`,
     ledger: `${cfg}/ledger.json`,
+    history: `${cfg}/history.json`,
     keep: `${cfg}/keep.json`,
     reminders: `${cfg}/reminders.json`,
     token: `${cfg}/server_token.json`,

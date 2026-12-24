@@ -35,8 +35,14 @@ export function Spark(props: { at: number; values: number[]; color: "chart-vram"
   const ripple = createAnimatedValue(1);
   let first = true;
   effect(() => {
+    const reduced = reduceMotion();
+    if (reduced) {
+      // Reduced motion: stop any in-flight slide/ripple immediately and draw straight at endpoint.
+      slide.set(0);
+      ripple.set(1);
+    }
     if (!props.at) return;
-    const plays = !first && !reduceMotion();
+    const plays = !first && !reduced;
     first = false;
     if (!plays) return;
     slide.set(1);
@@ -62,11 +68,12 @@ export function Spark(props: { at: number; values: number[]; color: "chart-vram"
       cx.moveTo(x(0), y(0));
       for (let i = 1; i < v.length; i++) cx.bezierCurveTo(x(i) - step / 2, y(i - 1), x(i) - step / 2, y(i), x(i), y(i));
     };
+    const reduced = reduceMotion();
     cx.save();
     cx.beginPath();
     cx.rect(0, 0, width, height);
     cx.clip();
-    cx.translate(slide.mul(step), 0);
+    if (!reduced) cx.translate(slide.mul(step), 0);
     const under = cx.createLinearGradient(0, 0, 0, height);
     under.addColorStop(0, `${color.slice(0, 7)}48`);
     under.addColorStop(1, `${color.slice(0, 7)}04`);
@@ -84,10 +91,12 @@ export function Spark(props: { at: number; values: number[]; color: "chart-vram"
     line();
     cx.stroke();
     const last = v.length - 1;
-    cx.fillStyle = ripple.interpolate({ inputRange: [0, 1], outputRange: [`${color.slice(0, 7)}60`, `${color.slice(0, 7)}00`] });
-    cx.beginPath();
-    cx.arc(x(last) - 4, y(last), ripple.mul(10).add(3), 0, Math.PI * 2);
-    cx.fill();
+    if (!reduced) {
+      cx.fillStyle = ripple.interpolate({ inputRange: [0, 1], outputRange: [`${color.slice(0, 7)}60`, `${color.slice(0, 7)}00`] });
+      cx.beginPath();
+      cx.arc(x(last) - 4, y(last), ripple.mul(10).add(3), 0, Math.PI * 2);
+      cx.fill();
+    }
     cx.fillStyle = color;
     cx.beginPath();
     cx.arc(x(last) - 4, y(last), 3, 0, Math.PI * 2);

@@ -24,7 +24,16 @@ interface StatusFields {
   task_message: string;
   console_lines: string[];
   llm_server: LlmServer | null;
+  use: UseFields | null;
 }
+
+export interface UseFields {
+  busy_s: number;
+  loading_s: number;
+  idle_s: number;
+}
+
+export type LlmState = "off" | "starting" | "ready" | "stuck";
 
 export interface McpForward {
   /** The server has a local_tailscale_ip to forward the MCP to. */
@@ -36,6 +45,8 @@ export interface McpForward {
 
 export interface LlmServer {
   online: boolean;
+  /** Exact server-reported state (`off`/`starting`/`ready`/`stuck`); derived from `online` on server < 1.4.0. */
+  state: LlmState;
   alias: string;
   modelId: string;
   slotsTotal: number;
@@ -46,6 +57,23 @@ export interface LlmServer {
 }
 
 export type Status = Readonly<StatusFields>;
+
+function parseLlmState(m: Json, online: boolean): LlmState {
+  const s = str(m, "state");
+  if (s === "off" || s === "starting" || s === "ready" || s === "stuck") return s;
+  return online ? "ready" : "off";
+}
+
+function parseUse(m: Json | null): UseFields | null {
+  if (!m) return null;
+  const hasAny = typeof m.busy_s === "number" || typeof m.loading_s === "number" || typeof m.idle_s === "number";
+  if (!hasAny) return null;
+  return {
+    busy_s: Math.max(0, Math.trunc(num(m, "busy_s"))),
+    loading_s: Math.max(0, Math.trunc(num(m, "loading_s"))),
+    idle_s: Math.max(0, Math.trunc(num(m, "idle_s"))),
+  };
+}
 
 function mcpForward(m: Json): McpForward {
   const configured = tristate(m, "configured");
@@ -58,8 +86,10 @@ function mcpForward(m: Json): McpForward {
 
 function llmServer(m: Json): LlmServer {
   const mcp = record(m, "mcp_bridge");
+  const online = flag(m, "online");
   return {
-    online: flag(m, "online"),
+    online,
+    state: parseLlmState(m, online),
     alias: str(m, "alias"),
     modelId: str(m, "model_id"),
     slotsTotal: num(m, "slots_total"),
@@ -92,5 +122,6 @@ export function parseStatus(m: Json): Status {
     task_message: str(m, "task_message"),
     console_lines: strings(m, "console_lines"),
     llm_server: llm && llmServer(llm),
+    use: parseUse(record(m, "use")),
   };
 }

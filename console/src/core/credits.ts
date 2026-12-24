@@ -69,7 +69,7 @@ function balanceText(left: number): string {
   return thousands(left % 0.5 === 0.125 ? left - 0.005 : left);
 }
 
-export function creditSummary(lots: readonly CreditLot[], nowMs: number, burnRate: number) {
+export function creditSummary(lots: readonly CreditLot[], nowMs: number, burnRate: number, avg7dDaily?: number | null) {
   const head = lots[0];
   if (!head) return { first: "", pace: "", soon: false, hasUnseen: false };
   const soon = daysTo(head.expiresMs, nowMs) <= CREDITS_SOON_DAYS;
@@ -95,6 +95,9 @@ export function creditSummary(lots: readonly CreditLot[], nowMs: number, burnRat
   let pace = "";
   if (perDay > 0) {
     pace = `想在到期前全部用完，平均每天要用 ${Math.ceil(perDay)} CU`;
+    if (typeof avg7dDaily === "number" && Number.isFinite(avg7dDaily) && avg7dDaily >= 0) {
+      pace += `（近 7 天平均 ${Math.round(avg7dDaily)} CU）`;
+    }
     if (burnRate > 0) {
       const hours = perDay / burnRate;
       const shown = hours % 1 === 0.25 ? hours - 0.05 : hours;
