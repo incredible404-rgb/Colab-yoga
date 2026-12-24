@@ -21,6 +21,7 @@ function trayInput(c: Console): TrayInput {
     accountKnown: a.known,
     loggedIn: a.loggedIn,
     active: a.active,
+    hasMachine: !!c.machine(),
     balance: c.balance(),
     rate: c.rate().rate,
     wakeGpu: w ? w.gpu : null,
@@ -62,8 +63,9 @@ function live(c: Console): void {
     const sig = traySignature(input);
     if (sig === lastSig) return;
     lastSig = sig;
-    const held = input.active > 0 && input.kept.mode === "hold";
-    const isUntil = input.kept.mode === "until" && !!c.machine();
+    const hasMachine = input.hasMachine ?? input.active > 0;
+    const held = hasMachine && input.kept.mode === "hold";
+    const isUntil = hasMachine && input.kept.mode === "until";
     Tray.set({
       icon: held ? trayHeldIcon : trayIcon,
       tooltip: trayTooltip(input),
@@ -122,6 +124,7 @@ function App() {
       defaultMode="maximized"
       restoreBounds
       open={ready()?.shown() ?? false}
+      onModeChange={(e) => ready()?.minimized.set(e.minimized)}
       onOpenChange={(e) => {
         ready()?.shown.set(e.open);
         if (!e.open) void ready()?.trayHint();

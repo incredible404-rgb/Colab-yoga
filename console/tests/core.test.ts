@@ -364,6 +364,51 @@ describe("1.0 store behaviors (F5/F6)", () => {
     expect(c.account().loggedIn).toBe(false);
   });
 
+  test("R2-H2: logout clears account immediately and ignores stale ledger even if next auth_status fails", async () => {
+    const { host, scene } = fakeHost("serving");
+    const c = await createConsole(host);
+    await c.start();
+    await until(() => c.account().loggedIn && c.ledger().checkedAt > 0);
+    // Simulate auth_status failing immediately after logout succeeds
+    const origBridge = host.bridge.bind(host);
+    host.bridge = async (cmd, args, timeout) => {
+      if (cmd === "auth_status" && !scene.loggedIn) return { ok: false, error: "临时网络错误" };
+      return origBridge(cmd, args, timeout);
+    };
+    await c.logout();
+    expect(c.account().loggedIn).toBe(false);
+    expect(c.ledger().checkedAt).toBe(0);
+    expect(c.balance()).toBe(0);
+  });
+
+  test("R2-H3: startWake is blocked while release() is in flight", async () => {
+    const { host, calls } = fakeHost("lost");
+    const c = await createConsole(host);
+    await c.refreshAccount();
+    const rel = c.release();
+    await until(() => c.releasing());
+    await c.startWake();
+    await rel;
+    expect(calls.bridge.some((b) => b.startsWith("wake"))).toBe(false);
+  });
+
+  test("R2-H4: consecutive dropHfLink discards stale inspect response and inspects the latest link", async () => {
+    const { host } = fakeHost("grouped");
+    const origBridge = host.bridge.bind(host);
+    host.bridge = async (cmd, args, timeout) => {
+      if (cmd === "model_inspect" && args.at(-1)?.includes("First-Model")) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return origBridge(cmd, args, timeout);
+    };
+    const c = await createConsole(host);
+    c.dropHfLink("https://huggingface.co/Org/First-Model-GGUF");
+    await new Promise((r) => setTimeout(r, 30));
+    c.dropHfLink("https://huggingface.co/Org/Second-Model-GGUF");
+    await until(() => c.modelChecked().includes("Second-Model"));
+    expect(c.modelRepo()).toContain("Second-Model");
+  });
+
   test("F6: wakeLoadLast passes --load only on fresh machines when last model is in catalog", async () => {
     const runCase = async (name: SceneName, setup: (c: Console, scene: Scene) => Promise<void>) => {
       const f = fakeHost(name);

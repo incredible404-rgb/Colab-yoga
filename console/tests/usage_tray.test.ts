@@ -137,6 +137,24 @@ describe("rolling history", () => {
       { label: "12-24", busy: 2, loading: 1, idle: 1, total: 14 },
     ]);
   });
+
+  test("R2-M5/M6: keeps all 8 calendar days inside a rolling 168h window and dedupes archived live session", () => {
+    const start0 = now - 7 * day;
+    const sessions: HistorySession[] = Array.from({ length: 8 }, (_, i) => ({
+      ...session,
+      startMs: start0 + i * day - (i === 7 ? hour : 0),
+      endMs: start0 + i * day + (i === 7 ? 0 : hour),
+      spent: 5,
+      use: { busyS: 1800, loadingS: 0, idleS: 1800 },
+    }));
+    const book = { v: 1, sinceMs: start0 - day, sessions };
+    // Live session with matching startMs is deduplicated against history.json
+    const liveDup = { startMs: sessions[7]!.startMs, spent: 5, exact: true, use: { busyS: 1800, loadingS: 0, idleS: 1800 } };
+    const summary = historyWindowSummary(book, now, liveDup);
+    expect(summary.chartRows.length).toBe(8);
+    expect(Number(summary.chartRows.reduce((acc, r) => acc + r.total, 0).toFixed(4))).toBe(Number(summary.totalCU.toFixed(4)));
+    expect(Number(summary.totalCU.toFixed(4))).toBe(40);
+  });
 });
 
 const tray: TrayInput = {
@@ -184,5 +202,7 @@ describe("tray", () => {
     expect(traySignature({ ...tray, kept: { ...tray.kept, minutes: 60 } })).not.toBe(signature);
     expect(traySignature({ ...tray, connected: false })).not.toBe(signature);
     expect(traySignature({ ...tray, tsURL: "https://example.invalid" })).not.toBe(signature);
+    const untilInput: TrayInput = { ...tray, hasMachine: false, kept: { ...tray.kept, mode: "until", untilMs: now + hour } };
+    expect(traySignature({ ...untilInput, hasMachine: true })).not.toBe(traySignature(untilInput));
   });
 });

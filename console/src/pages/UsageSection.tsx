@@ -18,7 +18,7 @@ import {
 } from "../core/usage";
 import { Button, hint, popup } from "../ui/controls";
 import { follow, tint } from "../ui/motion";
-import { Swap } from "../ui/text";
+import { Roll } from "../ui/text";
 
 /** 3-segment thin bar (busy blue / loading amber / idle neutral) using the same glide spring as Gauge. */
 function UseBar(props: { busy: number; loading: number; idle: number }) {
@@ -44,17 +44,40 @@ function UseBar(props: { busy: number; loading: number; idle: number }) {
   );
 }
 
+/** Renders F1 breakdown text with fixed Chinese labels and rolling numeric tokens (digits roll
+ * individually while unchanged values cause zero redraws). */
+function RollingBreakdown(props: { text: string }) {
+  const tokens = () => props.text.split(/(\d+(?:\.\d+)?)/);
+  return (
+    <View class="flex-row flex-wrap items-center">
+      <Each of={tokens()} key={(_, i) => i}>
+        {(part) => (
+          <If when={/^\d/.test(part())} else={<Text class="text-note text-foreground-2">{part()}</Text>}>
+            <Roll text={part()} line={18} class="text-note text-foreground-2" />
+          </If>
+        )}
+      </Each>
+    </View>
+  );
+}
+
 /** N2 (nsh-native): 7-day stacked CU breakdown chart inside the "往次" popover using nsh/base/plot. */
 function HistoryPlot(props: { rows: { label: string; busy: number; loading: number; idle: number; total: number }[] }) {
   const hovered = signal<number | null>(null);
+  const data = computed(() =>
+    props.rows.map((r) => ({
+      ...r,
+      other: Math.max(0, r.total - r.busy - r.loading - r.idle),
+    })));
+  const hasOther = computed(() => data().some((r) => r.other > 0.001));
   const active = () => {
     const idx = hovered();
-    return idx !== null ? props.rows[idx] ?? null : null;
+    return idx !== null ? data()[idx] ?? null : null;
   };
   return (
     <View class="gap-2 border-t border-border-strong/50 pt-2.5">
       <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-3">
+        <View class="flex-row flex-wrap items-center gap-2.5">
           <View class="flex-row items-center gap-1">
             <View class="size-2 rounded-full bg-info" />
             <Text class="text-[11px] text-muted-foreground">推理</Text>
@@ -67,6 +90,12 @@ function HistoryPlot(props: { rows: { label: string; busy: number; loading: numb
             <View class="size-2 rounded-full bg-border-strong" />
             <Text class="text-[11px] text-muted-foreground">闲置</Text>
           </View>
+          <If when={hasOther()}>
+            <View class="flex-row items-center gap-1">
+              <View class="size-2 rounded-full bg-muted-foreground/40" />
+              <Text class="text-[11px] text-muted-foreground">未分项</Text>
+            </View>
+          </If>
         </View>
         <If when={active()} else={<Text class="text-[11px] text-muted-foreground">按日分摊</Text>}>
           {(r) => (
@@ -77,10 +106,10 @@ function HistoryPlot(props: { rows: { label: string; busy: number; loading: numb
         </If>
       </View>
       <Plot
-        data={props.rows}
+        data={data()}
         x="label"
         xScale={{ type: "band", paddingInner: 0.3, paddingOuter: 0.08 }}
-        yScale={{ type: "linear", domain: [0, Math.max(1, ...props.rows.map((r) => r.total))] }}
+        yScale={{ type: "linear", domain: [0, Math.max(1, ...data().map((r) => r.total))] }}
         class="h-[74px] pb-4"
         accessibilityLabel="近 7 天算力构成柱图"
         onHoverChange={(e) => hovered.set(e.index)}
@@ -88,7 +117,12 @@ function HistoryPlot(props: { rows: { label: string; busy: number; loading: numb
         <Bar value="busy" stack="use" class="fill-info" cornerRadii={2} inactiveOpacity={0.45} />
         <Bar value="loading" stack="use" class="fill-warning" cornerRadii={2} inactiveOpacity={0.45} />
         <Bar value="idle" stack="use" class="fill-border-strong" cornerRadii={2} inactiveOpacity={0.45} />
-        <PlotAxis placement="bottom" labelClass="text-[10px] text-muted-foreground pt-1" />
+        <Bar value="other" stack="use" class="fill-muted-foreground/40" cornerRadii={2} inactiveOpacity={0.45} />
+        <PlotAxis
+          placement="bottom"
+          format={(v) => data()[Math.round(v)]?.label ?? ""}
+          labelClass="text-[10px] text-muted-foreground pt-1"
+        />
       </Plot>
     </View>
   );
@@ -113,7 +147,7 @@ export function UsageSection() {
   const lastLine = computed(() => lastSessionLine(c.historyBook()));
   const summary = computed(() => c.historySummary());
   const recent = computed(() => recentSessions(c.historyBook(), 10));
-  const hasPlotData = computed(() => summary().chartRows.some((r) => r.busy + r.loading + r.idle > 0));
+  const hasPlotData = computed(() => summary().chartRows.some((r) => r.total > 0));
 
   // Show nothing at all when neither F1 nor F2 applies (pixel-identical to 0.9).
   const shown = computed(() => !!f1() || hasHistory());
@@ -126,7 +160,7 @@ export function UsageSection() {
             {(u) => (
               <View class="gap-2" tooltip={hint(() => USE_TOOLTIP)}>
                 <UseBar busy={u().busyShare} loading={u().loadingShare} idle={u().idleShare} />
-                <Swap text={u().text} class="text-note tabular-nums text-foreground-2" />
+                <RollingBreakdown text={u().text} />
               </View>
             )}
           </If>
@@ -142,9 +176,10 @@ export function UsageSection() {
               open.set(e.open);
               if (e.open) c.touchClock();
             }}
-            align="end"
-            offset={6}
-            margin={8}
+            placement="left"
+            align="center"
+            offset={10}
+            margin={16}
             {...popup}
             trigger={<Button small kind="ghost" label="往次" />}
           >
@@ -156,12 +191,12 @@ export function UsageSection() {
                 <HistoryPlot rows={summary().chartRows} />
               </If>
 
-              <If when={recent().length > 5} else={
+              <If when={recent().length > 4} else={
                 <View class="gap-2">
                   <SessionRows items={recent()} />
                 </View>
               }>
-                <Scroll class="h-[240px]" contentClass="gap-2 pr-1">
+                <Scroll class="h-[208px]" contentClass="gap-2 pr-1">
                   <SessionRows items={recent()} />
                 </Scroll>
               </If>

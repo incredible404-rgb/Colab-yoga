@@ -496,6 +496,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
         if (path === "/api/config_idle") idleMinutes = Number(init.body!.idle_timeout_minutes);
         if (path === "/api/unload_model") {
           scene.serving = null;
+          loading = null;
           if (scene.llmState) scene.llmState = "off";
         }
         if (path === "/api/load_model") {

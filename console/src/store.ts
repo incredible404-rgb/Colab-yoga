@@ -234,6 +234,7 @@ export async function createConsole(host: Host) {
   let flyGen = 0;
 
   const shown = signal(true);
+  const minimized = signal(false);
   const now = signal(Date.now());
   const page = signal<Page>("dashboard");
   const catalog = signal<Catalog>(emptyCatalog);
@@ -300,9 +301,14 @@ export async function createConsole(host: Host) {
   let lastKeeperStart = 0;
   let runnersStamp: string | null = null;
   let ledgerStamp: string | null = null;
+  let ignoreLedgerStamp: string | null = null;
   let historyStamp: string | null = null;
   let keepStamp: string | null = null;
   let remindersStamp: string | null = null;
+  let authGen = 0;
+  let statusEpoch = 0;
+  let inspectGen = 0;
+  let queuedInspect = "";
   let reminderSeen = num(settings, "reminderSeen", 0);
   let listChanged = false;
   let sentSHA = "";
@@ -399,7 +405,8 @@ export async function createConsole(host: Host) {
     const l = ledger();
     const rawUse = live()?.use ?? null;
     const liveUse = rawUse ? { busyS: rawUse.busy_s, loadingS: rawUse.loading_s, idleS: rawUse.idle_s } : null;
-    const liveSession = billingLive() && l.session
+    const hasOngoing = !!l.session && !l.session.ended && (billingLive() || connected() || account().active > 0);
+    const liveSession = hasOngoing && l.session
       ? { startMs: l.session.startAt, spent: spent(l), exact: l.session.exact, use: liveUse }
       : null;
     return historyWindowSummary(historyBook(), now(), liveSession);
@@ -698,9 +705,10 @@ export async function createConsole(host: Host) {
 
   const pollStatus = (url: string) =>
     once("状态", async () => {
+      const epoch = statusEpoch;
       try {
         const st = await call(url, "/api/status");
-        if (url !== serverURL()) return;
+        if (url !== serverURL() || epoch !== statusEpoch) return;
         const was = connected();
         applyStatus(st);
         if (!was) {
@@ -708,7 +716,7 @@ export async function createConsole(host: Host) {
           void readRemindersFile();
         }
       } catch (e) {
-        if (url !== serverURL()) return;
+        if (url !== serverURL() || epoch !== statusEpoch) return;
         if (!tokenStale) noteAuth(e);
         failures.update((n) => n + 1);
         if (failures() >= 5 && connected()) {
@@ -722,6 +730,7 @@ export async function createConsole(host: Host) {
     const url = serverURL();
     if (!url || !connected()) return Promise.resolve();
     return once(name, async () => {
+      statusEpoch++;
       try {
         applyStatus(await call(url, path, body));
         done?.();
@@ -733,20 +742,30 @@ export async function createConsole(host: Host) {
   };
 
   // ─── Account & credits ──────────────────────────────────────────────────────
-  const clearCachedBalance = () => {
+  const clearCachedBalance = (resetAccount: "none" | "logout" | "switch" = "none") => {
+    ignoreLedgerStamp = ledgerStamp;
     ledgerStamp = null;
     batch(() => {
       ledger.set(emptyLedger);
       accountAt.set(0);
+      if (resetAccount === "logout") {
+        accountFailures.set(0);
+        account.set({ ...noAccount, known: true, loggedIn: false });
+      } else if (resetAccount === "switch") {
+        accountFailures.set(0);
+        account.set(noAccount);
+      }
     });
   };
 
   const refreshAccount = () =>
     once("查询账号", async () => {
+      const gen = authGen;
       let m: Json;
       try {
         m = await host.bridge("auth_status", [], 75_000);
       } catch (e) {
+        if (gen !== authGen) return;
         batch(() => {
           accountFailures.update((n) => n + 1);
           now.set(Date.now());
@@ -754,6 +773,7 @@ export async function createConsole(host: Host) {
         log(`查询 Colab 账号失败：${shortError(e)}`);
         return;
       }
+      if (gen !== authGen) return;
       const acct = parseAccount(m);
       if ("error" in acct) {
         batch(() => {
@@ -761,8 +781,7 @@ export async function createConsole(host: Host) {
           now.set(Date.now());
         });
         if (flag(m, "reauth_required")) {
-          clearCachedBalance();
-          account.update((a) => ({ ...a, known: true, loggedIn: false }));
+          clearCachedBalance("logout");
         }
         log(`查询 Colab 账号失败：${acct.error}`);
         return;
@@ -822,7 +841,8 @@ export async function createConsole(host: Host) {
       flash(`绑定失败：${m}`);
       return false;
     }
-    clearCachedBalance();
+    authGen++;
+    clearCachedBalance("switch");
     batch(() => {
       binding.set(false);
       skipSignIn.set(false);
@@ -836,7 +856,10 @@ export async function createConsole(host: Host) {
     once("退出账号", async () => {
       await endGrab();
       const m = await authCommand("auth_logout", [], "未知错误");
-      if (typeof m !== "string") clearCachedBalance();
+      if (typeof m !== "string") {
+        authGen++;
+        clearCachedBalance("logout");
+      }
       flash(typeof m === "string" ? `退出账号失败：${m}` : "已退出 Google 账号");
       await refreshAccount();
     });
@@ -871,10 +894,13 @@ export async function createConsole(host: Host) {
 
   const readLedger = async () => {
     const stamp = await host.fileStamp(paths.ledger);
-    if (stamp === null || stamp === ledgerStamp) return;
+    if (stamp === null || stamp === ledgerStamp || stamp === ignoreLedgerStamp) return;
     const file = await host.readFile(paths.ledger);
-    if (file) ledger.set(parseLedger(parseObject(file.text)));
-    ledgerStamp = stamp;
+    if (file) {
+      ledger.set(parseLedger(parseObject(file.text)));
+      ignoreLedgerStamp = null;
+      ledgerStamp = stamp;
+    }
   };
 
   const readHistoryFile = async () => {
@@ -887,9 +913,9 @@ export async function createConsole(host: Host) {
       return;
     }
     if (stamp === historyStamp) return;
-    historyStamp = stamp;
     const file = await host.readFile(paths.history);
     if (!file) return;
+    historyStamp = stamp;
     const { book, error } = parseHistoryBook(file.text);
     if (error) {
       log(`history.json 读不出来（已忽略，未改写）：${error}`);
@@ -1124,63 +1150,89 @@ export async function createConsole(host: Host) {
     if (!link) return;
     modelLink.set(link);
     openManage();
+    if (modelBusy() === "inspect") {
+      inspectGen++;
+      clearInspect();
+      queuedInspect = link;
+      return;
+    }
     void inspectLink();
   };
 
   const inspectLink = () => {
-    const link = cleanHfLink(modelLink());
-    if (!link || modelBusy()) return Promise.resolve();
+    const first = cleanHfLink(modelLink());
+    if (!first || modelBusy()) return Promise.resolve();
     return once("model", async () => {
-      clearInspect();
-      modelBusy.set("inspect");
-      let m: Json | null = null;
-      let err: unknown = null;
-      try {
-        m = await host.bridge("model_inspect", ["--", link], MODEL_TIMEOUT);
-      } catch (e) {
-        err = e;
-      } finally {
-        modelBusy.set("");
-      }
-      if (applyModelFailure(m, err)) {
-        if (m && Array.isArray(m.suggestions)) {
-          modelOffers.set(
-            m.suggestions
-              .filter(isRecord)
-              .map((o) => ({ repo: str(o, "repo"), downloads: num(o, "downloads") }))
-              .filter((o) => !!o.repo),
-          );
+      let link = first;
+      for (;;) {
+        const gen = ++inspectGen;
+        queuedInspect = "";
+        clearInspect();
+        modelBusy.set("inspect");
+        let m: Json | null = null;
+        let err: unknown = null;
+        try {
+          m = await host.bridge("model_inspect", ["--", link], MODEL_TIMEOUT);
+        } catch (e) {
+          err = e;
+        } finally {
+          modelBusy.set("");
         }
-        return;
+        if (gen !== inspectGen) {
+          if (!queuedInspect) return;
+          link = queuedInspect;
+          queuedInspect = "";
+          modelLink.set(link);
+          continue;
+        }
+        if (applyModelFailure(m, err)) {
+          if (m && Array.isArray(m.suggestions)) {
+            modelOffers.set(
+              m.suggestions
+                .filter(isRecord)
+                .map((o) => ({ repo: str(o, "repo"), downloads: num(o, "downloads") }))
+                .filter((o) => !!o.repo),
+            );
+          }
+          if (!queuedInspect) return;
+          link = queuedInspect;
+          queuedInspect = "";
+          modelLink.set(link);
+          continue;
+        }
+        const best = str(m!, "recommended");
+        const rawChoices = Array.isArray(m!.choices) ? m!.choices.filter(isRecord) : [];
+        const variants: ModelVariant[] = rawChoices.map((o) => ({
+          id: str(o, "id"),
+          quant: str(o, "quant"),
+          why: str(o, "why"),
+          sizeGB: num(o, "size_gb"),
+          needGB: num(o, "need_gb"),
+          fits: flag(o, "fits"),
+          context: Math.trunc(num(o, "context")),
+        }));
+        const rank = (v: ModelVariant) => (v.id === best ? 0 : v.fits ? 1 : 2);
+        variants.sort((a, b) => rank(a) - rank(b) || b.sizeGB - a.sizeGB);
+        batch(() => {
+          modelChecked.set(link);
+          modelRepo.set(str(m!, "repo"));
+          modelBest.set(best);
+          modelVariants.set(variants);
+          modelPick.set(best);
+          if (!best) modelError.set("这个仓库里没有一个版本放得进 G4 的 96 GB 显存。");
+        });
+        if (!queuedInspect) return;
+        link = queuedInspect;
+        queuedInspect = "";
+        modelLink.set(link);
       }
-      const best = str(m!, "recommended");
-      const rawChoices = Array.isArray(m!.choices) ? m!.choices.filter(isRecord) : [];
-      const variants: ModelVariant[] = rawChoices.map((o) => ({
-        id: str(o, "id"),
-        quant: str(o, "quant"),
-        why: str(o, "why"),
-        sizeGB: num(o, "size_gb"),
-        needGB: num(o, "need_gb"),
-        fits: flag(o, "fits"),
-        context: Math.trunc(num(o, "context")),
-      }));
-      const rank = (v: ModelVariant) => (v.id === best ? 0 : v.fits ? 1 : 2);
-      variants.sort((a, b) => rank(a) - rank(b) || b.sizeGB - a.sizeGB);
-      batch(() => {
-        modelChecked.set(link);
-        modelRepo.set(str(m!, "repo"));
-        modelBest.set(best);
-        modelVariants.set(variants);
-        modelPick.set(best);
-        if (!best) modelError.set("这个仓库里没有一个版本放得进 G4 的 96 GB 显存。");
-      });
     });
   };
 
   const addPicked = () => {
     const pick = modelPick();
     const link = modelChecked();
-    if (!pick || !link || modelBusy()) return Promise.resolve();
+    if (!pick || !link || modelBusy() || cleanHfLink(modelLink()) !== link) return Promise.resolve();
     return once("model", async () => {
       modelBusy.set("add");
       modelError.set("");
@@ -1383,8 +1435,9 @@ export async function createConsole(host: Host) {
   };
   const startWake = (grab = false) =>
     once("唤醒", async () => {
+      if (releasing()) return;
       // Redeploying a live runtime preserves its existing GPU type instead of replacing it.
-      const redeploying = account().active > 0;
+      const redeploying = account().active > 0 || connected();
       const curAccel = account().accel as Gpu;
       const wanted: Gpu = !grab && redeploying && GPUS.includes(curAccel) ? curAccel : gpu();
       // F6: only fresh machines auto-load the last model; redeploying an existing runtime never passes --load.
@@ -1483,10 +1536,12 @@ export async function createConsole(host: Host) {
     if (!url || !connected() || switching()) return;
     flash(`${served() ? "正在切换到" : "正在加载"} ${modelName(id)}，下载并装载要几分钟`);
     switching.set({ id, at: Date.now(), asking: true });
+    statusEpoch++;
     now.set(Date.now());
     void once("装载模型", async () => {
       try {
         if (listDiffers()) await pushList();
+        statusEpoch++;
         const st = await call(url, "/api/load_model", { model_id: id, context_length: ctxK * 1024, hf_token: hfToken });
         lastModel.set(id);
         save({ selectedModelID: id });
@@ -1525,6 +1580,7 @@ export async function createConsole(host: Host) {
     accountAt.set(Date.now());
     if (active > 0) return notify("释放未完成", `仍有 ${active} 台实例，当前扣费 ${account().burn.toFixed(2)} CU/h。`);
     accessEpoch++;
+    statusEpoch++;
     batch(() => {
       setServerURL("", false);
       status.set(null);
@@ -1585,7 +1641,7 @@ export async function createConsole(host: Host) {
     // settings
     serverURL, tsURL, mcpURL, mcpRoot, gpu, wakeLoadLast, wakeLoadTarget, idleMinutes, theme, lastModel,
     // live state
-    shown, now, page, catalog, connected, failures, status, live, account, accountAt, accountFailures, ledger, historyBook, keepBook, reminder,
+    shown, minimized, now, page, catalog, connected, failures, status, live, account, accountAt, accountFailures, ledger, historyBook, keepBook, reminder,
     access, keeperAlive, history, logs, serverLog, logsOpen, logsAlert, toasts, wake, grabWon, wakeFailure,
     switching, releasing, discovering, mcpStarting, mcpError, ask, quitAsk, binding, skipSignIn, authBusy, updateTag,
     // rail state & derived
@@ -1661,7 +1717,13 @@ export async function createConsole(host: Host) {
       const baseMs = Math.max(cur.untilMs, Date.now());
       setKeep({ ...cur, untilMs: baseMs + 3600_000 });
     },
-    unload: (id: string) => control("卸载", "/api/unload_model", { model_id: id }, "卸载失败", () => flash(`已卸载 ${modelName(id)}`)),
+    unload: (id: string) => {
+      const cancelling = loadingModel();
+      return control("卸载", "/api/unload_model", { model_id: id }, cancelling ? "取消加载失败" : "卸载失败", () => {
+        switching.set(null);
+        flash(cancelling ? "已取消加载" : id ? `已卸载 ${modelName(id)}` : "已卸载模型");
+      });
+    },
     setIdle(minutes: number) {
       setKeep({ mode: "idle", minutes, untilMs: 0, cap: 0, before: 0, setAtMs: 0 });
     },

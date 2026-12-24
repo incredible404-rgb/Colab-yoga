@@ -6,6 +6,8 @@ export interface TrayInput {
   accountKnown: boolean;
   loggedIn: boolean;
   active: number;
+  /** True when the console knows the active machine endpoint (matches `!!c.machine()`). */
+  hasMachine?: boolean;
   balance: number;
   rate: number;
   wakeGpu: string | null;
@@ -57,8 +59,9 @@ export function trayKeepSubmenuItems({ kept }: TrayInput): { label: string; minu
 }
 
 export function traySignature(input: TrayInput): string {
-  const held = input.active > 0 && input.kept.mode === "hold";
-  const until = input.kept.mode === "until";
+  const hasMachine = input.hasMachine ?? input.active > 0;
+  const held = hasMachine && input.kept.mode === "hold";
+  const isUntil = hasMachine && input.kept.mode === "until";
   return JSON.stringify({
     tooltip: trayTooltip(input),
     held,
@@ -67,7 +70,7 @@ export function traySignature(input: TrayInput): string {
       { label: "留多久", items: trayKeepSubmenuItems(input) },
       { label: "打开 Colab-yoga" },
       { label: "打开网页对话", disabled: !input.tsURL },
-      { label: until && input.active > 0 ? "续 1 小时" : "续时", disabled: held || (!input.connected && !until) },
+      { label: isUntil ? "续 1 小时" : "续时", disabled: held || (!input.connected && !isUntil) },
       { label: "释放全部实例…" },
       { label: "退出（GPU 由后台保活照常管理）" },
     ],

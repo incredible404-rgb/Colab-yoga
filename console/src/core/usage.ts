@@ -170,7 +170,7 @@ export function historyWindowSummary(book: HistoryBook, nowMs: number, live?: Li
   }
 
   for (const s of book.sessions) add(s, s.endMs);
-  if (live) add(live, nowMs);
+  if (live && !book.sessions.some((s) => Math.abs(s.startMs - live.startMs) < 5_000)) add(live, nowMs);
   const avgDaily = fullWeek ? totalCU / 7 : null;
   const idlePct = sampled > 0 ? Math.round(idle / sampled * 100) : null;
   const since = book.sinceMs || book.sessions[0]?.startMs || live?.startMs || nowMs;
@@ -178,6 +178,6 @@ export function historyWindowSummary(book: HistoryBook, nowMs: number, live?: Li
     ? `${formatMonthDay(since)} 起共 ${totalCU.toFixed(2)} CU`
     : `近 7 天 ${totalCU.toFixed(2)} CU，平均每天 ${avgDaily.toFixed(2)} CU`;
   if (idlePct !== null) headline += `，闲置占 ${idlePct}%`;
-  const chartRows = [...days.keys()].sort((a, b) => a - b).slice(-7).map((day) => days.get(day)!);
+  const chartRows = [...days.keys()].sort((a, b) => a - b).map((day) => days.get(day)!);
   return { headline, fullWeek, avgDaily, totalCU, idlePct, chartRows };
 }

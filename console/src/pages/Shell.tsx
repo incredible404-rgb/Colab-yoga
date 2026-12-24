@@ -148,6 +148,7 @@ function PaletteHost() {
       active: c.account().active,
       waking: !!c.wake(),
       grabbing: !!c.wake()?.grab,
+      releasing: c.releasing(),
       loadingModel: c.loadingModel(),
       servedName: c.served()?.model?.name ?? c.served()?.alias ?? "",
       tsURL: c.tsURL(),
@@ -187,7 +188,8 @@ function PaletteHost() {
     },
     onToggleTheme: () => c.setTheme(c.theme() === "dark" ? "light" : "dark"),
   };
-  return <CommandPalette open={open()} onClose={() => open.set(false)} state={state()} actions={actions} />;
+  const blocked = () => !!(c.ask() || c.quitAsk() || c.manageOpen());
+  return <CommandPalette open={open()} blocked={blocked()} onClose={() => open.set(false)} state={state()} actions={actions} />;
 }
 
 function PageScroll(props: { children: JSX.Element }) {

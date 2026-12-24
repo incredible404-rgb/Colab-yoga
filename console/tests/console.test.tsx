@@ -388,7 +388,7 @@ describe("1.0 features (F1–F6, N2, N3, reduced-motion Spark)", () => {
     expect(app.texts().some((t) => t.includes("读到的余额"))).toBe(true);
   });
 
-  test("F6: Connection card saves wakeLoadLast and passes --load on fresh wake", async () => {
+  test("F6: Connection card saves wakeLoadLast, passes --load on fresh wake, and allows cancelling load", async () => {
     const app = await start("none", { page: "connection" });
     expect(app.shows("服务就绪后")).toBe(true);
     expect(app.shows("等我选模型")).toBe(true);
@@ -402,6 +402,13 @@ describe("1.0 features (F1–F6, N2, N3, reduced-motion Spark)", () => {
     await app.press(barButton("唤醒 G4"));
     await app.waitFor("唤醒部署中…");
     expect((await seen(app)).bridge).toContain("wake --gpu G4 --load atlas-32b");
+
+    // Once awake and auto-loading, switching to Dashboard exposes 取消加载
+    await app.press("role:tab[仪表盘]");
+    await app.waitFor("取消加载", { timeout: 15_000 });
+    await app.press(button("取消加载"));
+    await app.waitFor("已取消加载");
+    expect((await seen(app)).posts.some((p) => p.path === "/api/unload_model")).toBe(true);
   });
 
   test("N1: mod+k opens CommandPalette, searches hidden models, and runs commands safely", async () => {

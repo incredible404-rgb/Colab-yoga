@@ -26,6 +26,7 @@ export interface PaletteState {
   /** A wake runs. A grab may count as one: `grabbing` tells them apart. */
   waking: boolean;
   grabbing: boolean;
+  releasing?: boolean;
   loadingModel: boolean;
   /** The model that answers now; "" when none does. */
   servedName: string;
@@ -83,10 +84,10 @@ function sessionRows(s: PaletteState): Row[] {
   const waking = s.waking && !s.grabbing;
   const redeploy = !s.connected && s.active > 0;
 
-  const wakeOff = s.grabbing ? "正在抢机器" : waking ? "正在唤醒" : s.connected ? "已在运行" : !s.loggedIn ? "先登录 Google 账号" : "";
-  const grabOff = waking ? "正在唤醒" : running ? "已有实例在计费" : !s.loggedIn ? "先登录 Google 账号" : "";
+  const wakeOff = s.releasing ? "正在释放实例" : s.grabbing ? "正在抢机器" : waking ? "正在唤醒" : s.connected ? "已在运行" : !s.loggedIn ? "先登录 Google 账号" : "";
+  const grabOff = s.releasing ? "正在释放实例" : waking ? "正在唤醒" : running ? "已有实例在计费" : !s.loggedIn ? "先登录 Google 账号" : "";
   const webOff = !s.servedName ? (s.loadingModel ? "模型装载中" : s.connected ? "先加载模型" : "先唤醒实例") : !s.tsURL ? "没配置 Tailscale 地址" : "";
-  const releaseOff = s.grabbing ? "还没分到机器" : !running && !waking ? "没有实例" : "";
+  const releaseOff = s.releasing ? "正在释放实例" : s.grabbing ? "还没分到机器" : !running && !waking ? "没有实例" : "";
 
   return [
     {
@@ -239,17 +240,22 @@ export function runPaletteCommand(id: string, actions: PaletteActions): boolean 
   }
 }
 
-export function CommandPalette(props: { open: boolean; onClose: () => void; state: PaletteState; actions: PaletteActions }) {
+export function CommandPalette(props: { open: boolean; blocked?: boolean; onClose: () => void; state: PaletteState; actions: PaletteActions }) {
   // Closed first: a command may open a dialog of its own, which then finds the window free.
   const choose = (id: string) => {
     if (props.open) props.onClose();
     runPaletteCommand(id, props.actions);
   };
   for (const [id, keys] of Object.entries(SHORTCUTS)) {
-    keymap.bind(keys, () => {
-      const item = buildPaletteItems(props.state).find((i) => i.id === id);
-      if (item && !item.disabled) choose(id);
-    });
+    keymap.bind(
+      keys,
+      () => {
+        if (props.blocked || props.open) return;
+        const item = buildPaletteItems(props.state).find((i) => i.id === id);
+        if (item && !item.disabled) choose(id);
+      },
+      { when: "notEditing" },
+    );
   }
   return (
     <Dialog

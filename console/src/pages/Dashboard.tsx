@@ -240,6 +240,11 @@ function LoadProgress() {
       <If when={st()?.task_message}>
         {(m) => <View tooltip={hint(() => m())}><Text class="text-note tabular-nums text-muted-foreground line-clamp-1">{m()}</Text></View>}
       </If>
+      <If when={c.connected()}>
+        <View class="flex-row">
+          <Button small kind="danger" label="取消加载" onPress={() => void c.unload("")} />
+        </View>
+      </If>
     </View>
   );
 }
@@ -331,7 +336,8 @@ function ModelActions() {
 
 function StuckActions() {
   const c = useConsole();
-  const reloadId = () => c.live()?.llm_server?.modelId || c.lastModel();
+  // Only offer direct reload when the server identifies which model is stuck; never guess from lastModel.
+  const reloadId = () => c.live()?.llm_server?.modelId || "";
   const off = () => (c.connected() ? "" : "云端服务端没连上");
   const change = () => <Button opens label="切换模型" off={off() || (c.catalog().models.length ? "" : "模型库是空的")} />;
   return (
@@ -352,9 +358,9 @@ function StuckActions() {
             {(m) => (
               <CheckItem
                 label={m().name}
-                checked={reloadId() === m().id}
+                checked={reloadId() !== "" && reloadId() === m().id}
                 detail={m().sizeGB > 0 ? `${m().sizeGB.toFixed(0)} GB` : ""}
-                onSelect={() => c.loadModel(m().id)}
+                onSelect={() => c.askSwitch(m().id)}
               />
             )}
           </Each>
@@ -488,7 +494,7 @@ function KeepBlock() {
 function HardwareCard() {
   const c = useConsole();
   const vp = PageViewport();
-  const active = () => c.shown() && c.page() === "dashboard" && (vp ? vp.visible() : true);
+  const active = () => c.shown() && !c.minimized() && c.page() === "dashboard" && (vp ? vp.visible() : true);
   const of = (used?: number, total?: number) => (total ? `${(used ?? 0).toFixed(1)} / ${total.toFixed(0)} GB` : "—");
   return (
     <View onLayout={(e) => vp?.reportCard(e.bounds.origin.y, e.bounds.size.height)}>
