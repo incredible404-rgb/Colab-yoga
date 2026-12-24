@@ -101,8 +101,8 @@ class ListTests(Case):
         self.assertEqual((out["ok"], out["state"]), (False, "foreign"))
         self.assertEqual(self.runners.read_text(), '{"mine": 1}')
         self.runners.unlink()
-        self.init()
-        self.assertIn("ran", cb.cmd_model("remove", "--", "x")["error"], "ours is changed")
+        self.assertIn("ran", cb.cmd_model("remove", "--", "x")["error"], "without the console's first start, too, ours is made and changed")
+        self.assertEqual(self.init(), "current")
 
     def test_a_list_of_the_users_own_stays(self) -> None:
         self.runners.write_text('{"mine": 1}')

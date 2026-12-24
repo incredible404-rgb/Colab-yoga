@@ -2812,6 +2812,10 @@ def cmd_model(*args) -> dict:
     if not script:
         return {"ok": False, "state": "outdated",
                 "error": "本机的 colab-gpu-llm-service 版本太旧，还不能添加模型。在它的目录里运行 git pull 更新。"}
+    if _in_kit(script) and not os.path.isfile(resolve_runners_path()):
+        made = cmd_model_init()  # what the console does at its start: the list is known for ours from then on
+        if not made["ok"]:
+            return made
     if _in_kit(script) and os.path.isfile(resolve_runners_path()) and not _list_made_by():
         # An export from here would put this install's list in place of theirs.
         return {"ok": False, "state": "foreign",
