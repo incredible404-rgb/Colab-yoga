@@ -96,7 +96,6 @@ func takeState(to, from *App) {
 	to.catalog, to.gpu, to.idleMin, to.lastModel, to.pickID = from.catalog, from.gpu, from.idleMin, from.lastModel, from.pickID
 	to.serverURL, to.connected, to.failures, to.status, to.statusAt = from.serverURL, from.connected, from.failures, from.status, from.statusAt
 	to.acct, to.acctAt, to.ledger, to.access, to.keeper = from.acct, from.acctAt, from.ledger, from.access, from.keeper
-	to.hist, to.histAt = from.hist, from.histAt
 	to.logs, to.serverLog, to.logsOpen, to.logsAlert = from.logs, from.serverLog, from.logsOpen, from.logsAlert
 	to.waking, to.grab, to.wakeAt, to.redeploying = from.waking, from.grab, from.wakeAt, from.redeploying
 	to.wakeStage, to.wakeLine, to.wakeErr = from.wakeStage, from.wakeLine, from.wakeErr

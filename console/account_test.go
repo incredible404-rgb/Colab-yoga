@@ -250,21 +250,21 @@ func TestHiddenStatusPollLeavesClockCorrectionsToSecondHand(t *testing.T) {
 	tt.Advance(2 * time.Second)
 	clock = clock.Add(2 * time.Second)
 	tt.Frame()
-	prev, sampled := a.status, a.histAt
+	prev := a.status
 	clock = clock.Add(500 * time.Millisecond)
 	st := *prev
 	a.applyStatus(&st)
-	if a.reportNeedsFrame(prev, sampled) || !a.clockChanged() {
+	if a.reportNeedsFrame(prev) || !a.clockChanged() {
 		t.Fatal("a hidden identical sample must leave the clock correction to the next second")
 	}
 	st.Uptime += 2.5
 	st.IdleRemaining -= 2.5
 	st.SessionCU += 0.01
-	if a.reportNeedsFrame(prev, sampled) {
+	if a.reportNeedsFrame(prev) {
 		t.Fatal("time fields alone caused an extra poll frame")
 	}
 	st.IsLoading = true
-	if !a.reportNeedsFrame(prev, sampled) {
+	if !a.reportNeedsFrame(prev) {
 		t.Fatal("load progress must still be immediate")
 	}
 }

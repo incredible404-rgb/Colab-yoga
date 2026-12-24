@@ -577,7 +577,6 @@ func (a *App) accountChip() {
 			chip := ui.ButtonBase().Style(quietRow, s.Grow(1), s.Shrink(1), s.MinWidth(60), s.TextColor(pal.Text2)).
 				Label("账号").Tooltip("账号：换号、刷新余额、退出").Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-					a.dot(is(pal.Success), 8)
 					words(a.follow(func() string { return maskEmail(a.acct.Email) }), 13, pal.Text,
 						s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(30))
 					ui.Icon(iconMore).Style(s.Size(16))
@@ -643,10 +642,7 @@ func (a *App) navRow(page, name, sub string) {
 		Role(ui.RoleButton).Label(name).OnClick(a.on(func() { a.page = page })).Children(func() {
 		ui.Show(active, func() {
 			ui.Box().Style(s.Position(s.Absolute), s.Size(s.Fill), s.ZIndex(-1), s.Radius(10), s.Background(pal.Raised), navGlide).
-				IgnoreInput(true).Children(func() {
-				ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(9), s.Bottom(9), s.Width(3), s.Radius(2),
-					s.Background(pal.Accent), themeMotion)
-			})
+				IgnoreInput(true)
 		})
 		words(name, 14, pal.Text2, s.FontWeight(500), s.When(active, s.FontWeight(650), s.TextColor(pal.Text)), colorMotion)
 		words(sub, 12, pal.Text3, s.SingleLine(true))
@@ -731,7 +727,7 @@ func (a *App) groupCard(slot groupSlot) {
 		s.When(onTop, s.ZIndex(30)),
 		s.When(lifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyCardShadow),
 		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
-		s.When(a.follow(running), s.BorderColor(pal.Success), s.Hover(s.BorderColor(pal.Success))),
+		s.When(a.follow(running), s.BorderColor(pal.BorderStrong)),
 		s.When(dragging.Get, s.Opacity(0.5)),
 		s.When(dropOver.Get, s.BorderColor(pal.Accent), s.Background(pal.Raised.Alpha(0.35))), reorderMotion).
 		OnDragOver(func(d dragGroup, over bool) { dropOver.Set(over && d.Key != key) }).
@@ -1453,7 +1449,7 @@ func splitHalf(hover s.Color) s.Attr {
 func doneStep(label string, attrs ...s.Attr) ui.Element {
 	return ui.Row().Style(s.Padding(7, 14), s.Radius(8), s.Gap(6), s.Justify(s.Center), s.Align(s.Center),
 		s.BorderWidth(1), s.BorderColor(s.Transparent)).Style(attrs...).Label(label).Children(func() {
-		tickMark(pal.Success, 12)
+		tickMark(pal.Text3, 12)
 		words(label, 13, pal.Text3, s.FontWeight(600), s.NoWrap(true))
 	})
 }

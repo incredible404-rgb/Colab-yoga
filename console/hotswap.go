@@ -13,22 +13,20 @@ const (
 )
 
 // hotswapState is a one-shot display snapshot handed from a retiring console binary to its
-// replacement during a local upgrade so frame 1 already shows the live GPU, balance and
-// 2-minute hardware sparklines. It carries no tokens, keys, runner scripts or raw logs.
+// replacement during a local upgrade so frame 1 already shows the live GPU and balance.
+// It carries no tokens, keys, runner scripts or raw logs.
 type hotswapState struct {
-	SavedAt    time.Time    `json:"saved_at"`
-	Page       string       `json:"page,omitempty"`
-	LogsOpen   bool         `json:"logs_open,omitempty"`
-	HiddenOpen bool         `json:"hidden_open,omitempty"`
-	ServerURL  string       `json:"server_url,omitempty"`
-	Connected  bool         `json:"connected,omitempty"`
-	Status     *Status      `json:"status,omitempty"`
-	StatusAt   time.Time    `json:"status_at,omitempty"`
-	Acct       Account      `json:"acct,omitempty"`
-	AcctAt     time.Time    `json:"acct_at,omitempty"`
-	Access     Access       `json:"access,omitempty"`
-	Hist       [3][]float64 `json:"hist,omitempty"`
-	HistAt     time.Time    `json:"hist_at,omitempty"`
+	SavedAt    time.Time `json:"saved_at"`
+	Page       string    `json:"page,omitempty"`
+	LogsOpen   bool      `json:"logs_open,omitempty"`
+	HiddenOpen bool      `json:"hidden_open,omitempty"`
+	ServerURL  string    `json:"server_url,omitempty"`
+	Connected  bool      `json:"connected,omitempty"`
+	Status     *Status   `json:"status,omitempty"`
+	StatusAt   time.Time `json:"status_at,omitempty"`
+	Acct       Account   `json:"acct,omitempty"`
+	AcctAt     time.Time `json:"acct_at,omitempty"`
+	Access     Access    `json:"access,omitempty"`
 }
 
 // writeHotswap saves a fresh display snapshot atomically right before the console quits
@@ -48,8 +46,6 @@ func (a *App) writeHotswap() {
 		Acct:       a.acct,
 		AcctAt:     a.acctAt,
 		Access:     a.access,
-		Hist:       a.hist,
-		HistAt:     a.histAt,
 	}
 	if a.status != nil {
 		cp := *a.status
@@ -102,6 +98,5 @@ func (a *App) loadHotswap() {
 	}
 	if snap.ServerURL == a.serverURL && a.serverURL != "" && snap.Connected && snap.Status != nil {
 		a.connected, a.status, a.statusAt = true, snap.Status, snap.StatusAt
-		a.hist, a.histAt = snap.Hist, snap.HistAt
 	}
 }

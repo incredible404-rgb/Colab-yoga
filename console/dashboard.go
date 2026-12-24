@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/chart"
 )
 
 func (a *App) dashboard() {
@@ -490,7 +489,7 @@ func (a *App) servedRows() {
 					return 0
 				}
 				return used / total
-			}, is(pal.ChartRAM), "显存占用")
+			}, is(pal.Gauge), "显存占用")
 		})
 	})
 	// With no server and no model answering there is nothing to count: no row of dashes.
@@ -602,7 +601,7 @@ func (a *App) mcpSummary(p Palette) (string, s.Color) {
 		case b.Reachable != nil && !*b.Reachable:
 			return "云端连不到本机", p.Danger
 		case b.Reachable != nil && *b.Reachable:
-			return "已连通", p.Success
+			return "已连通", p.Text
 		}
 		return "检查中", p.Text3
 	}
@@ -621,97 +620,42 @@ func chip(text string) {
 // ─── Hardware ─────────────────────────────────────────────────────────────────
 
 func (a *App) hardwareCard() {
-	card(3, "硬件", "近 2 分钟走势，每 2.5 秒一个点", nil, func() {
-		ui.Row().Style(s.Wrap(true), s.Gap(14), s.Align(s.Stretch)).Children(func() {
-			a.sparkTile("GPU 显存", 0, pal.ChartVRAM, func(st *Status) (used, total float64) { return st.VRAMUsed, st.VRAMTotal })
-			a.sparkTile("系统内存", 1, pal.ChartRAM, func(st *Status) (used, total float64) { return st.RAMUsed, st.RAMTotal })
-			a.sparkTile("实例磁盘", 2, pal.ChartDisk, func(st *Status) (used, total float64) { return st.DiskUsed, st.DiskTotal })
+	card(3, "硬件", "已用 / 总量；快满时变色", nil, func() {
+		ui.Row().Style(s.Wrap(true), s.GapX(56), s.GapY(12)).Children(func() {
+			a.meter("GPU 显存", func(st *Status) (used, total float64) { return st.VRAMUsed, st.VRAMTotal })
+			a.meter("系统内存", func(st *Status) (used, total float64) { return st.RAMUsed, st.RAMTotal })
+			a.meter("实例磁盘", func(st *Status) (used, total float64) { return st.DiskUsed, st.DiskTotal })
 		})
 	})
 }
 
-// sparkTile shows one of the server's meters: what is used of it, and its course (hist[n]).
-func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (used, total float64)) {
-	tile := ui.Column().Style(s.Basis(240), s.Grow(1), s.Shrink(1), s.MinWidth(200), s.Padding(14, 16), s.Gap(10), s.Radius(12),
-		s.Background(pal.Raised))
-	hoverLift(tile)
-	tile.Children(func() {
-		ui.Row().Children(func() {
-			words(label, 13, pal.Text2, s.Grow(1))
-			words(a.follow(func() string {
-				if a.reporting() {
-					if used, total := read(a.status); total > 0 {
-						return fmt.Sprintf("%.1f / %.0f GB", used, total)
-					}
-				}
-				return "—"
-			}), 12, pal.Text, digits, s.NoWrap(true)).ContentTransition(numeric)
-		})
-		plot := ui.Box().Style(s.Height(64), s.Width(s.Fill))
-		ui.OnCleanup(func() { a.plotVisible[n] = false })
-		ui.Watch(a.follow(func() time.Time { return a.histAt }), func(time.Time, time.Time) {
-			if a.plotVisible[n] {
-				plot.Repaint()
+// meter shows what is used of one of the server's resources, in the color of how full it
+// is. It changes in place: the machine's load is no reason to keep the window drawing.
+func (a *App) meter(label string, read func(*Status) (used, total float64)) {
+	a.figure(label, 20, func() reading {
+		if a.reporting() {
+			if used, total := read(a.status); total > 0 {
+				return reading{value: fmt.Sprintf("%.1f / %.0f GB", used, total), col: fullness(used / total)}
 			}
-		})
-		line, axis := steady(plot, color), steady(plot, pal.BorderStrong)
-		plot.Draw(func(pt *ui.Painter, r ui.Rect) {
-			// The ripple is outside the path clip. Visible also tells MyGo to
-			// repaint on scroll, picking up the slide at the current frame time.
-			const ripple = 12
-			bounds := ui.Rect{X: r.X - ripple, Y: r.Y - ripple, W: r.W + 2*ripple + 1, H: r.H + 2*ripple}
-			a.plotVisible[n] = !bounds.Intersect(pt.Visible()).Empty()
-			if !a.plotVisible[n] {
-				return
-			}
-			samples, col := a.hist[n], line()
-			pt.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1, axis())
-			if len(samples) < 2 {
-				return
-			}
-			// Each new sample slides in from the right edge rather than the line jumping
-			// a step every 2.5 s, as a live chart scrolls; then a ring ripples from the
-			// newest point. Computed from the clock, repainted without running a binding,
-			// and only for the first 900 ms after a sample: still in between.
-			k := float32(1)
-			if dt := pt.Now().Sub(a.histAt); !pt.ReduceMotion() && dt >= 0 && dt < sparkSlide {
-				k = float32(dt) / float32(sparkSlide)
-				pt.AnimationFrame()
-			}
-			step := float32(1) / float32(histLen-1)
-			slide := (1 - easeStandard(min(1, k*1.3))) * step
-			xs := make([]float32, len(samples))
-			ys := make([]float32, len(samples))
-			for i, v := range samples {
-				xs[i] = 1 - float32(len(samples)-1-i)*step + slide
-				ys[i] = float32(clamp01(v))
-			}
-			pt.Clip(r, 0, func() {
-				pt.FillPathGradient(chart.Area(r, xs, nil, ys, chart.CurveMonotone), ui.LinearGradient{
-					From: col.Alpha(0.26), To: col.Alpha(0.02), Angle: 180,
-				})
-				pt.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 2, col)
-			})
-			last := len(samples) - 1
-			hx, hy := r.X+r.W*xs[last], r.Y+r.H*(1-ys[last])
-			if hx > r.X+r.W+1 {
-				return
-			}
-			if k < 1 {
-				e := ui.EaseOut(k)
-				rr := 3 + (ripple-3)*e
-				pt.Fill(ui.Rect{X: hx - rr, Y: hy - rr, W: 2 * rr, H: 2 * rr}, col.Alpha(0.35*(1-e)), rr)
-			}
-			pt.Fill(ui.Rect{X: hx - 3, Y: hy - 3, W: 6, H: 6}, col, 3)
-		})
-	})
+		}
+		return reading{value: "—", col: pal.Text3}
+	}, false)
+}
+
+// fullness is the color of a resource of which share is used: plain until it runs short. A
+// loaded model fills most of the VRAM on purpose, so only what is nearly out turns.
+func fullness(share float64) s.Color {
+	switch {
+	case share >= 0.95:
+		return pal.Danger
+	case share >= 0.85:
+		return pal.Warning
+	}
+	return pal.Text
 }
 
 // hairline parts what shares a card. Alone in that, it has to be plainer than a card's edge.
 var hairline = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderStrong.Alpha(0.7)))
-
-// sparkSlide is how long a new sample takes to slide in and ripple.
-const sparkSlide = 900 * time.Millisecond
 
 // ─── Ways in ──────────────────────────────────────────────────────────────────
 

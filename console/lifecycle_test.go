@@ -220,18 +220,3 @@ func TestWakeLoadLast(t *testing.T) {
 		t.Fatal("opt-out must persist")
 	}
 }
-
-func TestLoadPollsDoNotHurryTheCharts(t *testing.T) {
-	for every, want := range map[time.Duration]int{time.Second: 15, statusInterval: 12} {
-		a := fakeApp(t)
-		st, now := *a.status, time.Unix(1_800_000_000, 0)
-		a.now = func() time.Time { return now }
-		a.hist, a.histAt = [3][]float64{}, time.Time{}
-		for end := now.Add(30 * time.Second); now.Before(end); now = now.Add(every) {
-			a.applyStatus(&st)
-		}
-		if got := len(a.hist[0]); got != want {
-			t.Errorf("polled every %v for 30 s: %d samples, want %d", every, got, want)
-		}
-	}
-}

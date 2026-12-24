@@ -19,7 +19,6 @@ func stateIdle(a *App) {
 	a.connected, a.status, a.acct.Active, a.acct.Burn, a.serverURL = false, nil, 0, 0, ""
 	a.access = Access{At: time.Now(), Llama: LlamaProbe{Err: "超时"}}
 	a.keeper = Keeper{}
-	a.hist = [3][]float64{}
 }
 
 func stateWaking(a *App) {
