@@ -47,11 +47,13 @@ type Said = [tone: Tone, note: string];
 
 /** Nothing runs that a way in could reach: what is down then is only what a wake will bring up. */
 const noRuntime = (c: Console) => !c.connected() && (!c.wake() || !!c.wake()?.grab) && c.account().active === 0 && !c.access().llama.ok;
+const grabbingNow = (c: Console) => !!c.wake()?.grab;
 
 function tailnetSaid(c: Console, ok: string): Said {
   const { at, llama } = c.access();
   if (!c.tsURL()) return ["idle", "没配置 Tailscale 地址，去「连接」页填写。"];
   if (!at) return ["idle", "检测中…"];
+  if (grabbingNow(c)) return ["idle", "还没有实例。抢到并加载模型后可用。"];
   if (noRuntime(c)) return ["idle", "没有实例。唤醒并加载模型后可用。"];
   if (llama.ok) return ["success", ok];
   return ["destructive", `不通（${llama.error}）：云端没有模型在跑，或这台电脑没连上 Tailscale。`];
@@ -63,6 +65,7 @@ function magpieSaid(c: Console, model: string): Said {
   if (!m.providerId && !m.installed) return ["idle", "未安装 Magpie（可选，直接用 OpenAI 兼容 API 的 /v1 接口即可）。"];
   if (!m.providerId) return ["warning", "Magpie 里没有指向这个 Tailscale 地址的供应商。"];
   if (m.off) return ["warning", `「${m.providerName}」供应商在 Magpie 里是关闭的，各 agent 选不到 ${m.providerId}/*；在 Magpie 里打开即可。`];
+  if (grabbingNow(c)) return ["idle", "还没有实例。抢到并加载模型后各 agent 可选。"];
   if (noRuntime(c)) return ["idle", "没有实例。唤醒并加载模型后各 agent 可选。"];
   if (m.gatewayUp === null) return ["idle", "没找到 magpie 命令，无法确认网关。"];
   if (!m.gatewayUp) return ["destructive", "Magpie 网关没在运行。"];

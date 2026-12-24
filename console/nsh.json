@@ -17,7 +17,7 @@
       "execute": ["cmd", "/bin/sh", "magpie", "explorer", "/usr/bin/open"],
       "env": [
         "LOCALAPPDATA", "USER", "LOGNAME", "SystemDrive",
-        "COLAB_YOGA_RUNNERS", "COLAB_YOGA_DIR", "COLAB_LOCAL_MCP_SCRIPT", "COLAB_LOCAL_MCP_AUTO",
+        "COLAB_YOGA_RUNNERS", "COLAB_YOGA_DIR", "COLAB_YOGA_BACKGROUND", "COLAB_LOCAL_MCP_SCRIPT", "COLAB_LOCAL_MCP_AUTO",
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
         "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"
       ]

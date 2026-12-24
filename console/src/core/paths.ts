@@ -10,8 +10,14 @@ export interface Paths {
   keeper: string;
   /** The official balance as the keeper samples it (colab_yoga_bridge.py ledger_observe). */
   ledger: string;
+  /** Per-machine keep policy (bridge keep / keep_policy.py). */
+  keep: string;
+  /** Keeper-emitted reminders about a running machine. */
+  reminders: string;
   /** The server's control token, written by the bridge (wake, discover_url). */
   token: string;
+  /** Local server/colab_yoga_server.py path for reading SERVER_VERSION. */
+  serverPy: string;
   /** Runner scripts with real keys, exported by colab-gpu-llm-service's colab_kernel.py. Never
    * part of a release package. The first that exists is used, in the order of
    * resolve_runners_path in bridge/colab_yoga_bridge.py. */
@@ -57,7 +63,10 @@ export function pathsFor(local: string, appDir: string, env: Env): Paths {
     settings: `${cfg}/settings.json`,
     keeper: `${cfg}/keeper.json`,
     ledger: `${cfg}/ledger.json`,
+    keep: `${cfg}/keep.json`,
+    reminders: `${cfg}/reminders.json`,
     token: `${cfg}/server_token.json`,
+    serverPy: `${appDir}/server/colab_yoga_server.py`,
     runners,
   };
 }

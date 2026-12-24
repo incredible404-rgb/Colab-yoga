@@ -1947,11 +1947,12 @@ def _open_console_in_tray() -> None:
     app = os.path.join(_install_dir(), "Colab-yoga.exe" if sys.platform == "win32" else "Colab-yoga.app")
     if not os.path.exists(app):
         return
+    env = dict(os.environ, COLAB_YOGA_BACKGROUND="1")
     try:
         if sys.platform == "win32":
-            _spawn_detached([app, "--background"], cwd=_install_dir())
+            _spawn_detached([app, "--background"], cwd=_install_dir(), env=env)
         else:
-            subprocess.Popen(["open", "-g", "-a", app, "--args", "--background"])
+            subprocess.Popen(["open", "-g", "-a", app, "--args", "--background"], env=env)
     except OSError:
         pass
 

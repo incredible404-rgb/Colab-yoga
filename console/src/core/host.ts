@@ -8,7 +8,9 @@ import type { Os, Paths } from "./paths";
 /** A bridge command, as a closed list: its words go through a shell on their way. */
 export type BridgeCommand =
   | "auth_status" | "auth_url" | "auth_code" | "auth_logout" | "wake" | "stop_all" | "discover_url"
-  | "keeper_start" | "mcp_start" | "probe";
+  | "keeper_start" | "keeper_guard" | "keep" | "credits" | "push_runners"
+  | "model_inspect" | "model_add" | "model_remove" | "model_restore" | "model_list"
+  | "mcp_start" | "probe";
 
 export interface FileText {
   text: string;
@@ -31,6 +33,8 @@ export interface Host {
   defaultMcpRoot: string;
   /** This build's version, "" in a run that has none. */
   version: string;
+  /** SERVER_VERSION in local server/colab_yoga_server.py, "" when unreadable. */
+  localServerVersion: string;
 
   /** null when there is no such file. */
   readFile(path: string): Promise<FileText | null>;

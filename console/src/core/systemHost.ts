@@ -131,11 +131,18 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
     return (gateway = { at: Date.now(), installed, up });
   };
 
+  const localServerVersion = async () => {
+    const file = await readFile(paths.serverPy).catch(() => null);
+    if (!file) return "";
+    return /SERVER_VERSION\s*=\s*["']([^"']+)["']/.exec(file.text)?.[1] ?? "";
+  };
+
   return {
     os: system,
     paths,
     defaultMcpRoot: await defaultMcpRoot(),
     version: appInfo().version ?? "",
+    localServerVersion: await localServerVersion(),
     readFile,
     async writeFile(path, text) {
       await fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });

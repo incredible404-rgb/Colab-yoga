@@ -20,7 +20,7 @@ const toneWash: Record<Tone, string> = {
   success: "bg-success/16", warning: "bg-warning/16", destructive: "bg-destructive/16", info: "bg-info/16", clay: "bg-clay/16", idle: "bg-idle/16",
 };
 
-export type Ink = "foreground" | "foreground-2" | "primary-foreground" | "off" | "success" | "clay";
+export type Ink = "foreground" | "foreground-2" | "muted-foreground" | "primary-foreground" | "off" | "success" | "warning" | "clay";
 
 export function Icon(props: { src: ImageAsset; size?: number; ink?: Ink }) {
   return <Image src={props.src} style={{ width: props.size ?? 16, height: props.size ?? 16, tintColor: token(props.ink ?? "foreground-2") }} />;
@@ -180,12 +180,18 @@ export function Chip(props: { text: string }) {
   );
 }
 
-/** One choice of a few, whose thumb slides to the one chosen. */
-export function Segmented<T extends string | number>(props: { label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (v: T) => void }) {
+/** One choice of a few, whose thumb slides to the one chosen. Optional `note` puts a quiet
+ * second line under each label (e.g. GPU VRAM) highlighted in clay when selected. */
+export function Segmented<T extends string | number>(props: {
+  label: string;
+  value: T;
+  options: readonly { value: T; label: string; note?: string }[];
+  onChange: (v: T) => void;
+}) {
   return (
     <Tabs
       accessibilityLabel={props.label}
-      class="flex-row self-start rounded-(--radius) bg-raised p-[3px]"
+      class="flex-row flex-wrap self-start rounded-(--radius) bg-raised p-[3px]"
       indicatorClass="inset-y-[3px] rounded-md bg-card shadow-sm"
     >
       <Each of={props.options} key={(o) => o.value}>
@@ -193,9 +199,12 @@ export function Segmented<T extends string | number>(props: { label: string; val
           <Tab
             selected={props.value === o().value}
             onPress={() => props.value !== o().value && props.onChange(o().value)}
-            class="group rounded-md px-4 py-1.5 focus-visible:ring-2 focus-visible:ring-ring"
+            class="group items-center rounded-md px-3.5 py-1.5 focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Text class={`text-body text-foreground-2 ${tint()} group-hover:text-foreground group-selected:text-foreground`}>{o().label}</Text>
+            <Text class={`text-body font-semibold text-foreground-2 ${tint()} group-hover:text-foreground group-selected:text-foreground`}>{o().label}</Text>
+            <If when={o().note}>
+              {(n) => <Text class={`text-[11px] text-muted-foreground ${tint()} group-selected:text-clay`}>{n()}</Text>}
+            </If>
           </Tab>
         )}
       </Each>
@@ -210,10 +219,12 @@ export function Field(props: {
   placeholder?: string;
   masked?: boolean;
   bare?: boolean;
+  autoFocus?: boolean;
+  class?: string;
   onSubmit?: () => void;
 }) {
   return (
-    <View class="min-w-30 flex-1 gap-1.5">
+    <View class={`min-w-20 flex-1 gap-1.5 ${props.class ?? ""}`}>
       <If when={!props.bare}><Text class="text-note text-muted-foreground">{props.label}</Text></If>
       <BaseInput
         value={props.value}
@@ -221,6 +232,7 @@ export function Field(props: {
         onSubmit={() => props.onSubmit?.()}
         placeholder={props.placeholder}
         masked={props.masked}
+        autoFocus={props.autoFocus}
         accessibilityLabel={props.label}
         class={`h-[34px] rounded-(--radius) border border-input bg-raised px-3 font-mono text-body text-foreground ${tint()} placeholder:text-off hover:border-off focus:border-ring`}
       />

@@ -5,7 +5,21 @@
 import type { Reply } from "../src/core/access";
 import type { BridgeCommand, Host } from "../src/core/host";
 import type { Json } from "../src/core/json";
+import { sha256Hex16 } from "../src/core/models";
 import { pathsFor } from "../src/core/paths";
+
+export interface FakeModelEntry {
+  slug: string;
+  alias: string;
+  name: string;
+  engine?: string;
+  tags?: string[];
+  note?: string;
+  base?: string;
+  added?: boolean;
+  files?: { size: number }[];
+  code?: string;
+}
 
 export interface Scene {
   loggedIn: boolean;
@@ -13,9 +27,10 @@ export interface Scene {
   active: boolean;
   /** Its server answers the console. */
   server: boolean;
-  /** The alias llama-server runs. */
+  /** The alias the inference server runs. */
   serving: string | null;
   runners: boolean;
+  models?: Record<string, FakeModelEntry>;
   mcp: boolean;
   /** What the runners' LOCAL_MCP_IP gives the server: whether it forwards the MCP here. */
   forwards: boolean;
@@ -29,12 +44,38 @@ export interface Scene {
   idleRemaining: number;
   updateTag: string;
   settings: Json;
+  /** Raw credit lots returned by auth_status (Unix seconds). */
+  credits?: Json[];
+  /** Initial keep.json document. */
+  keepDoc?: Json;
+  /** Initial reminders.json document. */
+  remindersDoc?: Json;
+  /** Server version reported by /api/status (defaults to 1.3.0). */
+  serverVersion?: string;
+  /** Local server/colab_yoga_server.py SERVER_VERSION (defaults to 1.3.0). */
+  localServerVersion?: string;
+  /** Simulate an older server with a stale runners_sha. */
+  serverRunnersSha?: string;
+  /** Simulate Strata /health reporting loaded:false. */
+  strataUnloaded?: boolean;
+  /** Simulate older colab-gpu-llm-service without model removal support. */
+  outdatedHelper?: boolean;
+  /** Initially removed built-in models returned by model_list. */
+  removed?: { slug: string; name: string }[];
 }
 
-const MODELS = {
+const MODELS: Record<string, FakeModelEntry> = {
   "atlas-32b": { slug: "atlas-32b", alias: "atlas-32b-q6", name: "Atlas 32B", tags: ["对话", "工具调用"], files: [{ size: 27.4e9 }], code: 'SERVICE_FQDN = "llm.example.ts.net"' },
   "birch-70b": { slug: "birch-70b", alias: "birch-70b-q5", name: "Birch 70B", tags: ["长文", "推理"], files: [{ size: 26e9 }, { size: 24.1e9 }], code: "" },
   "cedar-14b": { slug: "cedar-14b", alias: "cedar-14b-q8", name: "Cedar 14B", tags: ["代码"], files: [{ size: 15.2e9 }], code: "" },
+};
+
+const GROUPED_MODELS: Record<string, FakeModelEntry> = {
+  "atlas-32b-q8": { slug: "atlas-32b-q8", alias: "atlas-32b-q8", engine: "llamacpp", base: "Atlas/Atlas-32B-Base", name: "Atlas-32B Q8_0", tags: ["Q8_0", "对话", "工具调用"], files: [{ size: 34.4e9 }], code: 'SERVICE_FQDN = "llm.example.ts.net"' },
+  "atlas-32b-q4": { slug: "atlas-32b-q4", alias: "atlas-32b-q4", engine: "llamacpp", base: "Atlas/Atlas-32B-Base", name: "Atlas-32B (Q4_K_M)", tags: ["轻量", "长文"], files: [{ size: 19.8e9 }], code: "" },
+  "atlas-32b-strata": { slug: "atlas-32b-strata", alias: "atlas-32b-strata", engine: "strata", base: "Atlas/Atlas-32B-Base", name: "Atlas-32B · Strata", tags: ["Strata", "高吞吐"], files: [{ size: 31.0e9 }], code: "" },
+  "birch-70b": { slug: "birch-70b", alias: "birch-70b-q5", engine: "llamacpp", base: "Birch/Birch-70B", name: "Birch-70B Q5", tags: ["推理", "长文"], files: [{ size: 26e9 }, { size: 24.1e9 }], code: "" },
+  "cedar-14b": { slug: "cedar-14b", alias: "cedar-14b-q8", engine: "llamacpp", base: "", name: "Cedar 14B", tags: ["代码"], files: [{ size: 15.2e9 }], code: "", added: true },
 };
 
 const base: Scene = {
@@ -42,11 +83,65 @@ const base: Scene = {
   wakeError: null, refusals: 3, stopLine: "已停止抢机器", mcpError: "", slotsBusy: 0, idleRemaining: 1500, updateTag: "", settings: {},
 };
 
+const DEMO_NOW_S = Math.floor(new Date("2026-01-01T12:00:00Z").getTime() / 1000);
+const DAY_S = 86400;
+
 export const scenes = {
   signedOut: { ...base, loggedIn: false },
   none: base,
   empty: { ...base, active: true, server: true },
   serving: { ...base, active: true, server: true, serving: "atlas-32b-q6", mcp: true, forwards: true, slotsBusy: 1, updateTag: "v9.0.0" },
+  grouped: {
+    ...base,
+    active: true,
+    server: true,
+    models: GROUPED_MODELS,
+    serving: "atlas-32b-strata",
+    mcp: true,
+    forwards: true,
+    slotsBusy: 1,
+    credits: [
+      { amount: 500, left: 210.5, after: DEMO_NOW_S - 78 * DAY_S, seen: DEMO_NOW_S - 78 * DAY_S + 300, expires: DEMO_NOW_S + 12 * DAY_S },
+      { amount: 1000, left: 1000, after: DEMO_NOW_S - 20 * DAY_S, seen: DEMO_NOW_S - 20 * DAY_S + 300, expires: DEMO_NOW_S + 70 * DAY_S },
+    ],
+    keepDoc: {
+      machines: {
+        "gpu-g4-s-asso1c0-3i88": { mode: "hold", cap_cu: 150, spent_before: 2, set_at: DEMO_NOW_S - 1800, since: DEMO_NOW_S - 2820 },
+      },
+      next: null,
+    },
+    settings: {
+      selectedModelID: "atlas-32b-strata",
+      pinnedGroups: ["atlas/atlas-32b-base"],
+      pinnedModels: ["atlas-32b-strata"],
+      hiddenModels: ["atlas-32b-q4"],
+    },
+    removed: [{ slug: "oak-9b", name: "Oak 9B" }],
+  },
+  reminder: {
+    ...base,
+    active: true,
+    server: true,
+    serving: "atlas-32b-q6",
+    keepDoc: {
+      machines: {
+        "gpu-g4-s-asso1c0-3i88": { mode: "until", until: DEMO_NOW_S + 900, set_at: DEMO_NOW_S - 3600, since: DEMO_NOW_S - 3600 },
+      },
+      next: null,
+    },
+    remindersDoc: {
+      endpoint: "gpu-g4-s-asso1c0-3i88",
+      seq: 1,
+      items: [{
+        id: 1,
+        at: DEMO_NOW_S - 60,
+        endpoint: "gpu-g4-s-asso1c0-3i88",
+        kind: "until",
+        title: "GPU 将在约 10 分钟后释放",
+        body: "已设好到点自动释放。还要继续用可以延长或改为一直留着。",
+      }],
+    },
+  },
   urgent: { ...base, active: true, server: true, serving: "atlas-32b-q6", idleRemaining: 200 },
   lost: { ...base, active: true },
   wakeFails: { ...base, wakeError: "Colab 暂时没有可用的 G4，请稍后再试" },
@@ -68,15 +163,31 @@ export interface Calls {
   notified: string[];
 }
 
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
 export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Map<string, string>; calls: Calls } {
   const scene: Scene = { ...scenes[name] };
   const calls: Calls = { bridge: [], posts: [], opened: [], copied: [], notified: [] };
   const paths = pathsFor("C:/local", "C:/app", {});
+  const modelsMap: Record<string, FakeModelEntry> = clone(scene.models ?? MODELS);
+  const removedList: { slug: string; name: string }[] = clone(scene.removed ?? []);
   const files = new Map<string, string>([
     [paths.settings, JSON.stringify({ selectedModelID: "atlas-32b", unknownKey: "kept", ...(scene.server ? { colabServerURL: URL } : {}), ...scene.settings })],
     [paths.token, JSON.stringify({ token: "t-1" })],
   ]);
-  if (scene.runners) files.set(paths.runners[1]!, JSON.stringify(MODELS));
+  const writeRunners = () => {
+    const raw = JSON.stringify(modelsMap);
+    files.set(paths.runners[1]!, raw);
+    return sha256Hex16(raw);
+  };
+  let pushedSha = "";
+  if (scene.runners) {
+    const initSha = writeRunners();
+    pushedSha = scene.serverRunnersSha ?? initSha;
+  }
+  const keepDoc: Json = scene.keepDoc ? clone(scene.keepDoc) : { machines: {}, next: null };
+  files.set(paths.keep, JSON.stringify(keepDoc));
+  if (scene.remindersDoc) files.set(paths.reminders, JSON.stringify(scene.remindersDoc));
 
   const startedAt = Date.now() - (scene.server ? 47 * 60_000 : 0);
   let bootedAt = startedAt;
@@ -95,7 +206,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       balance: 1284.6 - (settled * rate) / 12, checked_ts: now / 1000, active: 1, official_rate: rate, poll_s: 15,
       session: { start_balance: 1284.6, start_ts: start / 1000, exact: true, points },
     }));
-    files.set(paths.keeper, JSON.stringify({ pid: 1, beats: 9, exit_reason: "" }));
+    files.set(paths.keeper, JSON.stringify({ pid: 1, rev: 2, endpoint: "gpu-g4-s-asso1c0-3i88", beats: 9, exit_reason: "" }));
   };
   if (scene.server) writeLedger();
 
@@ -117,6 +228,8 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     const wave = (period: number, by: number) => Math.sin(polls / period) * by;
     const vram = loading && vramLoading ? 4 + progress * 38 : scene.serving ? 43.6 + wave(3, 1.6) : 0.6;
     return {
+      server_version: scene.serverVersion ?? "1.3.0",
+      runners_sha: pushedSha,
       gpu_name: "NVIDIA RTX PRO 6000 Blackwell Server Edition",
       vram_used_gb: vram, vram_total_gb: 95.6,
       ram_used_gb: 21 + wave(5, 4) + (loading ? 14 : 0), ram_total_gb: 176,
@@ -125,9 +238,9 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       idle_timeout_minutes: idleMinutes,
       idle_remaining_seconds: Math.max(0, scene.idleRemaining - (now - idleFrom) / 1000),
       is_downloading: downloading, is_loading_vram: vramLoading, task_progress: progress, task_message: message,
-      console_lines: ["INFO  服务端已启动 :7860", "INFO  llama-server :8081 健康检查通过"],
+      console_lines: ["INFO  服务端已启动 :7860", "INFO  推理服务 :8081 健康检查通过"],
       llm_server: {
-        online: !!scene.serving, alias: scene.serving ?? "", model_id: Object.values(MODELS).find((m) => m.alias === scene.serving)?.slug ?? "",
+        online: !!scene.serving, alias: scene.serving ?? "", model_id: Object.values(modelsMap).find((m) => m.alias === scene.serving)?.slug ?? "",
         slots_total: 4, slots_busy: scene.serving ? scene.slotsBusy : 0, n_ctx_per_slot: 262144, last_active_age_s: 12,
         mcp_bridge: { configured: scene.forwards, listening: scene.forwards, reachable: scene.forwards ? scene.mcp : null },
       },
@@ -138,7 +251,10 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     ok: true, logged_in: scene.loggedIn, email: scene.loggedIn ? "someone@example.com" : "",
     paid_balance: 1284.6, burn_rate_hourly: scene.active ? rate : 0, active_assignments: scene.active ? 1 : 0,
     sessions: scene.active ? [{ endpoint: "gpu-g4-s-asso1c0-3i88", accelerator: "G4" }] : [],
+    credits: scene.credits ?? [],
   });
+
+  const argVal = (args: string[], prefix: string) => args.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? "";
 
   const answers: Record<Exclude<BridgeCommand, "wake">, (args: string[]) => Json> = {
     auth_status: account,
@@ -161,6 +277,101 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       writeLedger();
       return { ok: true, state: "started" };
     },
+    keeper_guard: () => {
+      writeLedger();
+      return { ok: true, keeper: "running" };
+    },
+    keep: (args) => {
+      const mode = args[0] ?? "idle";
+      const ep = argVal(args, "--endpoint=");
+      const choice: Json = { mode, set_at: Math.floor(Date.now() / 1000) };
+      if (mode === "idle") choice.minutes = Number(argVal(args, "--minutes=") || 30);
+      if (mode === "until") choice.until = Number(argVal(args, "--until=") || 0);
+      if (mode === "hold") {
+        const cap = Number(argVal(args, "--cap=") || 0);
+        if (cap > 0) choice.cap_cu = cap;
+      }
+      const machines = (keepDoc.machines as Record<string, Json>) ?? {};
+      if (ep) machines[ep] = choice;
+      else keepDoc.next = choice;
+      keepDoc.machines = machines;
+      files.set(paths.keep, JSON.stringify(keepDoc));
+      return { ok: true, endpoint: ep, choice };
+    },
+    credits: (args) => {
+      const lots: Json[] = [];
+      for (const a of args) {
+        if (!a.startsWith("--lot=")) continue;
+        const [dt, cuStr] = a.slice(6).split("=");
+        const t = Math.floor(new Date(dt ?? "").getTime() / 1000);
+        const cu = Number(cuStr ?? 0);
+        if (Number.isFinite(t) && cu > 0) {
+          lots.push({ amount: cu, left: cu, after: t, seen: t, expires: t + 90 * DAY_S });
+        }
+      }
+      scene.credits = lots;
+      return { ok: true, paid_balance: 1284.6, credits: lots };
+    },
+    push_runners: () => {
+      const raw = files.get(paths.runners[1]!) ?? "";
+      if (!raw) return { ok: false, error: "本机还没有模型清单。" };
+      if (!scene.active) return { ok: true, state: "idle" };
+      pushedSha = sha256Hex16(raw);
+      return { ok: true, state: "sent", runners_sha: pushedSha };
+    },
+    model_inspect: (args) => {
+      const link = args.at(-1) ?? "";
+      if (link.includes("notfound")) return { ok: false, error: "找不到这个仓库。" };
+      if (link.includes("base-only")) {
+        return {
+          ok: false,
+          error: "这个仓库只有原版权重，没有 GGUF 文件。下面有别人转好的版本：",
+          suggestions: [{ repo: "Community/Delta-24B-GGUF", downloads: 12800 }],
+        };
+      }
+      return {
+        ok: true,
+        repo: link.replace(/^https?:\/\/huggingface\.co\//, ""),
+        recommended: "q8_0",
+        choices: [
+          { id: "q4_k_m", quant: "Q4_K_M", why: "", size_gb: 15.6, need_gb: 24.0, fits: true, context: 262144 },
+          { id: "q8_0", quant: "Q8_0", why: "", size_gb: 26.2, need_gb: 38.0, fits: true, context: 262144 },
+          { id: "bf16", quant: "BF16", why: "需要约 108 GB 显存，超过 G4 的 96 GB", size_gb: 52.0, need_gb: 108.0, fits: false, context: 262144 },
+        ],
+      };
+    },
+    model_add: (args) => {
+      const choice = argVal(args, "--choice=") || "q8_0";
+      const slug = `delta-24b-${choice}`;
+      const name = `Delta-24B ${choice.toUpperCase()}`;
+      modelsMap[slug] = {
+        slug, alias: slug, name, engine: "llamacpp", base: "Community/Delta-24B",
+        tags: [choice.toUpperCase()], files: [{ size: 26.2e9 }], added: true, code: "",
+      };
+      writeRunners();
+      return { ok: true, slug, name, alias: slug, magpie: "ok" };
+    },
+    model_remove: (args) => {
+      const slug = args.at(-1) ?? "";
+      const entry = modelsMap[slug];
+      if (!entry) return { ok: false, error: "清单里没有这个模型" };
+      delete modelsMap[slug];
+      if (!entry.added && !removedList.some((r) => r.slug === slug)) removedList.push({ slug, name: entry.name });
+      writeRunners();
+      return { ok: true, slug, name: entry.name, magpie: "ok" };
+    },
+    model_restore: (args) => {
+      const slug = args.at(-1) ?? "";
+      const idx = removedList.findIndex((r) => r.slug === slug);
+      const item = idx >= 0 ? removedList.splice(idx, 1)[0]! : { slug, name: slug };
+      modelsMap[slug] = { slug, alias: slug, name: item.name, engine: "llamacpp", tags: ["恢复"], files: [{ size: 12e9 }], code: "" };
+      writeRunners();
+      return { ok: true, slug, name: item.name, magpie: "ok" };
+    },
+    model_list: () => {
+      if (scene.outdatedHelper) return { ok: false, state: "outdated", error: "helper is too old" };
+      return { ok: true, removed: [...removedList] };
+    },
     mcp_start: () => {
       if (scene.mcpError) return { ok: false, state: "failed", error: scene.mcpError };
       scene.mcp = true;
@@ -172,6 +383,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
   const get = (url: string): Reply => {
     const ok = (body: unknown): Reply => ({ status: 200, body: JSON.stringify(body) });
     if (url.startsWith("http://127.0.0.1:3426")) return scene.mcp ? ok({ ok: true, server: "local_mcp" }) : { error: "拒绝连接" };
+    if (scene.strataUnloaded && url.endsWith("/health")) return ok({ status: "ok", loaded: false });
     if (!scene.serving) return { error: "超时" };
     if (url.endsWith("/v1/models")) return ok({ data: [{ id: scene.serving, meta: { n_ctx: 262144 } }] });
     if (url.endsWith("/slots")) return ok(Array.from({ length: 4 }, (_, i) => ({ is_processing: i < scene.slotsBusy })));
@@ -183,6 +395,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     paths,
     defaultMcpRoot: "C:\\Users\\someone\\Documents",
     version: "0.7.0",
+    localServerVersion: scene.localServerVersion ?? "1.3.0",
     readFile: async (path) => {
       const text = files.get(path);
       return text === undefined ? null : { text, modifiedAt: Date.now() };
@@ -203,7 +416,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
         if (path === "/api/config_idle") idleMinutes = Number(init.body!.idle_timeout_minutes);
         if (path === "/api/unload_model") scene.serving = null;
         if (path === "/api/load_model") {
-          const m = Object.values(MODELS).find((e) => e.slug === init.body!.model_id)!;
+          const m = Object.values(modelsMap).find((e) => e.slug === init.body!.model_id)!;
           scene.serving = null;
           loading = { id: m.slug, alias: m.alias, at: Date.now() };
         }
@@ -239,6 +452,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
         const lines: [number, string][] = [
           [0, `WAKE_LOG: 🚀 申请分配 ${gpu} 云端虚拟机...`],
           [1600, `WAKE_LOG: ✅ 成功分配 ${gpu} 云端虚拟机！正在等待容器内核就绪...`],
+          [0, `WAKE_MACHINE: ${JSON.stringify({ endpoint: "gpu-g4-s-asso1c0-3i88", accel: gpu })}`],
           [1800, "WAKE_LOG: 🔌 连接内核，检查连通性..."],
           [1700, "WAKE_LOG: 📦 上传 colab_yoga_server.py 与模型清单..."],
           [1600, "WAKE_LOG: 🔑 下发控制接口令牌..."],
@@ -260,7 +474,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       };
       return { done: run(), cancel: () => (cancelled = true), landed: () => {} };
     },
-    magpie: async () => ({ installed: true, providerId: "colab", providerName: "Colab", off: false, gatewayUp: true, models: Object.values(MODELS).map((m) => m.alias) }),
+    magpie: async () => ({ installed: true, providerId: "colab", providerName: "Colab", off: false, gatewayUp: true, models: Object.values(modelsMap).map((m) => m.alias) }),
     notify: (title, body) => void calls.notified.push(`${title}：${body}`),
     openUrl: (url) => void calls.opened.push(url),
     openFolder: (path) => void calls.opened.push(path),
