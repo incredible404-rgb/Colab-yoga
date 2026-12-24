@@ -208,6 +208,8 @@ func TestAgentCommands(t *testing.T) {
 
 // An agent is set up by its own command and seen in its own settings.
 func TestLinksFollowTheAgentsSettings(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
 	a, home := fakeApp(t), t.TempDir()
 	links := a.agentLinks()
 	for i := range links {

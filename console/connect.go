@@ -33,18 +33,14 @@ type agentLink struct {
 
 func (a *App) agentLinks() []agentLink {
 	mcp := a.localURL() + mcpPath
-	named := func(file, text string) func(string) bool {
-		return func(home string) bool {
-			b, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(file)))
-			return err == nil && strings.Contains(string(b), text)
-		}
-	}
 	return []agentLink{
 		{id: "magpie", agent: "Magpie", cli: magpieExe,
 			add: []string{"provider", "add", agentName, "url=" + a.localURL() + "/v1", "responses=" + a.localURL() + "/v1",
 				"anthropic=" + a.localURL(), "key=" + localKey, "models=" + localModel, "list=off"},
 			remove: []string{"provider", "rm", agentName},
-			linked: named(".config/magpie/providers.json", `"`+agentName+`"`)},
+			linked: func(home string) bool {
+				return holds(filepath.Join(home, ".config", "magpie", "providers.json"), `"`+agentName+`"`)
+			}},
 		{id: "claude", agent: "Claude Code", cli: func() string { return findCLI("claude") },
 			add:    []string{"mcp", "add", "--scope", "user", "--transport", "http", agentName, mcp},
 			remove: []string{"mcp", "remove", "--scope", "user", agentName},
@@ -52,11 +48,25 @@ func (a *App) agentLinks() []agentLink {
 		{id: "codex", agent: "Codex", cli: func() string { return findCLI("codex") },
 			add:    []string{"mcp", "add", agentName, "--url", mcp},
 			remove: []string{"mcp", "remove", agentName},
-			linked: named(".codex/config.toml", "[mcp_servers."+agentName+"]")},
+			linked: func(home string) bool {
+				file := filepath.Join(home, ".codex", "config.toml")
+				if dir := os.Getenv("CODEX_HOME"); dir != "" {
+					file = filepath.Join(dir, "config.toml")
+				}
+				return holds(file, "[mcp_servers."+agentName+"]")
+			}},
 	}
 }
 
+func holds(file, text string) bool {
+	b, err := os.ReadFile(file)
+	return err == nil && strings.Contains(string(b), text)
+}
+
 func claudeKnows(home string) bool {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		home = dir
+	}
 	b, err := os.ReadFile(filepath.Join(home, ".claude.json"))
 	var doc struct {
 		MCP map[string]json.RawMessage `json:"mcpServers"`
@@ -282,7 +292,7 @@ func (a *App) agentsDialog() {
 		})
 		size := ui.Current().Size()
 		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(640, size.Get().Height-240) }), s.Width(s.Fill), s.Gap(20)).Children(func() {
-			section("用云端的模型", "地址和模型名固定，换机器、换模型都不用改。下面的命令只管这一次启动，不动原来的配置。", func() {
+			section("用云端的模型", "地址和模型名固定，换机器、换模型都不用改。复制的命令只在那个终端窗口里有效，不动原来的配置。", func() {
 				ui.Show(has("claude"), func() {
 					row("Claude Code", "", func() {
 						copying("复制启动命令", a.modelCommand("claude", runtime.GOOS), "已复制，粘贴到终端运行")
