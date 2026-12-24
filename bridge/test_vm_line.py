@@ -10,6 +10,7 @@ import http.server
 import json
 import sys
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -147,7 +148,9 @@ class BeatLineTests(Case):
     def test_a_dead_line_that_does_not_say_so_costs_no_beat(self) -> None:
         self.beat()
         self.vm.mood = "mute"
+        began = time.monotonic()
         self.assertEqual(self.beat(), 3, "asked in vain on the old line, answered on a new one")
+        self.assertLess(time.monotonic() - began, 3, "the kept line is given up sooner than a beat is")
         self.assertEqual((self.beat(), len(self.vm.lines)), (4, 2))
 
     def test_a_kernel_started_anew_costs_no_beat(self) -> None:

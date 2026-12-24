@@ -411,7 +411,8 @@ class HistoryTests(Case):
     def test_an_hour_without_news_writes_little(self) -> None:
         self.keep(HOLD)
         self.gone_at = NOW + 3600
-        self.vm = lambda t: {"app_alive": True, "idle_remaining": -1, "idle_timeout": 0, "idle_seconds": t}
+        self.vm = lambda t: {"app_alive": True, "idle_remaining": -1, "idle_timeout": 0,
+                             "idle_seconds": t * 0.99}  # two clocks never run alike
         stored, writes, real = [], [], cb.json_file.replace
         cb.state.store.add = stored.append
 

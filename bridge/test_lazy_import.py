@@ -31,7 +31,7 @@ class LazyImportTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertEqual("[]", self.run_code(
                     f"cb.spawn_keeper = lambda: True\ncb.main({argv!r})\n"
-                    "print(sorted({'requests', 'google', 'keyring', 'colab_cli', 'pydantic', 'typer'} & set(sys.modules)))"))
+                    "print(sorted({'requests', 'google', 'keyring', 'colab_cli', 'pydantic', 'typer', 'inspect'} & set(sys.modules)))"))
 
     def test_an_account_command_loads_nothing_for_signing_in_or_for_a_terminal(self) -> None:
         self.assertEqual("[]", self.run_code(

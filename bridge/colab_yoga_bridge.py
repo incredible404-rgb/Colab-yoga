@@ -21,11 +21,9 @@ Supports subcommands:
 import errno
 import os
 import re
-import secrets
 import subprocess
 import sys
 import tempfile
-import hashlib
 import json
 import time
 import threading
@@ -34,8 +32,6 @@ from functools import partial
 
 # The bundled Windows Python searches only what its ._pth lists, not the folder of the script it runs.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import books
-import credit_lots
 import json_file
 import keep_policy
 from lazy_import import Lazy as _Lazy
@@ -55,6 +51,8 @@ def _ensure_utf8_stdio():
 _ensure_utf8_stdio()
 
 # Every command is a process of its own, and most need little of this: each is imported on first use.
+books = _Lazy("books")
+credit_lots = _Lazy("credit_lots")
 requests = _Lazy("requests")
 keyring = _Lazy("keyring")
 keyring_errors = _Lazy("keyring.errors")
@@ -1233,6 +1231,8 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
         # A fresh bearer for the server's control API, delivered as a file the server reads
         # at start. Never printed, never put in the code sent to the kernel (the runtime
         # keeps a history of that) or in the URL line.
+        import secrets
+
         api_token = secrets.token_urlsafe(32)
         print("WAKE_LOG: 正在下发控制接口令牌...", flush=True)
         idle_known = _deploy_files(_contents(target_session), server_py_path, api_token,
@@ -2669,6 +2669,8 @@ def cmd_push_runners() -> dict:
     """Put this PC's model list on the running instance, whose copy dates from the wake. The
     server reads it at every load, so nothing is restarted. "state": sent, or idle without an
     instance."""
+    import hashlib
+
     path = resolve_runners_path()
     if not os.path.isfile(path):
         return {"ok": False, "error": "本机还没有模型清单。"}

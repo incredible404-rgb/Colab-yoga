@@ -228,6 +228,15 @@ class SessionTests(Case):
             self.claims(order[2], 612, "vm1")
             self.assertEqual(self.one()["why"], "released", order)
 
+    def test_a_release_by_hand_means_the_machine_that_just_ended_and_no_older_one(self) -> None:
+        for late, why in ((150, "released"), (200, "")):  # the tray looks every 80 s only
+            for f in self.dir.iterdir():
+                f.unlink()
+            balance = self.runs(minutes=10)
+            self.reads(610, balance, 0)
+            self.claims("released", 600 + late)
+            self.assertEqual(self.one()["why"], why, late)
+
     def test_a_release_that_did_not_happen_is_forgotten(self) -> None:
         balance = self.runs(minutes=10)
         self.claims("released", 605)

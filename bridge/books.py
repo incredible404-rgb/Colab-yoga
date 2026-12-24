@@ -307,6 +307,7 @@ class _Kept:
     history: dict | None  # as it is on the disk
     gist: str = ""
     written: float = 0.0  # _clock of what is in the file
+    checked: bool = False  # that history.json says what the book does
 
 
 _kept: dict = {}  # by folder
@@ -352,9 +353,13 @@ def _clock(book: Book) -> float:
 def _write(folder: str, kept: _Kept) -> None:
     book, path = kept.book, os.path.join(folder, "book.json")
     gist = _gist(book)
-    if gist != kept.gist or not 0 <= _clock(book) - kept.written < WRITE_S:
+    news = gist != kept.gist
+    if news or not 0 <= _clock(book) - kept.written < WRITE_S:
         json_file.replace(path, {"v": 1, **asdict(book)}, sync=True)
         kept.stamp, kept.gist, kept.written = _stamp(path), gist, _clock(book)
+    if not news and kept.checked:
+        return
+    kept.checked = True
     rows = history(book)
     if rows != kept.history:
         json_file.replace(os.path.join(folder, "history.json"), rows, sync=True)
