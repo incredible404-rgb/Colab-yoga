@@ -613,6 +613,17 @@ class WakeTests(Case):
             self.assertEqual((ok, self.boots), (False, ["up"]), missing)
             self.assertIn("WAKE_ERROR", said)
 
+    def test_a_failed_upload_does_not_tell_the_proxy_token(self) -> None:
+        self.alone()
+
+        def refuse(dst):
+            raise OSError(f"500 Server Error for url: https://vm.invalid/api/contents/{dst}?authuser=0&colab-runtime-proxy-token=s3cret")
+        self.on_upload = refuse
+        ok, said = self.wake("up")
+        self.assertFalse(ok)
+        self.assertIn("WAKE_ERROR: 500 Server Error for url: https://vm.invalid/api/contents/content/colab_yoga_server.py", said)
+        self.assertNotIn("s3cret", said)
+
     def test_only_a_new_machine_loads_a_model_by_itself(self) -> None:
         self.alone()
         self.assertTrue(self.wake("up", load="my-model")[0])

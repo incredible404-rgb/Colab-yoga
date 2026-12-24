@@ -215,6 +215,12 @@ AUTH_REFRESH_ATTEMPTS = 3
 AUTH_REFRESH_TIMEOUT_S = 5
 
 
+def _reason(err: BaseException) -> str:
+    """What an error says, for a line people read, log and paste into issues. requests names the whole
+    address, and the query of the runtime's carries its proxy token."""
+    return re.sub(r"(https?://[^\s?]+)\?\S+", r"\1", str(err))
+
+
 class AuthUnavailableError(Exception):
     """Verification failed without establishing that the saved account is signed out."""
 
@@ -433,7 +439,7 @@ def cmd_auth_code(code: str):
             _prune_sessions_not_assigned()
         return cmd_auth_status()
     except Exception as e:
-        print(json.dumps({"ok": False, "logged_in": False, "error": str(e)}))
+        print(json.dumps({"ok": False, "logged_in": False, "error": _reason(e)}))
 
 
 def cmd_auth_logout():
@@ -550,7 +556,7 @@ def cmd_auth_status():
             "ok": False,
             "logged_in": True,
             "email": email if email is not None else _get_account_email(),
-            "error": str(e),
+            "error": _reason(e),
         }))
 
 
@@ -637,7 +643,7 @@ def cmd_stop_all():
                         else "🛑 已彻底释放全部云端实例！") + f"当前计费速率: {info.consumption_rate_hourly:.2f} CU/小时",
         }))
     except Exception as e:
-        print(json.dumps({"ok": False, "error": str(e)}))
+        print(json.dumps({"ok": False, "error": _reason(e)}))
 
 
 def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
@@ -1365,7 +1371,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             left = _release_fresh_session(fresh_session, True) if fresh_session is not None else ""
         else:
             left = _after_failed_deploy(fresh_session)
-        print(f"WAKE_ERROR: {e}{left}", flush=True)
+        print(f"WAKE_ERROR: {_reason(e)}{left}", flush=True)
         return False
 
 
@@ -1447,7 +1453,7 @@ def cmd_discover_url():
                      token_saved=token_saved)
         print(json.dumps(found))
     except Exception as e:
-        print(json.dumps({"ok": False, "error": str(e)}))
+        print(json.dumps({"ok": False, "error": _reason(e)}))
 
 
 KEEPER_BEAT_S = 30
@@ -1796,7 +1802,7 @@ def cmd_credits(lots: list) -> dict:
         credit_lots.save(credits_path(), accounts)
         return {"ok": True, "paid_balance": round(balance, 2), "credits": book["lots"]}
     except ValueError as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": _reason(e)}
     except Exception as e:
         return {"ok": False, "error": f"没读到余额，什么都没改（{type(e).__name__}）。"}
 
@@ -2080,7 +2086,7 @@ def cmd_keep(mode: str, endpoint: str = "", minutes=None, until=None, cap_cu=Non
                 choice["spent_before"] = _spent_on(endpoint)[0] or 0
         _store_choice(endpoint, choice)
     except (ValueError, OSError) as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": _reason(e)}
     if endpoint:
         ensure_keeper()  # it may have given up on the machine while that was in idle mode
     return {"ok": True, "endpoint": endpoint, "choice": choice}
@@ -2298,7 +2304,7 @@ def cmd_keeper():
                           use=books.parse_use((vm or {}).get("use")))
                 except Exception as e:
                     st["beat_fails"] += 1
-                    st["last_detail"] = f"beat_error {str(e)[:120]}"
+                    st["last_detail"] = f"beat_error {_reason(e)[:120]}"
                 _tfe_keep_alive(sess.endpoint)
             if vm and vm.get("app_alive") and vm.get("idle_remaining") is not None:
                 last_server_ok = time.time()
@@ -2327,7 +2333,7 @@ def cmd_keeper():
                 try:
                     state.client.unassign(sess.endpoint)
                 except Exception as e:  # still there and billing: try again with the next beat
-                    st["last_detail"] = f"unassign_error {str(e)[:120]}"
+                    st["last_detail"] = f"unassign_error {_reason(e)[:120]}"
                 else:
                     st["exit_reason"] = "until_release" if choice["mode"] == "until" else "idle_release"
                     _note(books.claim, st["exit_reason"], time.time(), sess.endpoint, released=True)
@@ -2353,7 +2359,7 @@ def cmd_keeper():
                     try:
                         st["last_detail"] = "server_restarted" if _revive_server(sess) else "server_restart_failed"
                     except Exception as e:
-                        st["last_detail"] = f"server_restart_failed {str(e)[:100]}"
+                        st["last_detail"] = f"server_restart_failed {_reason(e)[:100]}"
                     _tell_vm(sess, choice)
             _remind_due(sess.endpoint, choice, time.time() if covered else last_beat, (vm or {}).get("idle_seconds"))
             if decision == "stop":
@@ -2371,7 +2377,7 @@ def cmd_keeper():
             next_ledger = _keeper_wait(time.time() + max(1.0, KEEPER_BEAT_S - (time.time() - cycle)),
                                        sess.endpoint, next_ledger)
     except Exception as e:
-        st["exit_reason"] = f"crash {str(e)[:160]}"
+        st["exit_reason"] = f"crash {_reason(e)[:160]}"
     finally:
         if st.get("exit_reason") in ("idle_release", "until_release", "no_assignment"):
             guard_remove()
@@ -2796,7 +2802,7 @@ def cmd_probe(urls: list) -> dict:
             try:
                 r = http.get(url, timeout=PROBE_TIMEOUT_S)
             except requests.RequestException as e:
-                return {"error": f"{type(e).__name__}: {e}"}
+                return {"error": f"{type(e).__name__}: {_reason(e)}"}
             return {"status": r.status_code, "body": r.text}
 
     with ThreadPoolExecutor(max_workers=8) as pool:
