@@ -289,6 +289,8 @@ func (b *MCPBridge) forwards() bool {
 }
 
 type LLMServer struct {
+	State         modelState `json:"state,omitempty"`
+	unknownState  bool
 	Online        bool       `json:"online"`
 	Alias         string     `json:"alias"`
 	ModelID       string     `json:"model_id"`

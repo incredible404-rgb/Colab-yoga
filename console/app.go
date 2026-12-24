@@ -114,17 +114,19 @@ type App struct {
 	logsOpen          bool
 	logsAlert         bool
 	waking            bool
-	mcpStarting       bool             // a manual start of the local MCP is in flight
-	mcpStartErr       string           // why the last manual start failed; cleared by the next start or a success
-	wakeAt            time.Time        // when the wake in flight began
-	grab              *grabRun         // the wake in flight still asks for a machine; nil once it has one
-	grabs             int              // machines grabbed so far, for the view to mark each
-	redeploying       bool             // the wake in flight reuses a runtime that was already assigned
-	wakeStage         int              // index into wakeStages
-	wakeLine          string           // the bridge's latest line, as the card shows it
-	wakeErr           string           // why the last wake failed: shown until the next wake, a connection, or dismissed
-	switchAt          time.Time        // when this console asked for the model being loaded
-	lastModel         string           // the model loaded last time: what the load button offers first
+	mcpStarting       bool      // a manual start of the local MCP is in flight
+	mcpStartErr       string    // why the last manual start failed; cleared by the next start or a success
+	wakeAt            time.Time // when the wake in flight began
+	grab              *grabRun  // the wake in flight still asks for a machine; nil once it has one
+	grabs             int       // machines grabbed so far, for the view to mark each
+	redeploying       bool      // the wake in flight reuses a runtime that was already assigned
+	wakeStage         int       // index into wakeStages
+	wakeLine          string    // the bridge's latest line, as the card shows it
+	wakeErr           string    // why the last wake failed: shown until the next wake, a connection, or dismissed
+	switchAt          time.Time // when this console asked for the model being loaded
+	lastModel         string    // the model loaded last time: what the load button offers first
+	wakeLoadLast      bool
+	stateWarned       bool
 	pickOpen          *ui.Signal[bool] // the load button's library is open
 	pickID            string           // the model chosen in it
 	discovering       bool
@@ -192,6 +194,7 @@ func newApp(p Paths) *App {
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
+	a.wakeLoadLast, _ = m["wakeLoadLast"].(bool)
 	a.folded = readGroupSet(m, "collapsedGroups")
 	a.hidden = readGroupSet(m, "hiddenGroups")
 	a.hiddenModels = readStringSet(m, "hiddenModels")
@@ -453,6 +456,10 @@ func (a *App) pollStatus(url string) {
 }
 
 func (a *App) applyStatus(st *Status) {
+	if st.LLM != nil && st.LLM.unknownState && !a.stateWarned {
+		a.stateWarned = true
+		a.logf("无法识别 llm_server.state，按 online 判断模型状态")
+	}
 	a.status, a.connected, a.failures = st, true, 0
 	a.tokenStale = false
 	a.statusAt = a.now()
@@ -477,7 +484,7 @@ func (a *App) applyStatus(st *Status) {
 	if st.TaskMessage != "" && strings.ContainsAny(st.TaskMessage, "失败异常") {
 		a.logsAlert = !a.logsOpen
 	}
-	if a.switching != "" && !a.asking && !st.IsLoading && !st.IsDownloading {
+	if a.switching != "" && !a.asking && !st.loading() {
 		id := a.switching
 		a.switching = ""
 		if st.LLM != nil && st.LLM.Online && st.LLM.ModelID == id {
@@ -1040,13 +1047,13 @@ func (a *App) startWake(grab *grabRun) {
 	if a.redeploying && slices.Contains(gpuChoices, a.acct.Accel) {
 		gpu = a.acct.Accel // another type would give this machine back first
 	}
-	args, limit := []string{"wake", "--gpu", gpu}, 15*time.Minute
+	args, limit := a.wakeArgs(gpu, grab != nil), 15*time.Minute
 	var started func(io.WriteCloser)
 	if grab == nil {
 		a.logf("开始唤醒 Colab %s 实例并部署服务端…", gpu)
 	} else {
 		a.logf("开始抢 Colab %s：没有空闲机器就一直申请…", gpu)
-		args, limit = append(args, "--grab", "--stdin-cancel"), grabLimit
+		limit = grabLimit
 		started = func(in io.WriteCloser) { a.onMain(func() { grab.bridgeStarted(in) }) }
 	}
 	a.updateTray()
