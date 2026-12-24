@@ -300,7 +300,7 @@ func (a *App) modelHeadline() headline {
 		h.text, h.hint = "模型没有反应", "进程还在，但 30 秒没有应答。可以重新加载它，或换一个。"
 	case a.loadingModel():
 		h.text, h.col, h.hint = "正在装载模型", pal.Text, "" // a load some other client began names no model
-		if a.switching != "" && !a.modelIs(modelStarting) {
+		if a.switching != "" {
 			h.text = "正在装载 " + a.modelName(a.switching)
 			if !a.switchAt.IsZero() {
 				h.timer = mmss(a.now().Sub(a.switchAt).Seconds())

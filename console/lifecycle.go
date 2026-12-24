@@ -27,8 +27,15 @@ func (a *App) requestStatus() <-chan struct{} {
 	}
 	p := &statusRequest{a.serverURL, make(chan struct{})}
 	a.statusJob = p
-	go func() { defer close(p.done); a.pollStatus(p.url) }()
+	go func() { defer close(p.done); a.pollStatus(p.url, p) }()
 	return p.done
+}
+
+// A successful control reply contains a newer snapshot. Let waiters on the
+// previous GET finish, but neither join it again nor apply its late reply.
+func (a *App) applyControlStatus(st *Status) {
+	a.statusJob = nil
+	a.applyStatus(st)
 }
 
 type modelState string

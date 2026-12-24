@@ -98,7 +98,7 @@ func TestStatusPollRecoversAStaleControlToken(t *testing.T) {
 	defer hs.Close()
 	a := fakeApp(t)
 	a.serverURL = hs.URL
-	a.pollStatus(hs.URL)
+	a.pollStatus(hs.URL, nil)
 	if !a.tokenStale || !a.discovering {
 		t.Fatalf("status 401 must trigger token discovery: stale=%v discovering=%v", a.tokenStale, a.discovering)
 	}

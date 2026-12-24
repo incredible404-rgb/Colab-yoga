@@ -422,10 +422,10 @@ func schedule(tick int, hidden, connected bool, active int) due {
 	}
 }
 
-func (a *App) pollStatus(url string) {
+func (a *App) pollStatus(url string, job *statusRequest) {
 	st, err := a.server.Status(url, "")
 	a.applyIf(func() bool {
-		if url != a.serverURL {
+		if job != a.statusJob || url != a.serverURL {
 			return false
 		}
 		if err != nil {
@@ -788,6 +788,7 @@ func (a *App) setServerURL(u string, byUser bool) {
 		return
 	}
 	a.serverURL, a.failures = u, 0
+	a.statusJob = nil
 	a.urlDraft.Set(u)
 	if u == "" {
 		a.connected = false
@@ -859,12 +860,15 @@ func (a *App) touch() {
 	a.once("touch", func() {
 		st, err := a.server.Post(url, "/api/touch", map[string]any{})
 		a.apply(func() {
+			if url != a.serverURL {
+				return
+			}
 			if err != nil {
 				a.flash("续时失败：" + shortErr(err))
 				a.noteAuth(err)
 				return
 			}
-			a.applyStatus(st)
+			a.applyControlStatus(st)
 			a.flash("已续时：闲置倒计时重新开始")
 		})
 	})
@@ -907,7 +911,14 @@ func (a *App) switchTo(id string) {
 			"model_id": id, "context_length": ctx, "hf_token": hf,
 		})
 		a.apply(func() {
+			if a.switching != id {
+				return // already released
+			}
 			a.asking = false
+			if url != a.serverURL {
+				a.switching = ""
+				return
+			}
 			if err != nil {
 				a.switching = ""
 				a.notify(a.modelName(id)+" 加载失败", shortErr(err))
@@ -916,7 +927,7 @@ func (a *App) switchTo(id string) {
 			}
 			a.lastModel = id
 			_ = a.set.Set(map[string]any{"selectedModelID": id})
-			a.applyStatus(st)
+			a.applyControlStatus(st)
 		})
 	})
 }
@@ -929,12 +940,15 @@ func (a *App) unload(id string) {
 	a.once("unload", func() {
 		st, err := a.server.Post(url, "/api/unload_model", map[string]any{"model_id": id})
 		a.apply(func() {
+			if url != a.serverURL {
+				return
+			}
 			if err != nil {
 				a.flash("卸载失败：" + shortErr(err))
 				a.noteAuth(err)
 				return
 			}
-			a.applyStatus(st)
+			a.applyControlStatus(st)
 			a.flash("已卸载 " + a.modelName(id))
 		})
 	})
@@ -991,6 +1005,7 @@ func (a *App) finishRelease(m map[string]any, err error) {
 		return
 	}
 	a.setServerURL("", false)
+	a.switching, a.switchAt, a.asking = "", time.Time{}, false
 	a.status, a.connected = nil, false
 	a.hist = [3][]float64{}
 	a.acct.Burn = 0

@@ -173,7 +173,7 @@ func poll(a *App, n int) {
 			}
 			p.last = now()
 			trace = p
-			a.pollStatus(a.serverURL)
+			a.pollStatus(a.serverURL, nil)
 			select {
 			case <-received:
 			case <-time.After(4 * time.Second):
@@ -355,7 +355,7 @@ func main() {
 				emit(map[string]any{"cold": startup, "io": snapshot()})
 			case "interaction", "poll":
 				a.refreshAccount()
-				a.pollStatus(a.serverURL)
+				a.pollStatus(a.serverURL, nil)
 				time.Sleep(1500 * time.Millisecond)
 				mygo.RunOnMain(func() {
 					if !a.connected || !a.status.LLM.Online {

@@ -192,13 +192,18 @@ func (a *App) nextKeep() {
 		if why == "" && connected {
 			st, _ = a.server.Post(url, "/api/config_idle", map[string]any{"idle_timeout_minutes": order.minutes})
 		}
-		a.apply(func() { a.keepDone(order, st, why) })
+		a.apply(func() {
+			if url != a.serverURL {
+				st = nil
+			}
+			a.keepDone(order, st, why)
+		})
 	}()
 }
 
 func (a *App) keepDone(order keepOrder, st *Status, why string) {
 	if st != nil {
-		a.applyStatus(st)
+		a.applyControlStatus(st)
 	}
 	if a.keepWant != nil {
 		a.nextKeep()
