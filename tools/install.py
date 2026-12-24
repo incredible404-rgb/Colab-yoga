@@ -26,6 +26,7 @@ import ast
 import concurrent.futures
 import ctypes
 import hashlib
+import importlib.util
 import inspect
 import json
 import os
@@ -63,6 +64,13 @@ NSH_ARCHIVES = {
     "win32": ("nsh-windows-x86_64.zip", "85f8fd4be215834b92863a0fe882bab6fd4a35873017730331e6d3f253d0b896"),
     "darwin": ("nsh-macos-arm64.tar.gz", "cc5d47a2b914517ccf87d1077562daf8c4f1849ae2bd5a885290642f1aa50678"),
 }
+
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+DEV_VENV_STAMP = ".reqs-sha256"
+
+
+def _quiet_kwargs() -> dict:
+    return {"creationflags": _NO_WINDOW} if sys.platform == "win32" else {}
 
 
 def run_ps1(script_content: str, args: list[str] | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -241,32 +249,114 @@ def find_pip_python(paths: InstallPaths | None = None) -> list[str] | None:
     return None
 
 
+def find_dev_python(paths: InstallPaths | None = None) -> list[str] | None:
+    base = os.environ.get("COLAB_YOGA_DEV_PYTHON")
+    candidates = [[base]] if base else host_pythons(paths)
+    for cmd in candidates:
+        if (
+            cmd == [sys.executable]
+            and sys.version_info >= (3, 10)
+            and importlib.util.find_spec("venv") is not None
+            and importlib.util.find_spec("ensurepip") is not None
+        ):
+            return cmd
+        if python_can(cmd, "import sys, venv, ensurepip; assert sys.version_info >= (3, 10)"):
+            return cmd
+    return None
+
+
+def _dev_venv_python(paths: InstallPaths) -> Path:
+    return paths.target_config / "dev-venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+def _dev_venv_stamp(paths: InstallPaths) -> Path:
+    return paths.target_config / "dev-venv" / DEV_VENV_STAMP
+
+
+def _read_stamp(path: Path) -> str:
+    try:
+        return path.read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
+
+
+def _write_stamp(path: Path, digest: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(digest + "\n", encoding="ascii")
+    os.replace(tmp, path)
+
+
+def server_dev_venv_ready(paths: InstallPaths) -> bool:
+    """True when dev-venv already matches server/requirements-dev.txt (zero subprocesses)."""
+    vpy = _dev_venv_python(paths)
+    reqs = paths.repo / "server" / "requirements-dev.txt"
+    stamp = _dev_venv_stamp(paths)
+    return vpy.is_file() and reqs.is_file() and stamp.is_file() and _read_stamp(stamp) == sha256_of(reqs)
+
+
+def _ensure_server_test_python(paths: InstallPaths, *, capture: bool = False) -> tuple[str | None, str]:
+    """Prepare dev-venv for server/test_server.py and return (python_path, diagnostic_output).
+    Warm runs short-circuit via a SHA-256 stamp of server/requirements-dev.txt without spawning
+    a probe subprocess."""
+    venv = paths.target_config / "dev-venv"
+    vpy = _dev_venv_python(paths)
+    reqs = paths.repo / "server" / "requirements-dev.txt"
+    stamp = _dev_venv_stamp(paths)
+    if not reqs.is_file():
+        return None, f"missing {reqs}\n"
+    want_sha = sha256_of(reqs)
+    if vpy.is_file() and stamp.is_file() and _read_stamp(stamp) == want_sha:
+        return str(vpy), ""
+
+    out: list[str] = []
+    run_kw: dict = dict(stdin=subprocess.DEVNULL, timeout=600, **_quiet_kwargs())
+    if capture:
+        run_kw.update(capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+    created = False
+    if not vpy.is_file():
+        cmd = find_dev_python(paths)
+        if not cmd:
+            return None, "no Python 3.10+ with venv and ensurepip found\n"
+        if not capture:
+            print(f"Creating the server-test venv at {venv} ...")
+        venv.parent.mkdir(parents=True, exist_ok=True)
+        r_venv = subprocess.run(cmd + ["-m", "venv", str(venv)], **run_kw)
+        if capture:
+            out.append((r_venv.stdout or "") + (r_venv.stderr or ""))
+        if r_venv.returncode != 0 or not vpy.is_file():
+            return None, "".join(out) or f"failed to create server-test venv at {venv}\n"
+        created = True
+
+    need_install = created or stamp.is_file()
+    if not need_install:
+        probe = subprocess.run(
+            [str(vpy), "-c", "import fastapi, httpx"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=60, **_quiet_kwargs(),
+        )
+        need_install = probe.returncode != 0
+
+    if need_install:
+        r_pip = subprocess.run(
+            [str(vpy), "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-q", "-r", str(reqs)],
+            **run_kw,
+        )
+        if capture:
+            out.append((r_pip.stdout or "") + (r_pip.stderr or ""))
+        if r_pip.returncode != 0:
+            return None, "".join(out) or f"pip install -r {reqs} failed (exit {r_pip.returncode})\n"
+
+    _write_stamp(stamp, want_sha)
+    return str(vpy), "".join(out)
+
+
 def server_test_python(paths: InstallPaths) -> str | None:
     """A Python with fastapi for server/test_server.py. The Windows embeddable runtime has
     neither fastapi nor pip, so a dev venv is made once under the config dir from a Python
     with venv + ensurepip (COLAB_YOGA_DEV_PYTHON, else bundled/host Python 3.10+)."""
-    venv = paths.target_config / "dev-venv"
-    vpy = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-    reqs = paths.repo / "server" / "requirements-dev.txt"
-    quiet = dict(stdin=subprocess.DEVNULL, timeout=600)
-    if not vpy.is_file():
-        base = os.environ.get("COLAB_YOGA_DEV_PYTHON")
-        candidates = [[base]] if base else host_pythons(paths)
-        cmd = next(
-            (c for c in candidates if python_can(c, "import sys, venv, ensurepip; assert sys.version_info >= (3, 10)")),
-            None,
-        )
-        if not cmd:
-            return None
-        print(f"Creating the server-test venv at {venv} ...")
-        if subprocess.run(cmd + ["-m", "venv", str(venv)], **quiet).returncode != 0:
-            return None
-    probe = subprocess.run([str(vpy), "-c", "import fastapi, httpx"], capture_output=True, **quiet)
-    if probe.returncode != 0:
-        r = subprocess.run([str(vpy), "-m", "pip", "install", "-q", "-r", str(reqs)], **quiet)
-        if r.returncode != 0:
-            return None
-    return str(vpy)
+    vpy, _ = _ensure_server_test_python(paths, capture=False)
+    return vpy
 
 
 def find_python(paths: InstallPaths) -> str:
@@ -432,7 +522,20 @@ def installed_pins(site_packages: Path) -> dict[str, str]:
     return pins
 
 
-def ensure_site_packages(paths: InstallPaths, dry_run: bool, before_replace=None) -> bool:
+def site_packages_ready(paths: InstallPaths) -> bool:
+    reqs = paths.repo / "bridge" / "requirements.txt"
+    sp = paths.target_install / "site-packages"
+    want = locked_pins(reqs)
+    return bool(want) and installed_pins(sp) == want and (sp / "colab_cli").is_dir()
+
+
+def ensure_site_packages(
+    paths: InstallPaths,
+    dry_run: bool,
+    before_replace=None,
+    *,
+    capture: bool = False,
+) -> bool:
     """Make <install>\\site-packages match bridge/requirements.txt, installing with the
     pip of a host Python (cross-targeting CPython 3.12 / win_amd64, wheels only, every
     wheel checked against its pinned hash). Returns True when it had to install."""
@@ -469,17 +572,22 @@ def ensure_site_packages(paths: InstallPaths, dry_run: bool, before_replace=None
     else:
         raise SystemExit(f"Unsupported platform/arch: {sys.platform}/{platform.machine()}")
     cmd = pip_py + [
-        "-m", "pip", "install", "--disable-pip-version-check", "--no-compile",
+        "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--no-compile",
         "--target", str(staging),
         *platform_args, "--python-version", f"{PYTHON_TAG[0]}.{PYTHON_TAG[1:]}",
         "--only-binary=:all:", "--no-deps", "--require-hashes", "-r", str(reqs),
     ]
     print(f"site-packages: installing {len(want)} pinned packages with {' '.join(pip_py)} -m pip ...")
-    r = subprocess.run(cmd, stdin=subprocess.DEVNULL)
+    run_kw: dict = dict(stdin=subprocess.DEVNULL, **_quiet_kwargs())
+    if capture:
+        run_kw.update(capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(cmd, **run_kw)
     if r.returncode != 0:
         if staging.exists():
             _force_rmtree(staging)
-        raise RuntimeError("pip install of bridge/requirements.txt failed (see the output above)")
+        detail = ((r.stdout or "") + (r.stderr or "")).strip() if capture else ""
+        msg = "pip install of bridge/requirements.txt failed"
+        raise RuntimeError(f"{msg}:\n{detail}" if detail else f"{msg} (see the output above)")
     # pip --target also writes console-script launchers into bin\; the bridge uses none.
     for junk in ("bin", "__pycache__"):
         if (staging / junk).exists():
@@ -498,6 +606,203 @@ def ensure_site_packages(paths: InstallPaths, dry_run: bool, before_replace=None
 
 
 # ─── Step (a): Check ─────────────────────────────────────────────────────────────
+
+_BRIDGE_TEST_PRIORITY = (
+    "test_keep.py",
+    "test_bridge.py",
+    "test_grab.py",
+    "test_add_model.py",
+    "test_auth_failures.py",
+    "test_credit_lots.py",
+    "test_installer.py",
+    "test_generic_repo.py",
+)
+
+_BRIDGE_TEST_PARTS = {"test_keep.py": 3, "test_bridge.py": 2}
+
+_TEST_PART_CODE = r"""
+import importlib.util, sys, unittest
+path, part, parts = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+spec = importlib.util.spec_from_file_location("part", path)
+sys.modules["part"] = module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+def each(suite):
+    for t in suite:
+        yield from each(t) if isinstance(t, unittest.TestSuite) else [t]
+
+tests = list(each(unittest.defaultTestLoader.loadTestsFromModule(module)))[part::parts]
+result = unittest.TextTestRunner().run(unittest.TestSuite(tests))
+sys.exit(not (tests and result.wasSuccessful()))
+"""
+
+_BRIDGE_SMOKE_CODE = r"""
+import contextlib
+import glob
+import io
+import json
+import sys
+import uuid
+import xml.sax.saxutils
+
+bridge_dir = sys.argv[1]
+sys.path.insert(0, bridge_dir)
+
+import colab_yoga_bridge as cb
+import credit_lots
+import keep_policy
+
+# 1. All bridge modules, CLI parser and subcommand wiring (including nsh-only commands).
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    try:
+        cb.main(["--help"])
+    except SystemExit as exc:
+        assert exc.code == 0, f"unexpected --help exit code: {exc.code}"
+help_out = buf.getvalue()
+for subcmd in ("auth_status", "wake", "stop_all", "discover_url", "keeper", "keeper_start", "probe", "mcp_relay", "keep", "credits", "push_runners"):
+    assert subcmd in help_out, f"missing subcommand in --help: {subcmd}"
+for fn_name in (
+    "cmd_auth_status", "cmd_auth_url", "cmd_auth_code", "cmd_auth_logout",
+    "cmd_wake", "cmd_stop_all", "cmd_discover_url", "cmd_keeper", "cmd_keeper_start",
+    "cmd_mcp_start", "cmd_mcp_relay", "cmd_probe", "cmd_model", "cmd_keep", "cmd_credits", "cmd_push_runners",
+):
+    assert callable(getattr(cb, fn_name)), f"missing bridge handler: {fn_name}"
+assert keep_policy.choice("idle", 1000.0)["minutes"] == keep_policy.DEFAULT_MINUTES
+assert credit_lots.observe(None, 1000.0, 50.0)["lots"][0]["left"] == 50.0
+assert xml.sax.saxutils.escape("<x>") == "&lt;x&gt;"
+assert callable(glob.glob) and uuid.uuid4() is not None
+
+# 2. OAuth2, google-auth, google-auth-oauthlib, and cryptography RSA backend (offline).
+client_cfg = cb._load_client_config()
+assert isinstance(client_cfg, dict) and client_cfg
+assert cb.Request() is not None
+creds = cb.Credentials(
+    token="smoke-tok",
+    refresh_token="smoke-ref",
+    token_uri="https://oauth2.googleapis.com/token",
+    client_id="smoke-id",
+    client_secret="smoke-sec",
+    scopes=cb._cli_auth.PUBLIC_SCOPES,
+)
+assert json.loads(creds.to_json())["refresh_token"] == "smoke-ref"
+flow = cb.InstalledAppFlow.from_client_config(client_cfg, cb._cli_auth.PUBLIC_SCOPES)
+flow.redirect_uri = cb._cli_auth.REMOTE_REDIRECT_URI
+auth_url, _ = flow.authorization_url(prompt="select_account consent", token_usage="remote")
+assert auth_url.startswith("https://")
+from google.auth.crypt import rsa as _google_rsa
+assert hasattr(_google_rsa, "RSASigner") and hasattr(_google_rsa, "RSAVerifier")
+
+# 3. colab_cli client, Pydantic models, session store (isolated HOME) and ContentsClient.
+from google.auth.transport.requests import AuthorizedSession
+from colab_cli.client import Client, Prod
+assert Client(Prod, AuthorizedSession(creds)) is not None
+assert cb.resolve_assign_shape(cb.Accelerator.A100, high_mem=True) == cb.Shape.HIGH_RAM
+asgn = cb.Assignment(
+    endpoint="ep-smoke",
+    runtimeProxyInfo={"token": "tok", "tokenExpiresInSeconds": 60, "url": "https://example.invalid"},
+)
+assert asgn.endpoint == "ep-smoke"
+sess = cb.SessionState(
+    name="smoke",
+    token="tok",
+    url="https://example.invalid",
+    endpoint="ep-smoke",
+    variant=cb.Variant.GPU.value,
+    accelerator=cb.Accelerator.G4.value,
+    machine_shape=cb.Shape.STANDARD.name,
+)
+assert isinstance(cb.state.store.list(), (dict, list))
+contents_cls = cb.ContentsClient._load()
+assert contents_cls(sess) is not None
+
+# 4. ColabRuntime and its lazy jupyter_kernel_client / jupyter_client / dateutil path (offline).
+rt_cls = cb.ColabRuntime._load()
+rt = rt_cls(sess.url, sess.token, session_name=sess.name)
+assert rt is not None
+import jupyter_kernel_client
+from jupyter_kernel_client.wsclient import (
+    JupyterSubprotocol,
+    KernelWebSocketClient,
+    deserialize_msg_from_ws_default,
+    deserialize_msg_from_ws_v1,
+)
+kc_cls = (
+    getattr(jupyter_kernel_client, "ColabKernelClient", None)
+    or getattr(jupyter_kernel_client, "KernelClient", None)
+    or jupyter_kernel_client.JupyterKernelClient
+)
+kc = kc_cls(server_url=sess.url, token=sess.token, kernel_id=None)
+assert kc is not None
+ws = KernelWebSocketClient(
+    endpoint="wss://example.invalid/api/kernels/1/channels",
+    token="tok",
+    subprotocol=JupyterSubprotocol.DEFAULT,
+)
+assert ws.session is not None
+assert callable(deserialize_msg_from_ws_default) and callable(deserialize_msg_from_ws_v1)
+from jupyter_client.jsonutil import extract_dates
+from jupyter_client.session import Session
+parsed = extract_dates({"utc": "2026-01-01T00:00:00Z", "naive": "2026-01-01T00:00:00"})
+assert parsed["utc"].tzinfo is not None and parsed["naive"].tzinfo is not None
+assert Session(key=b"smoke") is not None
+rt.stop(shutdown_kernel=False)
+
+# 5. OS keyring backend discovery (*.dist-info entry points) and native backend construction
+#    without reading or writing any credential in the OS store.
+import keyring
+import keyring.backend
+backends = keyring.backend.get_all_keyring()
+if sys.platform == "win32":
+    from keyring.backends.Windows import WinVaultKeyring
+    assert WinVaultKeyring.priority > 0
+    assert any(isinstance(b, WinVaultKeyring) for b in backends), f"WinVaultKeyring not in {backends}"
+    assert WinVaultKeyring() is not None
+elif sys.platform == "darwin":
+    from keyring.backends.macOS import Keyring as MacKeyring
+    assert MacKeyring.priority > 0
+    assert any(isinstance(b, MacKeyring) for b in backends), f"macOS Keyring not in {backends}"
+    assert MacKeyring() is not None
+
+print("bridge runtime smoke OK")
+"""
+
+
+def check_bridge_runtime(install_dir: Path, bridge_dir: Path | None = None) -> tuple[bool, float, str]:
+    """Import and construct every bridge entry point, lazy colab_cli / jupyter_kernel_client path,
+    and the native OS keyring backend inside the bundled runtime (offline, isolated HOME)."""
+    t0 = time.perf_counter()
+    py = bundled_python(install_dir)
+    if not py.is_file():
+        return False, time.perf_counter() - t0, f"bundled Python missing at {py}\n"
+    bdir = bridge_dir if bridge_dir is not None else (install_dir / "bridge")
+    with tempfile.TemporaryDirectory(prefix="colab-yoga-smoke-") as tmp:
+        root = Path(tmp)
+        local_dir = root / "AppData" / "Local"
+        roaming_dir = root / "AppData" / "Roaming"
+        home_dir = root / "Home"
+        for d in (local_dir, roaming_dir, home_dir, home_dir / ".config" / "colab-cli"):
+            d.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.pop("PYTHON_KEYRING_BACKEND", None)
+        env.update({
+            "LOCALAPPDATA": str(local_dir),
+            "APPDATA": str(roaming_dir),
+            "USERPROFILE": str(home_dir),
+            "HOME": str(home_dir),
+            "XDG_CONFIG_HOME": str(home_dir / ".config"),
+            "XDG_DATA_HOME": str(local_dir),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONUTF8": "1",
+        })
+        r = subprocess.run(
+            [str(py), "-s", "-B", "-X", "utf8", "-c", _BRIDGE_SMOKE_CODE, str(bdir)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=env, stdin=subprocess.DEVNULL, timeout=120, **_quiet_kwargs(),
+        )
+    dt = time.perf_counter() - t0
+    return r.returncode == 0, dt, (r.stdout + r.stderr)
+
 
 def check_ast(repo: Path) -> bool:
     ok = True
@@ -521,12 +826,12 @@ def check_console(paths: InstallPaths, run_tests_flag: bool = True, capture: boo
 
     def _run(cmd: list[str], label: str) -> bool:
         if capture:
-            r = subprocess.run(cmd, cwd=paths.console_src, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+            r = subprocess.run(cmd, cwd=paths.console_src, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **_quiet_kwargs())
             if r.returncode != 0:
                 logs.append(f"=== {label} FAILED ===\n{r.stdout}{r.stderr}")
                 return False
             return True
-        return subprocess.run(cmd, cwd=paths.console_src, stdin=subprocess.DEVNULL).returncode == 0
+        return subprocess.run(cmd, cwd=paths.console_src, stdin=subprocess.DEVNULL, **_quiet_kwargs()).returncode == 0
 
     if not _run([str(nsh), "check"], "nsh check"):
         if not capture:
@@ -546,59 +851,205 @@ def check_console(paths: InstallPaths, run_tests_flag: bool = True, capture: boo
 
 def _run_py_test(label: str, cmd: list[str]) -> tuple[str, bool, float, str]:
     t0 = time.perf_counter()
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **_quiet_kwargs())
     return label, r.returncode == 0, time.perf_counter() - t0, (r.stdout or "") + (r.stderr or "")
 
 
-def run_all_checks(paths: InstallPaths) -> bool:
+def _ordered_bridge_tests(repo: Path) -> list[Path]:
+    rank = {name: i for i, name in enumerate(_BRIDGE_TEST_PRIORITY)}
+    files = list((repo / "bridge").glob("test_*.py"))
+    files.sort(key=lambda p: (rank.get(p.name, len(rank)), p.name))
+    return files
+
+
+def run_all_checks(
+    paths: InstallPaths,
+    *,
+    prepare: bool = False,
+    dry_run: bool = False,
+    embed_zip: str | None = None,
+    before_replace=None,
+    timings: dict | None = None,
+) -> bool:
+    """Run all checks in a dependency-aware parallel DAG (long-tail tasks first)."""
     t0 = time.perf_counter()
+    t_ast0 = time.perf_counter()
     if not check_ast(paths.repo):
+        if timings is not None:
+            timings["ast"] = (time.perf_counter() - t_ast0) * 1000.0
+            timings["total"] = (time.perf_counter() - t0) * 1000.0
         return False
+    ast_ms = (time.perf_counter() - t_ast0) * 1000.0
 
-    py = find_python(paths)
-    py_jobs: list[tuple[str, list[str]]] = []
-    for bridge_test in sorted((paths.repo / "bridge").glob("test_*.py")):
-        rel = bridge_test.relative_to(paths.repo).as_posix()
-        py_jobs.append((rel, [py, "-X", "utf8", str(bridge_test)]))
+    stage_ms: dict[str, float] = {
+        "ast": ast_ms,
+        "ensure_runtime": 0.0,
+        "ensure_site_packages": 0.0,
+        "server_dev_venv": 0.0,
+        "console": 0.0,
+        "server_tests": 0.0,
+        "bridge_smoke": 0.0,
+    }
+    bridge_per_file: dict[str, float] = {}
 
+    bridge_files = _ordered_bridge_tests(paths.repo)
     server_test = paths.repo / "server" / "test_server.py"
-    if server_test.is_file():
-        spy = server_test_python(paths)
-        if spy is None:
-            print("server/test_server.py FAILED: no Python with fastapi (see server/requirements-dev.txt)")
-            return False
-        py_jobs.append(("server/test_server.py", [spy, "-X", "utf8", str(server_test)]))
+    has_server = server_test.is_file()
 
-    # Prepare nsh once on the main thread before fanning out parallel workers.
-    ensure_nsh(paths)
+    t_rt_chk = time.perf_counter()
+    need_rt = prepare and not dry_run and not bundled_python(paths.target_install).is_file()
+    if not need_rt:
+        stage_ms["ensure_runtime"] = (time.perf_counter() - t_rt_chk) * 1000.0
+    t_sp_chk = time.perf_counter()
+    need_sp = prepare and not dry_run and not site_packages_ready(paths)
+    if not need_sp:
+        stage_ms["ensure_site_packages"] = (time.perf_counter() - t_sp_chk) * 1000.0
+    host_pip_ok = (not need_sp) or (find_pip_python(None) is not None)
+    host_venv_ok = (not has_server) or server_dev_venv_ready(paths) or (not need_rt) or (find_dev_python(None) is not None)
+
     ok = True
-    workers = min(8, len(py_jobs) + 1)
+    workers = min(10, max(4, os.cpu_count() or 4))
+    check_futs: dict[concurrent.futures.Future, str] = {}
+
+    def _submit_server(pool: concurrent.futures.ThreadPoolExecutor) -> None:
+        def _server_job() -> tuple[str, bool, float, str]:
+            st0 = time.perf_counter()
+            vt0 = time.perf_counter()
+            spy, setup_out = _ensure_server_test_python(paths, capture=True)
+            stage_ms["server_dev_venv"] = (time.perf_counter() - vt0) * 1000.0
+            if spy is None:
+                detail = setup_out + "no Python with fastapi (see server/requirements-dev.txt)\n"
+                return "server/test_server.py", False, time.perf_counter() - st0, detail
+            _, passed, test_dt, test_out = _run_py_test("server/test_server.py", [spy, "-X", "utf8", str(server_test)])
+            stage_ms["server_tests"] = test_dt * 1000.0
+            return "server/test_server.py", passed, time.perf_counter() - st0, setup_out + test_out
+
+        check_futs[pool.submit(_server_job)] = "server/test_server.py"
+
+    def _submit_bridge_suite(pool: concurrent.futures.ThreadPoolExecutor) -> None:
+        py = find_python(paths)
+        for bf in bridge_files:
+            rel = bf.relative_to(paths.repo).as_posix()
+            parts = _BRIDGE_TEST_PARTS.get(bf.name, 1)
+            for part in range(parts):
+                def _bf_job(rel: str = rel, path: Path = bf, part: int = part, parts: int = parts) -> tuple[str, bool, float, str]:
+                    label = rel if parts == 1 else f"{rel} {part + 1}/{parts}"
+                    cmd = [str(path)] if parts == 1 else ["-c", _TEST_PART_CODE, str(path), str(part), str(parts)]
+                    lbl, passed, dt, out = _run_py_test(label, [py, "-X", "utf8", *cmd])
+                    bridge_per_file[rel] = max(bridge_per_file.get(rel, 0.0), dt * 1000.0)
+                    return lbl, passed, dt, out
+
+                check_futs[pool.submit(_bf_job)] = rel
+
+        if not (dry_run and not bundled_python(paths.target_install).is_file()):
+            def _smoke_job() -> tuple[str, bool, float, str]:
+                passed, dt, out = check_bridge_runtime(paths.target_install, bridge_dir=paths.repo / "bridge")
+                stage_ms["bridge_smoke"] = dt * 1000.0
+                return "bridge runtime smoke", passed, dt, out
+
+            check_futs[pool.submit(_smoke_job)] = "bridge runtime smoke"
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futs: dict[concurrent.futures.Future, str] = {}
+        # 1. Start independent long-tail checks immediately.
         if paths.console_src.is_dir():
             def _console_job() -> tuple[str, bool, float, str]:
                 ct0 = time.perf_counter()
                 cok, cout = check_console(paths, run_tests_flag=True, capture=True)
-                return "console (nsh check + tests)", cok, time.perf_counter() - ct0, cout
-            futs[pool.submit(_console_job)] = "console"
-        for label, cmd in py_jobs:
-            futs[pool.submit(_run_py_test, label, cmd)] = label
+                dt = time.perf_counter() - ct0
+                stage_ms["console"] = dt * 1000.0
+                return "console (nsh check + tests)", cok, dt, cout
 
-        results: list[tuple[str, bool, float, str]] = []
-        for fut in concurrent.futures.as_completed(futs):
-            label, passed, dt, out = fut.result()
-            results.append((label, passed, dt, out))
-            status = "OK" if passed else "FAILED"
-            print(f"  {label}: {status} ({dt:.2f}s)")
-            if not passed:
+            check_futs[pool.submit(_console_job)] = "console (nsh check + tests)"
+
+        if has_server and host_venv_ok:
+            _submit_server(pool)
+
+        # 2. Prepare runtime & site-packages in parallel with independent checks.
+        prep_ok = True
+        if need_rt or need_sp:
+            def _rt_prep() -> tuple[str, bool, float, str]:
+                pt0 = time.perf_counter()
+                try:
+                    ensure_runtime(paths, False, embed_zip)
+                    dt = time.perf_counter() - pt0
+                    stage_ms["ensure_runtime"] = dt * 1000.0
+                    return "runtime setup", True, dt, ""
+                except BaseException as exc:
+                    dt = time.perf_counter() - pt0
+                    stage_ms["ensure_runtime"] = dt * 1000.0
+                    return "runtime setup", False, dt, f"{exc}\n"
+
+            def _sp_prep() -> tuple[str, bool, float, str]:
+                pt0 = time.perf_counter()
+                try:
+                    ensure_site_packages(paths, False, before_replace=before_replace, capture=True)
+                    dt = time.perf_counter() - pt0
+                    stage_ms["ensure_site_packages"] = dt * 1000.0
+                    return "site-packages setup", True, dt, ""
+                except BaseException as exc:
+                    dt = time.perf_counter() - pt0
+                    stage_ms["ensure_site_packages"] = dt * 1000.0
+                    return "site-packages setup", False, dt, f"{exc}\n"
+
+            prep_futs: list[concurrent.futures.Future] = []
+            if need_rt and need_sp and host_pip_ok:
+                prep_futs.append(pool.submit(_rt_prep))
+                prep_futs.append(pool.submit(_sp_prep))
+            elif need_rt and need_sp:
+                def _rt_then_sp() -> tuple[str, bool, float, str]:
+                    lbl, rok, rdt, rout = _rt_prep()
+                    if not rok:
+                        return lbl, False, rdt, rout
+                    slbl, sok, sdt, sout = _sp_prep()
+                    return slbl, sok, rdt + sdt, rout + sout
+
+                prep_futs.append(pool.submit(_rt_then_sp))
+            elif need_rt:
+                prep_futs.append(pool.submit(_rt_prep))
+            elif need_sp:
+                prep_futs.append(pool.submit(_sp_prep))
+
+            for pf in concurrent.futures.as_completed(prep_futs):
+                label, passed, dt, output = pf.result()
+                if not passed:
+                    prep_ok = False
+                    ok = False
+                    print(f"{label} FAILED ({dt:.2f}s)")
+                    if output.strip():
+                        print(output.rstrip())
+
+        # 3. Launch dependent checks once runtime & site-packages are ready.
+        if prep_ok:
+            if has_server and not host_venv_ok:
+                _submit_server(pool)
+            _submit_bridge_suite(pool)
+
+        # 4. Collect every check future; never swallow errors or truncate failing output.
+        for fut in concurrent.futures.as_completed(check_futs):
+            fallback_label = check_futs[fut]
+            try:
+                label, passed, dt, output = fut.result()
+            except BaseException as exc:
                 ok = False
+                print(f"{fallback_label} FAILED")
+                print(f"{type(exc).__name__}: {exc}")
+                continue
+            if passed:
+                print(f"{label} OK ({dt:.2f}s)")
+            else:
+                ok = False
+                print(f"{label} FAILED ({dt:.2f}s)")
+                if output.strip():
+                    print(output.rstrip())
 
-    if not ok:
-        for label, passed, _, out in results:
-            if not passed and out.strip():
-                print(f"\n--- {label} output ---\n{out.rstrip()}")
-    else:
-        print(f"All checks OK ({time.perf_counter() - t0:.2f}s wall)")
+    total_s = time.perf_counter() - t0
+    if timings is not None:
+        timings.update(stage_ms)
+        timings["bridge_per_file"] = bridge_per_file
+        timings["bridge_tests_wall"] = max(bridge_per_file.values()) if bridge_per_file else 0.0
+        timings["bridge_tests_sum"] = sum(bridge_per_file.values())
+        timings["total"] = total_s * 1000.0
+    print(f"Checks {'OK' if ok else 'FAILED'} in {total_s:.2f}s")
     return ok
 
 
@@ -1066,12 +1517,14 @@ def main(argv=None) -> int:
         return 0
 
     try:
-        # The checks run on the bundled runtime, so it and its packages come first.
-        ensure_runtime(paths, args.dry_run, args.embed_zip)
-        ensure_site_packages(paths, args.dry_run, before_replace=lambda: (close_app(), stop_keeper_once()))
-
-        # (a) Check
-        if not run_all_checks(paths):
+        # (a) Prepare runtime + site-packages and run all checks in parallel.
+        if not run_all_checks(
+            paths,
+            prepare=True,
+            dry_run=args.dry_run,
+            embed_zip=args.embed_zip,
+            before_replace=lambda: (close_app(), stop_keeper_once()),
+        ):
             print("Check phase FAILED")
             return 1
         if args.check:

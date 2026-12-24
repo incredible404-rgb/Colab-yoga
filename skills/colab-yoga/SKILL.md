@@ -13,8 +13,8 @@ Division of labour with **colab-gpu-llm-service**: that project owns the kernel 
 
 ## Install
 
-1. Prefer the release: download `Colab-yoga-<version>-windows-amd64.zip` (Windows) or `Colab-yoga-<version>-darwin-arm64.zip` (macOS Apple Silicon) and its `.sha256` from https://github.com/incredible404-rgb/Colab-yoga/releases, check the hash, unpack anywhere, and run `Colab-yoga.exe` or open `Colab-yoga.app` (on macOS, run `xattr -cr Colab-yoga` first if Gatekeeper blocks it). Done when the tray / menu-bar icon shows. No Python install is needed; keep the folder whole. If the Releases page has no zip yet, install from source (step 2).
-2. From source: `git clone` the repo, then `py -3 tools/install.py` on Windows (needs PowerShell 7 and Python 3.10+ with pip; `nsh` is downloaded and hash-verified automatically) or `python3 tools/install.py` on macOS arm64. Done when it prints `bridge verified OK`.
+1. Prefer the release: download `Colab-yoga-<version>-mygo-windows-amd64.zip` (Windows) or `Colab-yoga-<version>-mygo-darwin-arm64.zip` (macOS Apple Silicon) and its `.sha256` from https://github.com/incredible404-rgb/Colab-yoga/releases, check the hash, unpack anywhere, and run `Colab-yoga.exe` or open `Colab-yoga.app` (on macOS, run `xattr -cr Colab-yoga` first if Gatekeeper blocks it). Done when the tray / menu-bar icon shows. No Python install is needed; keep the folder whole. If the Releases page has no zip yet, install from source (step 2).
+2. From source: `git clone` the repo, then `py -3 tools/install.py` on Windows (needs Go 1.27+, PowerShell 7, Python 3.10+ with pip) or `python3 tools/install.py` on macOS arm64 (needs Go 1.27+). Done when it prints `bridge verified OK`.
 3. Loading models needs `colab_kernel_runners.json` (exported by colab-gpu-llm-service's `colab_kernel.py --all` into `%LOCALAPPDATA%\Colab-yoga\` on Windows or `~/Library/Application Support/Colab-yoga/` on macOS; it holds API keys). No file needs copying by hand. Without it the console still binds, wakes and releases, but lists no models and cannot start one.
 4. The local MCP (needs Node.js and Pi) and Magpie are optional; when absent their cards stay quiet, which is not a fault. The local MCP listens only on `127.0.0.1` and the configured `local_tailscale_ip`; `mcp_bridge.configured` false in `GET /api/status` means forwarding is off by choice.
 
@@ -37,6 +37,7 @@ The console does the same with a button: its sign-in page when no account is bou
 | Say when the units on the account arrived, when `credits[]` has a lot with `after` 0 | `credits --lot 2026-01-31=500`, one `--lot` for every arrival since the oldest named (plan renewals, purchases) | `ok`, `credits[]`. Local record only |
 | Start a GPU and deploy the server | `wake --gpu G4` (or `H100`, `A100`, `L4`, `T4`) | streams `WAKE_LOG:` lines; match by prefix: success is a line starting `WAKE_URL:` (the URL follows it, no space) and exit code 0, failure one starting `WAKE_ERROR:` and a non-zero exit code |
 | The same when Colab has no free machine: keep asking until it has | `wake --gpu G4 --grab` | as `wake`, plus one `WAKE_GRAB: {…}` line per refusal; runs up to 6 hours |
+| The same, with a model loaded as soon as the machine is there | `wake --gpu G4 --load=<slug>` | as `wake`; a machine that is reused ignores it. Progress is in `GET /api/status` |
 | Add a model from a Hugging Face link | `model_inspect <link>`, then `model_add <link> --choice=<id>` | `choices[]` with `fits` and `context`, `recommended`; then `slug`, `name`. Starts and downloads nothing |
 | Take a model off the list | `model_remove <slug>` | `ok`. One that came with colab-gpu-llm-service can be put back: `model_list` (`removed[]`), `model_restore <slug>` |
 | Give a running instance the new list, before loading an added model | `push_runners` | `state`: `sent`, or `idle` without an instance |
@@ -57,6 +58,8 @@ A detached keeper (`colab_yoga_bridge.py keeper`) keeps the runtime alive with a
 ## What a session actually cost
 
 Colab deducts about every 5 minutes, so the balance moves in steps. While a runtime runs, the keeper records each step in `%LOCALAPPDATA%\Colab-yoga\ledger.json`: `session.start_balance` minus `balance` is what this session has been charged (`session.exact` false means the balance before it started was not seen, so the real figure is at least that), and `session.points` are `[unix time, balance]` per step. A rate is only meaningful across three or more steps. Quote these, not `session_cu_used` (an uptime × price estimate).
+
+Past sessions are in `history.json` beside it: `sessions[]` with `start`, `end`, `gpu`, `spent` (CU), `exact`, `why` (`idle_release`, `until_release`, `released`, `no_assignment`, or empty when nobody saw it end) and, when known, `use` (seconds of inference, loading and idling). What the running session's time went to is `use` in `GET /api/status`. The files are the bridge's: read them, never write them.
 
 ## Verify
 

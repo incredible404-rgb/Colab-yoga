@@ -1,4 +1,7 @@
 """Offline tests for colab_yoga_server.py (run: python -m unittest server/test_server.py)."""
+import asyncio
+import functools
+import gzip
 import hashlib
 import contextlib
 import http.server
@@ -9,14 +12,18 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
+import urllib.request
 from datetime import datetime, timezone
 from unittest import mock
 
+import httpx
 from fastapi.testclient import TestClient
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,14 +31,18 @@ spec = importlib.util.spec_from_file_location("colab_yoga_server", os.path.join(
 srv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(srv)
 
+if os.name == "nt":  # the boot scripts here are real processes; none may show a window
+    subprocess.Popen = functools.partial(subprocess.Popen, creationflags=subprocess.CREATE_NO_WINDOW)
+
 CONTRACT_STATUS_FIELDS = {
     "server_version", "runners_sha", "gpu_name", "vram_used_gb", "vram_total_gb", "ram_used_gb", "ram_total_gb",
     "disk_used_gb", "disk_total_gb", "uptime_seconds", "session_cu_used", "cu_burn_rate_per_hour",
     "idle_timeout_minutes", "idle_remaining_seconds", "loaded_model_ids", "is_downloading",
     "is_loading_vram", "task_progress", "task_message", "console_lines", "context_length", "llm_server",
+    "use",
 }
 CONTRACT_LLM_FIELDS = {
-    "online", "alias", "model_id", "slots_total", "slots_busy", "n_ctx_per_slot", "tokens_seen",
+    "state", "online", "alias", "model_id", "slots_total", "slots_busy", "n_ctx_per_slot", "tokens_seen",
     "last_active_age_s", "mcp_bridge",
 }
 CONTRACT_MCP_FIELDS = {"listening", "owner", "reachable", "error", "configured", "checked_age_s"}
@@ -80,7 +91,8 @@ class FakeOpener:
 
 def reset_slot_state():
     srv._LLM_8081_FINGERPRINT = None
-    srv.LLM_8081_STATE.update(online=False, slots_total=0, slots_busy=0, n_ctx_per_slot=0,
+    srv._SILENT_SINCE = None
+    srv.LLM_8081_STATE.update(state=srv.LlmState.OFF, alias="", model_id="", slots_total=0, slots_busy=0, n_ctx_per_slot=0,
                               tokens_seen=0, last_active_ts=0.0, checked_ts=0.0)
 
 
@@ -128,9 +140,9 @@ class SlotFingerprintTest(unittest.TestCase):
         self.assertTrue(self.sample([self.idle_slot(id_task=3)]))
         with mock.patch.object(srv, "_local_opener", return_value=FakeOpener({"/slots": OSError("down")})):
             self.assertFalse(srv._sample_llama_8081_slots())
-        self.assertFalse(srv.LLM_8081_STATE["online"])
+        self.assertEqual(srv.LLM_8081_STATE["slots_total"], 0)
         self.assertFalse(self.sample([self.idle_slot(id_task=3)]))
-        self.assertTrue(srv.LLM_8081_STATE["online"])
+        self.assertEqual(srv.LLM_8081_STATE["slots_total"], 1)
 
     def test_strata_slots_and_v1_status_track_identical_requests_and_health_loaded(self):
         strata_slot = [{"id": 0, "n_ctx": 262144, "is_processing": False, "n_prompt_tokens": 50}]
@@ -144,17 +156,11 @@ class SlotFingerprintTest(unittest.TestCase):
 
         srv.reset_status_caches()
         with mock.patch.object(srv, "_local_opener", return_value=FakeOpener({
-            "/health": {"status": "ok", "loaded": False, "service": "strata"},
-            "/v1/models": {"data": [{"id": HUIHUI_ALIAS}]},
-        })):
-            self.assertIsNone(srv._probe_kernel_llama_8081())
-        with mock.patch.object(srv, "_local_opener", return_value=FakeOpener({
             "/health": {"status": "ok", "loaded": True, "service": "strata"},
             "/v1/models": {"data": [{"id": HUIHUI_ALIAS}]},
         })), mock.patch.object(srv, "runner_alias_to_id", return_value=ALIAS_TO_SLUG):
             probed = srv._probe_kernel_llama_8081()
-            self.assertIsNotNone(probed)
-            self.assertEqual(probed["served_alias"], HUIHUI_ALIAS)
+            self.assertEqual(probed, (srv.Answer.READY, HUIHUI_ALIAS, "qwen38-huihui-v2"))
 
     def test_kill_8081_stops_pgid_file_and_all_supported_engines(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -165,6 +171,7 @@ class SlotFingerprintTest(unittest.TestCase):
             with mock.patch.object(srv, "LLM_PGID_FILE", pgid_path), \
                  mock.patch.object(srv.subprocess, "run", side_effect=lambda cmd, **kw: calls.append(cmd)), \
                  mock.patch.object(srv.os, "killpg", create=True) as mock_killpg, \
+                 mock.patch.object(srv, "PROC_DIR", os.path.join(tmp, "proc")), \
                  mock.patch.object(srv.os, "getpgrp", return_value=11111, create=True):
                 srv._kill_llama_8081()
             mock_killpg.assert_called_once_with(42424, srv.signal.SIGTERM)
@@ -423,6 +430,14 @@ class BoundStatusTestCase(unittest.TestCase):
         p = mock.patch.object(srv, "RUNNERS_FILE", self.models_path)
         p.start()
         self.addCleanup(p.stop)
+        for name, file in (("USE_FILE", "use.json"), ("MODELS_FILE", "models.json"), ("LOAD_FILE", "load"),
+                           ("LLM_PGID_FILE", "pgid"), ("PROC_DIR", "proc")):
+            p = mock.patch.object(srv, name, os.path.join(runners_dir.name, file))
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(srv, "_USE", srv.UseMeter())
+        p.start()
+        self.addCleanup(p.stop)
         srv.LOADED_MODEL_IDS.clear()
         srv.TASK_STATE.update(is_downloading=False, is_loading_vram=False, progress=0.0, message="")
         srv.IDLE_TIMEOUT_MINUTES = 30
@@ -456,9 +471,13 @@ class BoundStatusTestCase(unittest.TestCase):
 
     def fake_probe(self):
         if self.probe_alias is None:
-            return None
-        return {"model_id": ALIAS_TO_SLUG.get(self.probe_alias, ""), "served_alias": self.probe_alias,
-                "mode_label": self.probe_alias + " · 256K"}
+            return srv.Probe(srv.Answer.NONE)
+        return srv.Probe(srv.Answer.READY, self.probe_alias, ALIAS_TO_SLUG.get(self.probe_alias, ""))
+
+    def fresh_status(self):
+        """The status once a probe has come back; a status call by itself shows the last one."""
+        srv._sync_kernel_8081_to_loaded_runtimes()
+        return self.client.get("/api/status").json()
 
 
 class HttpApiTest(BoundStatusTestCase):
@@ -476,9 +495,10 @@ class HttpApiTest(BoundStatusTestCase):
 
     def test_status_reports_served_model(self):
         self.probe_alias = HUIHUI_ALIAS
-        body = self.client.get("/api/status").json()
+        body = self.fresh_status()
         self.assertEqual(body["loaded_model_ids"], ["qwen38-huihui-v2"])
         self.assertTrue(body["llm_server"]["online"])
+        self.assertEqual(body["llm_server"]["state"], "ready")
         self.assertEqual(body["llm_server"]["alias"], HUIHUI_ALIAS)
         self.assertEqual(body["llm_server"]["model_id"], "qwen38-huihui-v2")
 
@@ -527,7 +547,7 @@ class HttpApiTest(BoundStatusTestCase):
         self.assertEqual(srv.TASK_STATE["message"], "done")
 
     def test_context_length_is_clamped(self):
-        with mock.patch.object(srv, "begin_model_load", return_value=True):
+        with mock.patch.object(srv, "begin_model_load", return_value=srv.LoadStart.STARTED):
             body = self.client.post("/api/load_model", json={"model_id": "gemma4-31b", "context_length": 100}).json()
         self.assertEqual(body["context_length"], 4096)
 
@@ -566,9 +586,6 @@ class RunnerBootTest(BoundStatusTestCase):
         self.runners_path = os.path.join(self.tmp.name, "runners.json")
         self.roots = {slug: os.path.join(self.tmp.name, slug) for slug in ("qwen38-huihui-v2", "gemma4-31b")}
         self.set_runners(code="print('hello')")
-        roots = mock.patch.dict(srv._LOADED_ROOTS, clear=True)
-        roots.start()
-        self.addCleanup(roots.stop)
         p = mock.patch.object(srv, "RUNNERS_FILE", self.runners_path)
         p.start()
         self.addCleanup(p.stop)
@@ -638,35 +655,6 @@ class RunnerBootTest(BoundStatusTestCase):
         self.assertTrue(ok)
         self.assertIn("已在 :8081 运行", msg)
 
-    def test_switching_kills_server_cleans_other_dirs_and_keeps_llama_dist(self):
-        old_root, new_root = self.roots["qwen38-huihui-v2"], self.roots["gemma4-31b"]
-        os.makedirs(os.path.join(old_root, "llama-dist"))
-        with open(os.path.join(old_root, "llama-dist", "llama-server"), "w", newline="\n") as f:
-            f.write("bin")
-        with open(os.path.join(old_root, "shard.gguf"), "w", newline="\n") as f:
-            f.write("x")
-        self.probe_alias = HUIHUI_ALIAS
-        with mock.patch.object(srv.time, "sleep"), \
-                mock.patch.object(srv, "_sync_kernel_8081_to_loaded_runtimes", return_value=None):
-            ok, msg = srv._run_kernel_llm_boot("gemma4-31b")
-        self.assertFalse(ok)  # fake runner never brings :8081 up; the cleanup is what is checked
-        srv._kill_llama_8081.assert_called_once()
-        self.assertFalse(os.path.exists(old_root))
-        self.assertTrue(os.path.exists(os.path.join(new_root, "llama-dist", "llama-server")))
-
-    def test_a_model_taken_off_the_list_is_still_cleared_from_disk(self):
-        added, llama = os.path.join(self.tmp.name, "added"), os.path.join("llama-dist", "llama-server")
-        self.roots["added"] = added
-        self.set_runners(f"import os; os.makedirs({os.path.join(added, 'llama-dist')!r}); open({os.path.join(added, llama)!r}, 'w').close()")
-        with mock.patch.object(srv, "_sync_kernel_8081_to_loaded_runtimes", return_value=None):
-            srv._run_kernel_llm_boot("added")
-            self.assertTrue(os.path.exists(added))
-            del self.roots["added"]
-            self.set_runners("pass")
-            srv._run_kernel_llm_boot("gemma4-31b")
-        self.assertFalse(os.path.exists(added))
-        self.assertTrue(os.path.exists(os.path.join(self.roots["gemma4-31b"], llama)))
-
 
 class DisconnectTest(unittest.TestCase):
     def test_fallback_posts_unassign_when_google_colab_import_fails(self):
@@ -733,6 +721,7 @@ class VmBootTest(unittest.TestCase):
             self.assertNotIn("mcp", pattern.lower())
 
 
+_REAL_SLEEP = time.sleep  # the watchdog tests replace it for the whole process
 _REAL_PROBE = srv._probe_kernel_llama_8081  # BoundStatusTestCase stubs the module attribute
 
 
@@ -1000,7 +989,7 @@ class ProbeAndStatusCacheTest(BoundStatusTestCase):
         opener = CountingOpener({"/health": {}, "/v1/models": {"data": [{"id": HUIHUI_ALIAS}]}})
         with mock.patch.object(srv, "_mono", clock), mock.patch.object(srv, "_local_opener", return_value=opener):
             for _ in range(5):
-                self.assertEqual(_REAL_PROBE()["served_alias"], HUIHUI_ALIAS)
+                self.assertEqual(_REAL_PROBE().served_alias, HUIHUI_ALIAS)
             self.assertEqual(opener.count("/v1/models"), 1)
             self.assertEqual(opener.count("/health"), 5)
             clock.now += srv._ALIAS_RECHECK_S + 1
@@ -1013,11 +1002,11 @@ class ProbeAndStatusCacheTest(BoundStatusTestCase):
         down = CountingOpener({"/health": OSError("down")})
         up_gemma = CountingOpener({"/health": {}, "/v1/models": {"data": [{"id": gemma}]}})
         with mock.patch.object(srv, "_local_opener", return_value=up_huihui):
-            self.assertEqual(_REAL_PROBE()["model_id"], "qwen38-huihui-v2")
+            self.assertEqual(_REAL_PROBE().model_id, "qwen38-huihui-v2")
         with mock.patch.object(srv, "_local_opener", return_value=down):
-            self.assertIsNone(_REAL_PROBE())
+            self.assertIs(_REAL_PROBE().answer, srv.Answer.NONE)
         with mock.patch.object(srv, "_local_opener", return_value=up_gemma):
-            self.assertEqual(_REAL_PROBE()["model_id"], "gemma4-31b")
+            self.assertEqual(_REAL_PROBE().model_id, "gemma4-31b")
 
     def test_a_failed_models_call_is_not_remembered(self):
         broken = CountingOpener({"/health": {}, "/v1/models": OSError("busy")})
@@ -1026,21 +1015,31 @@ class ProbeAndStatusCacheTest(BoundStatusTestCase):
             _REAL_PROBE()
         self.assertEqual(broken.count("/v1/models"), 2)
 
+    def refreshed(self):
+        """Wait for the probe that a status call left running in the background."""
+        deadline = time.monotonic() + 5
+        while srv._PROBE_CELL._refreshing and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return self.client.get("/api/status").json()
+
     def test_a_hundred_status_polls_probe_8081_once(self):
         for _ in range(100):
-            body = self.client.get("/api/status").json()
+            self.client.get("/api/status")
+        body = self.refreshed()
         self.assertEqual(srv._probe_kernel_llama_8081.call_count, 1)
         self.assertEqual(body["loaded_model_ids"], ["qwen38-huihui-v2"])
 
-    def test_probe_goes_stale_after_ttl(self):
+    def test_a_stale_probe_is_shown_once_more_and_renewed_behind_it(self):
         clock = FakeClock()
         with mock.patch.object(srv, "_mono", clock):
             self.client.get("/api/status")
+            self.assertTrue(self.refreshed()["llm_server"]["online"])
             clock.now += 2.1
             self.probe_alias = None
-            body = self.client.get("/api/status").json()
+            self.client.get("/api/status")
+            body = self.refreshed()
         self.assertEqual(body["loaded_model_ids"], [])
-        self.assertFalse(body["llm_server"]["online"])
+        self.assertEqual(body["llm_server"]["state"], "off")
 
     def test_load_and_unload_decisions_bypass_the_cache(self):
         self.client.get("/api/status")
@@ -1048,28 +1047,49 @@ class ProbeAndStatusCacheTest(BoundStatusTestCase):
         self.assertIsNone(srv._sync_kernel_8081_to_loaded_runtimes())
         self.assertEqual(self.client.get("/api/status").json()["loaded_model_ids"], [])
 
-    def test_concurrent_status_polls_probe_once(self):
+    def test_status_does_not_wait_for_a_probe_that_hangs(self):
+        srv._sync_kernel_8081_to_loaded_runtimes()
+        srv.reset_status_caches()
         gate = threading.Event()
-        real_fake = self.fake_probe
-
-        def slow_probe():
-            gate.wait(5)
-            return real_fake()
-
-        srv._probe_kernel_llama_8081.side_effect = slow_probe
-        results = []
-        threads = [threading.Thread(target=lambda: results.append(srv.get_status())) for _ in range(10)]
-        for t in threads:
-            t.start()
-        time.sleep(0.2)
-        gate.set()
-        for t in threads:
-            t.join(5)
-        self.assertEqual(len(results), 10)
+        self.addCleanup(gate.set)
+        srv._probe_kernel_llama_8081.reset_mock()
+        srv._probe_kernel_llama_8081.side_effect = lambda: gate.wait(20) and self.fake_probe()
+        for _ in range(40):  # the first one would hang here if it waited
+            self.assertTrue(self.client.get("/api/status").json()["llm_server"]["online"])
+        self.assertFalse(gate.is_set())
         self.assertEqual(srv._probe_kernel_llama_8081.call_count, 1)
 
+    def test_health_answers_while_every_thread_is_taken(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        taken = []
+
+        def slow_hardware():
+            taken.append(1)
+            gate.wait(20)
+            return dict(HARDWARE)
+
+        async def ask():
+            transport = httpx.ASGITransport(app=srv.create_app())
+            async with httpx.AsyncClient(transport=transport, base_url="http://vm",
+                                         headers={"Authorization": "Bearer " + TEST_TOKEN}) as client:
+                waiting = [asyncio.create_task(client.get("/api/status")) for _ in range(60)]
+                try:
+                    while len(taken) < 40:  # the size of the thread pool
+                        await asyncio.sleep(0.01)
+                    health = await asyncio.wait_for(client.get("/health"), 10)
+                    still_waiting = not any(t.done() for t in waiting)
+                finally:
+                    gate.set()
+                await asyncio.gather(*waiting)
+                return health.status_code, still_waiting
+
+        with mock.patch.object(srv, "get_hardware_snapshot", side_effect=slow_hardware):
+            self.assertEqual(asyncio.run(ask()), (200, True))
+
     def test_idle_countdown_and_progress_stay_live_while_inputs_are_cached(self):
-        self.client.get("/api/status")
+        self.fresh_status()
         srv.LAST_ACTIVE_TIME -= 120
         srv.TASK_STATE.update(progress=0.5, message="halfway")
         body = self.client.get("/api/status").json()
@@ -1551,10 +1571,12 @@ class LoadApiTokenTest(unittest.TestCase):
         order = []
         with mock.patch.object(srv, "load_api_token", side_effect=lambda: order.append("token")), \
                 mock.patch.object(srv, "install_console_mirror"), \
+                mock.patch.object(srv, "_USE", mock.Mock(start=lambda uptime: order.append("use"))), \
+                mock.patch.object(srv, "load_what_the_wake_asked_for", lambda: order.append("load")), \
                 mock.patch.object(srv.threading, "Thread"), \
                 mock.patch.dict(sys.modules, {"uvicorn": mock.Mock(run=lambda *a, **k: order.append("serve"))}):
             srv.main()
-        self.assertEqual(order, ["token", "serve"])
+        self.assertEqual(order, ["token", "use", "load", "serve"])
 
 
 class RunnerRegistryTest(BoundStatusTestCase):
@@ -1568,24 +1590,24 @@ class RunnerRegistryTest(BoundStatusTestCase):
     def test_aliases_come_from_the_file(self):
         self.assertEqual(srv.runner_alias_to_id(), ALIAS_TO_SLUG)
         for slug, alias in SHIPPED_ALIASES.items():
-            self.assertEqual(self.probe(alias)["model_id"], slug)
+            self.assertEqual(self.probe(alias).model_id, slug)
             srv.reset_status_caches()
 
     def test_a_model_the_user_added_is_found_by_its_alias(self):
         self.write_models({**SHIPPED_ALIASES, "my-70b": "My-70B-Q5"}, names={"gemma4-31b": "Gemma-4-31B (Q8_0)"})
         got = self.probe("My-70B-Q5")
-        self.assertEqual((got["model_id"], got["served_alias"]), ("my-70b", "My-70B-Q5"))
+        self.assertEqual((got.model_id, got.served_alias), ("my-70b", "My-70B-Q5"))
         self.assertEqual(srv.model_display_name("my-70b"), "My-70B-Q5")  # the entry has no name: alias
         self.assertEqual(srv.model_display_name("gemma4-31b"), "Gemma-4-31B (Q8_0)")  # the entry's own name
 
     def test_an_unknown_alias_is_not_guessed_and_not_taken_for_running(self):
         got = self.probe("Totally-Other-Model")
-        self.assertEqual((got["model_id"], got["served_alias"]), ("", "Totally-Other-Model"))
-        self.assertIn("Totally-Other-Model", got["mode_label"])
+        self.assertEqual((got.model_id, got.served_alias), ("", "Totally-Other-Model"))
+        self.assertIn("Totally-Other-Model", got.mode_label)
 
     def test_unknown_alias_in_status_shows_the_alias_and_no_known_model(self):
         self.probe_alias = "Totally-Other-Model"
-        body = self.client.get("/api/status").json()
+        body = self.fresh_status()
         self.assertEqual(body["llm_server"]["model_id"], "")
         self.assertEqual(body["llm_server"]["alias"], "Totally-Other-Model")
         self.assertEqual(body["loaded_model_ids"], ["Totally-Other-Model"])
@@ -1605,7 +1627,7 @@ class RunnerRegistryTest(BoundStatusTestCase):
         os.remove(self.models_path)
         srv.reset_status_caches()
         self.assertEqual(srv.runner_alias_to_id(), {})
-        self.assertEqual(self.probe(HUIHUI_ALIAS)["model_id"], "")
+        self.assertEqual(self.probe(HUIHUI_ALIAS).model_id, "")
 
     def test_unreadable_or_odd_runners_files_do_not_raise(self):
         cases = (("not json", {}), ("[]", {}), ('{"a": 1, "b": {"alias": 7}, "c": {"alias": ""}}', {"7": "b"}))
@@ -1652,7 +1674,8 @@ class IdleWatchdogCadenceTest(unittest.TestCase):
                 mock.patch.object(srv, "_ping_local_colab_jupyter", lambda force=False: None), \
                 mock.patch.object(srv, "IDLE_TIMEOUT_MINUTES", 30), \
                 mock.patch.object(srv, "LAST_ACTIVE_TIME", time.time()), \
-                mock.patch.dict(srv.LLM_8081_STATE, {"online": True}), \
+                mock.patch.object(srv, "_probe_kernel_llama_8081", lambda: srv.Probe(srv.Answer.READY, "m")), \
+                mock.patch.object(srv, "_USE", mock.Mock()), \
                 mock.patch.dict(srv.TASK_STATE, {"is_downloading": False, "is_loading_vram": False}):
             with self.assertRaises(StopIteration):
                 srv._idle_watchdog_loop()
@@ -1675,6 +1698,906 @@ class McpBridgeConfiguredTests(unittest.TestCase):
             self.assertIn(key, st)
         with mock.patch.object(srv, "_kernel_mcp_target", return_value=("100.64.0.1", 3426, 1055)):
             self.assertIs(srv.get_mcp_bridge_status()["configured"], True)
+
+
+class FakeLlama:
+    """A real HTTP server in the place of :8081. `mode` is how it behaves; `asked` is every request."""
+
+    def __init__(self, mode="ready", alias=HUIHUI_ALIAS):
+        self.mode, self.alias, self.asked = mode, alias, []
+        self.slots = [{"id": 0, "n_ctx": 262144, "is_processing": False, "id_task": 1, "n_past": 10}]
+        self.hung = threading.Event()
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/_serve/"):  # what a boot script does here instead of starting a model
+                    fake.alias, fake.mode = self.path.rsplit("/", 1)[1], "ready"
+                    return self.answer(200, {})
+                fake.asked.append((self.command, self.path))
+                if fake.mode == "hang":
+                    fake.hung.wait(20)
+                elif fake.mode == "loading":
+                    self.answer(503, {"error": {"message": "Loading model"}})
+                elif fake.mode != "down":  # down: the connection just ends
+                    self.answer(200, {"/health": {"status": "ok", "loaded": fake.mode != "unloaded"},
+                                      "/v1/models": {"data": [{"id": fake.alias}]},
+                                      "/slots": fake.slots}.get(self.path, {}))
+
+            do_POST = do_GET
+
+            def answer(self, code, body):
+                raw = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+
+    def open(self, url, timeout=None):  # as the server's opener for :8081
+        return self.direct.open(url.replace(":8081/", ":%d/" % self.port), timeout=timeout)
+
+    def close(self):
+        self.hung.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class LiveLlmTestCase(BoundStatusTestCase):
+    """The real probe against a real HTTP server; processes are entries of a made-up /proc."""
+
+    def setUp(self):
+        super().setUp()
+        srv._probe_kernel_llama_8081.side_effect = _REAL_PROBE
+        self.llama = FakeLlama()
+        self.addCleanup(self.llama.close)
+        for name, value in (("_local_opener", lambda: self.llama), ("HEALTH_TIMEOUT_S", 0.15), ("SLOTS_TIMEOUT_S", 0.15)):
+            self.patch(srv, name, value)
+
+    def patch(self, target, name, value, **kw):
+        p = mock.patch.object(target, name, value, **kw)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def add_process(self, pid, *argv, group=1, state="S"):
+        folder = os.path.join(srv.PROC_DIR, str(pid))
+        os.makedirs(folder)
+        with open(os.path.join(folder, "stat"), "w", newline="\n") as f:
+            f.write(f"{pid} (a (b) c) {state} 1 {group} {group} 0 -1\n")
+        with open(os.path.join(folder, "cmdline"), "wb") as f:
+            f.write("\0".join(argv).encode() + b"\0")
+
+    def remove_process(self, pid):
+        folder = os.path.join(srv.PROC_DIR, str(pid))
+        for name in os.listdir(folder):
+            os.remove(os.path.join(folder, name))
+        os.rmdir(folder)
+
+    def llm(self):
+        return self.fresh_status()["llm_server"]
+
+    def until(self, what, seconds=10):
+        deadline = time.monotonic() + seconds
+        while not what():
+            self.assertLess(time.monotonic(), deadline, "waited in vain")
+            _REAL_SLEEP(0.01)
+
+
+class LlmStateTest(LiveLlmTestCase):
+    def test_each_answer_of_8081_is_one_state(self):
+        for mode, state in (("ready", "ready"), ("loading", "starting"), ("unloaded", "off"), ("down", "off"), ("ready", "ready")):
+            self.llama.mode = mode
+            llm = self.llm()
+            self.assertEqual((llm["state"], llm["online"]), (state, state == "ready"), mode)
+            self.assertEqual(self.client.get("/health").json()["llm_online"], state == "ready")
+            self.assertEqual(llm["model_id"], "qwen38-huihui-v2" if state == "ready" else "")
+        self.assertEqual(json.loads(json.dumps(llm))["state"], "ready")
+
+    def test_nobody_listening_is_off(self):
+        self.llama.port = free_port()
+        self.assertEqual(self.llm()["state"], "off")
+
+    def test_a_load_is_starting_whatever_8081_says(self):
+        for mode in ("ready", "unloaded", "down"):
+            self.llama.mode = mode
+            with mock.patch.dict(srv.TASK_STATE, {"is_loading_vram": True}):
+                llm = self.llm()
+            self.assertEqual((llm["state"], llm["online"]), ("starting", False), mode)
+
+    def test_silent_for_30_seconds_with_its_processes_there_is_stuck(self):
+        clock = FakeClock()
+        self.patch(srv, "_mono", clock)
+        self.add_process(500, "/x/llama-server", "--port", "8081")
+        self.assertEqual(self.llm()["state"], "ready")
+        self.llama.mode = "hang"
+        for later, state in ((0, "ready"), (29, "ready"), (1, "stuck")):
+            clock.now += later
+            body = self.fresh_status()
+            self.assertEqual((body["llm_server"]["state"], body["llm_server"]["online"]), (state, state == "ready"))
+            self.assertEqual(body["llm_server"]["model_id"], "qwen38-huihui-v2")  # which one hangs
+            self.assertEqual(body["loaded_model_ids"], ["qwen38-huihui-v2"])
+        self.llama.mode = "ready"
+        self.assertEqual(self.llm()["state"], "ready")
+
+    def test_one_answer_in_between_starts_the_30_seconds_anew(self):
+        clock = FakeClock()
+        self.patch(srv, "_mono", clock)
+        self.add_process(500, "/x/llama-server", "--port", "8081")
+        for mode, later, state in (("hang", 0, "starting"), ("loading", 20, "starting"), ("hang", 5, "starting"),
+                                   ("hang", 29, "starting"), ("hang", 1, "stuck")):
+            self.llama.mode = mode
+            clock.now += later
+            self.assertEqual(self.llm()["state"], state)
+
+    def test_silence_without_a_process_is_off(self):
+        self.llama.mode = "hang"
+        self.add_process(500, "/x/llama-server", "--port", "8081", state="Z")
+        self.add_process(501, "python", "-u", "/content/colab_yoga_server.py")
+        self.assertEqual(self.llm()["state"], "off")
+
+    def test_the_recorded_process_group_counts_whatever_its_name(self):
+        self.patch(os, "getpgrp", lambda: 7, create=True)
+        with open(srv.LLM_PGID_FILE, "w") as f:
+            f.write("600")
+        self.add_process(601, "some-engine", group=600)
+        self.add_process(602, "other", group=602)
+        self.add_process(603, "/s/strata", "--pack", "/p")
+        self.add_process(604, "python3", "/s/serve/server.py", "--port", "8081")
+        self.add_process(605, "/x/llama-server", "--port", "9000")
+        self.assertEqual(sorted(srv._llm_8081_pids()), [601, 603, 604])
+
+    def test_stuck_is_no_use_of_the_machine_and_nothing_ever_asks_for_inference(self):
+        clock, ticks = FakeClock(), []
+        self.patch(srv, "_mono", clock)
+        self.add_process(500, "/x/llama-server", "--port", "8081")
+        self.fresh_status()
+        srv._sample_llama_8081_slots()
+        self.llama.mode = "hang"
+        srv._USE.start(0)
+        srv.LAST_ACTIVE_TIME = began = time.time() - 60
+
+        def tick(seconds):
+            clock.now += seconds
+            ticks.append(srv.llm_state().value)
+            if len(ticks) > 9:
+                raise StopIteration
+
+        with mock.patch.object(srv.time, "sleep", tick), self.assertRaises(StopIteration):
+            srv._idle_watchdog_loop()
+        self.assertNotIn("starting", ticks)
+        self.assertEqual((ticks[0], ticks[-1]), ("ready", "stuck"))  # noticed with no console asking
+        self.assertEqual(srv.LAST_ACTIVE_TIME, began)
+        self.assertEqual(srv._USE.snapshot(), {"busy_s": 0, "loading_s": 0, "idle_s": 45})
+        self.assertLessEqual(set(self.llama.asked), {("GET", p) for p in ("/health", "/v1/models", "/slots", "/v1/status")})
+
+
+class WatchdogTest(LiveLlmTestCase):
+    def test_two_silences_far_apart_are_no_long_one(self):
+        # A console's status call meets each; in between only the watchdog looks, and all is well.
+        clock, states = FakeClock(), []
+        self.patch(srv, "_mono", clock)
+        self.add_process(500, "/x/llama-server", "--port", "8081")
+        self.fresh_status()
+
+        def tick(seconds):
+            clock.now += seconds
+            if len(states) in (1, 20):  # 95 s apart
+                self.llama.mode = "hang"
+                self.client.get("/api/status")
+                self.until(lambda: not srv._PROBE_CELL._refreshing)
+                self.llama.mode = "ready"
+            states.append(srv.llm_state().value)
+            if len(states) > 22:
+                raise StopIteration
+
+        with mock.patch.object(srv.time, "sleep", tick), self.assertRaises(StopIteration):
+            srv._idle_watchdog_loop()
+        self.assertEqual(set(states), {"ready"})
+
+    def run_loop(self, *samples, seconds=5):
+        """The loop over these samples (an exception is raised); then the machine is idle and released."""
+        clock, left, out = FakeClock(), list(samples), io.StringIO()
+
+        def sample():
+            got = left.pop(0)
+            if isinstance(got, Exception):
+                raise got
+            return got
+
+        def sleep(_):
+            clock.now += seconds
+            if not left:
+                srv.LAST_ACTIVE_TIME = 0.0
+                left.append(False)
+
+        disconnect = mock.Mock(return_value=(True, "bye"))
+        with mock.patch.object(srv, "_mono", clock), mock.patch.object(srv.time, "sleep", sleep), \
+                mock.patch.object(srv, "_sample_llama_8081_slots", sample), \
+                mock.patch.object(srv, "disconnect_colab_runtime", disconnect), contextlib.redirect_stdout(out):
+            srv._USE.start(0)
+            srv._idle_watchdog_loop()  # returns: a release ends it
+        self.assertEqual(disconnect.call_count, 1)
+        return out.getvalue()
+
+    def test_an_error_costs_one_round_and_is_logged_once(self):
+        said = self.run_loop(*[RuntimeError("no luck")] * 4, True, False)
+        self.assertEqual(said.count("Traceback"), 1)
+        self.assertIn("RuntimeError: no luck", said)
+        self.assertEqual(srv._USE.snapshot()["busy_s"], 25)  # the round after the errors counted
+
+    def test_the_same_error_is_logged_again_after_a_while_and_another_at_once(self):
+        said = self.run_loop(*[RuntimeError("no luck")] * 5, seconds=300)
+        self.assertEqual(said.count("Traceback"), 3)  # at 5, 15 and 25 min
+        said = self.run_loop(RuntimeError("a"), KeyError("b"), RuntimeError("a"))
+        self.assertEqual(said.count("Traceback"), 2)
+
+    def test_a_chat_counts_although_no_thread_can_start_for_the_heartbeat(self):
+        srv.LAST_ACTIVE_TIME = 0.0
+        touched = []
+        srv._ping_local_colab_jupyter.side_effect = lambda force: touched.append(srv.LAST_ACTIVE_TIME) or (_ for _ in ()).throw(
+            RuntimeError("can't start new thread"))
+        self.run_loop(True, True)
+        self.assertGreater(min(touched[:2]), 0)
+
+
+class UseMeterTest(BoundStatusTestCase):
+    def setUp(self):
+        super().setUp()
+        self.clock = FakeClock()
+        p = mock.patch.object(srv, "_mono", self.clock)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def on_file(self):
+        with open(srv.USE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_the_time_before_the_first_count_is_loading(self):
+        srv._USE.start(400)
+        self.assertEqual(self.on_file(), {"busy_s": 0, "loading_s": 400, "idle_s": 0})
+        self.assertEqual(self.client.get("/api/status").json()["use"], self.on_file())
+        self.assertNotIn("use", self.client.get("/health").json())
+
+    def test_real_intervals_count_and_a_late_one_for_30_seconds_at_most(self):
+        srv._USE.start(0)
+        for key, seconds in (("busy_s", 5.5), ("busy_s", 7.5), ("idle_s", 6), ("loading_s", 300), ("idle_s", 30)):
+            self.clock.now += seconds
+            srv._USE.count(key)
+        self.assertEqual(srv._USE.snapshot(), {"busy_s": 13, "loading_s": 30, "idle_s": 36})
+
+    def test_written_when_the_kind_changes_and_else_every_30_seconds(self):
+        srv._USE.start(0)
+        with mock.patch.object(srv, "write_json", wraps=srv.write_json) as write:
+            for _ in range(13):
+                self.clock.now += 5
+                srv._USE.count("idle_s")
+            self.assertEqual(write.call_count, 3)  # after 5, 35 and 65 s
+            self.clock.now += 5
+            srv._USE.count("busy_s")
+            self.assertEqual(write.call_count, 4)
+        self.assertEqual(self.on_file(), {"busy_s": 5, "loading_s": 0, "idle_s": 65})
+        self.assertEqual([n for n in os.listdir(os.path.dirname(srv.USE_FILE)) if n.endswith(".tmp")], [])
+
+    def test_a_server_started_anew_goes_on_and_adds_no_uptime(self):
+        srv.write_json(srv.USE_FILE, {"busy_s": 10, "loading_s": 20, "idle_s": 30})
+        srv._USE.start(9999)
+        self.clock.now += 5
+        srv._USE.count("busy_s")
+        self.assertEqual(self.on_file(), {"busy_s": 15, "loading_s": 20, "idle_s": 30})
+
+    def test_a_broken_file_starts_over_and_says_so_once(self):
+        for text in ("", "{", "[]", '{"busy_s": 1}', '{"busy_s": -1, "loading_s": 0, "idle_s": 0}',
+                     '{"busy_s": 1.5, "loading_s": 0, "idle_s": 0}', '{"busy_s": true, "loading_s": 0, "idle_s": 0}'):
+            with open(srv.USE_FILE, "w", encoding="utf-8") as f:
+                f.write(text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                srv._USE.start(60)
+            self.assertEqual(len(out.getvalue().splitlines()), 1, text)
+            self.assertEqual(self.on_file(), {"busy_s": 0, "loading_s": 60, "idle_s": 0}, text)
+
+    def test_loading_comes_before_inference_before_idle(self):
+        kinds = iter(((True, True), (True, False), (False, True), (False, False)))  # loading, inference
+
+        def sample():
+            loading, active = next(kinds)
+            srv.TASK_STATE["is_loading_vram"] = loading
+            return active
+
+        left = [5]
+
+        def tick(seconds):
+            left[0] -= 1
+            if not left[0]:
+                raise StopIteration
+            self.clock.now += seconds
+
+        srv._USE.start(0)
+        with mock.patch.object(srv.time, "sleep", tick), mock.patch.object(srv, "_sample_llama_8081_slots", sample), \
+                self.assertRaises(StopIteration):
+            srv._idle_watchdog_loop()
+        self.assertEqual(srv._USE.snapshot(), {"busy_s": 5, "loading_s": 10, "idle_s": 5})
+
+
+class StopServerTest(LiveLlmTestCase):
+    """_kill_llama_8081 returns when the processes are gone, not after a fixed time."""
+
+    def setUp(self):
+        super().setUp()
+        self.killed = []
+        self.patch(subprocess, "run", lambda cmd, **kw: self.killed.append(cmd))
+        self.patch(srv.signal, "SIGKILL", 9, create=True)
+        self.add_process(500, "/x/llama-server", "--port", "8081")
+
+    def test_waits_until_the_process_has_ended(self):
+        threading.Timer(0.3, self.remove_process, (500,)).start()
+        with mock.patch.object(os, "kill") as kill:
+            srv._kill_llama_8081()
+        self.assertEqual(srv._llm_8081_pids(), [])
+        kill.assert_not_called()
+        self.assertEqual([cmd[0] for cmd in self.killed], ["pkill"] * 3)
+
+    def test_kills_what_does_not_end_by_itself(self):
+        self.patch(srv, "LLM_STOP_WAIT_S", 0.1)
+        with mock.patch.object(os, "kill", side_effect=lambda pid, sig: self.remove_process(pid)) as kill:
+            srv._kill_llama_8081()
+        self.assertEqual(kill.call_args_list, [mock.call(500, 9)])
+
+    def test_unload_stops_one_that_does_not_answer(self):
+        self.llama.mode = "hang"
+        self.patch(srv, "_kill_llama_8081", mock.Mock(side_effect=lambda: self.remove_process(500)))
+        body = self.client.post("/api/unload_model", json={}).json()
+        self.assertIn("已停止", body["task_message"])
+        self.assertEqual((body["llm_server"]["state"], srv._llm_8081_pids()), ("off", []))
+
+
+class BootTestCase(LiveLlmTestCase):
+    """Loads with real boot scripts, as processes of their own."""
+
+    A, B = "qwen38-huihui-v2", "gemma4-31b"
+    SERVE = "import os, sys, time, urllib.request as u\nu.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:%d/_serve/%s')\n"
+    BANNER = "print('总启动耗时： 1.0s')\n"
+
+    def setUp(self):
+        super().setUp()
+        self.llama.mode = "down"
+        self.disk = tempfile.TemporaryDirectory()
+        self.addCleanup(self.disk.cleanup)
+        self.runners = {slug: {"slug": slug, "alias": alias, "root_dir": self.path(slug), "code": self.SERVE % (self.llama.port, alias) + self.BANNER,
+                               "files": [{"name": "Q4/" + slug + ".gguf", "local_subdir": "Q4", "size": 1000}]}
+                        for slug, alias in SHIPPED_ALIASES.items()}
+        self.save_runners()
+        self.killed = 0
+        self.patch(srv, "_kill_llama_8081", self.stop_server)
+        self.patch(srv, "RAM_DISKS", (self.path("shm"), self.path("colab")))
+        self.addCleanup(self.stop_all)
+
+    def stop_all(self):
+        srv._cancel_load()
+        srv._stop_finishing_script()
+        self.until(lambda: not srv._LOAD_LOCK.locked())
+
+    def stop_server(self):
+        self.killed += 1
+        self.llama.mode = "down"
+
+    def path(self, *parts):
+        return os.path.join(self.disk.name, *parts)
+
+    def save_runners(self):
+        with open(self.models_path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(self.runners, f)
+
+    def load(self, slug):
+        return self.client.post("/api/load_model", json={"model_id": slug}).json()
+
+    def loaded(self, slug):
+        self.load(slug)
+        self.until(lambda: not srv.TASK_STATE["is_loading_vram"])
+        self.assertEqual(self.client.get("/api/status").json()["loaded_model_ids"], [slug], srv.TASK_STATE["message"])
+
+
+class DeadScriptTest(BootTestCase):
+    """The boot script dies while a child of its group, as the download pool is, holds its output."""
+
+    def setUp(self):
+        super().setUp()
+        self.note = self.path("child.pid")
+        child = f"import os, time; open({self.note!r}, 'w').write(str(os.getpid())); print('pool', flush=True); time.sleep(60)"
+        self.runners[self.A]["code"] = f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {child!r}], stdout=sys.stdout)\nsys.exit(1)"
+        self.save_runners()
+        if os.name == "nt":  # no process groups: the one member left is found by its note
+            self.patch(os, "killpg", lambda pgid, sig: self.end_child(), create=True)
+        self.addCleanup(self.end_child)
+        self.load(self.A)
+        self.until(lambda: srv.TASK_STATE["message"] == "pool" and srv._RUNNER["proc"].poll() is not None)
+        self.assertTrue(srv.TASK_STATE["is_loading_vram"])
+
+    def end_child(self):
+        with contextlib.suppress(OSError):
+            with open(self.note) as f:
+                os.kill(int(f.read()), srv.signal.SIGTERM)
+
+    def test_a_cancel_reaches_what_it_left(self):
+        with mock.patch.object(srv, "LOAD_STOP_WAIT_S", 3, create=True):
+            body = self.client.post("/api/unload_model", json={}).json()
+        self.assertFalse(body["is_loading_vram"])
+        self.loaded(self.B)
+
+    def test_nobody_has_to_cancel_for_the_load_to_end(self):
+        with mock.patch.object(srv.time, "sleep", mock.Mock(side_effect=[None, StopIteration])), \
+                self.assertRaises(StopIteration):
+            srv._idle_watchdog_loop()
+        self.until(lambda: not srv.TASK_STATE["is_loading_vram"], seconds=3)
+        self.assertIn("exit=1", srv.TASK_STATE["message"])
+
+
+class FinishingScriptTest(BootTestCase):
+    """A boot script may go on for a while after its banner: warm-up, giving back the RAM disk."""
+
+    def finishing(self, slug, after=""):
+        """The script of slug, going on after its banner until the gate file is there."""
+        gate = self.path(slug + ".gate")
+        self.runners[slug]["code"] += f"\nwhile not os.path.exists({gate!r}): time.sleep(0.01)\nprint('收尾完了')\n{after}"
+        self.save_runners()
+        return gate
+
+    def said(self, out, text):
+        return lambda: text in out.getvalue()
+
+    def test_loaded_at_the_banner_and_read_on_to_the_end(self):
+        gate, out = self.finishing(self.A), io.StringIO()
+        ensured = []
+        self.patch(srv, "_ensure_mcp_bridge", lambda: ensured.append(srv._RUNNER["finishing"]))
+        with contextlib.redirect_stdout(out):
+            self.loaded(self.A)
+            script = srv._RUNNER["finishing"]
+            self.assertIsNone(script.poll())
+            self.assertIn("已装载", srv.TASK_STATE["message"])
+            self.assertEqual(srv.TASK_STATE["progress"], 1.0)
+            open(gate, "w").close()
+            self.until(self.said(out, "收尾完了"))
+            self.until(lambda: len(ensured) == 2)  # again once the script's own forwarder is gone
+        self.assertEqual(script.poll(), 0)
+        self.assertIsNone(ensured[1])
+        self.assertIn("已装载", srv.TASK_STATE["message"])
+
+    def test_an_error_while_finishing_is_logged_and_fails_nothing(self):
+        gate, out = self.finishing(self.A, after="sys.exit(3)"), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.loaded(self.A)
+            open(gate, "w").close()
+            self.until(self.said(out, "exit=3"))
+        self.assertIn("已装载", srv.TASK_STATE["message"])
+        self.assertEqual(self.llm()["state"], "ready")
+
+    def test_a_banner_without_a_server_waits_for_it_or_fails(self):
+        self.runners[self.A]["code"] = self.BANNER + self.SERVE % (self.llama.port, HUIHUI_ALIAS) + "sys.exit(4)"
+        self.runners[self.B]["code"] = self.BANNER + "import sys; sys.exit(5)"
+        self.save_runners()
+        self.loaded(self.A)
+        self.assertIn("已装载", srv.TASK_STATE["message"])
+        ok, msg = srv._run_kernel_llm_boot(self.B)
+        self.assertFalse(ok)
+        self.assertIn("exit=5", msg)
+
+    def test_a_switch_ends_the_finishing_script_before_the_old_server(self):
+        self.finishing(self.A)
+        out, order = io.StringIO(), []
+        with contextlib.redirect_stdout(out):
+            self.loaded(self.A)
+            script = srv._RUNNER["finishing"]
+            self.patch(srv, "_kill_llama_8081", lambda: (order.append(script.poll()), self.stop_server()))
+            self.loaded(self.B)
+        self.assertEqual(len(order), 1)
+        self.assertIsNotNone(order[0])  # it had ended when the server was stopped
+        self.assertNotIn("收尾时出错", out.getvalue())
+
+    def test_loading_the_same_model_again_leaves_it_finishing(self):
+        self.finishing(self.A)
+        self.loaded(self.A)
+        script = srv._RUNNER["finishing"]
+        self.loaded(self.A)
+        self.assertIs(srv._RUNNER["finishing"], script)
+        self.assertIsNone(script.poll())
+        self.assertEqual(self.killed, 0)
+
+    def test_unload_ends_it_but_not_for_another_model(self):
+        self.finishing(self.A)
+        self.loaded(self.A)
+        script = srv._RUNNER["finishing"]
+        self.client.post("/api/unload_model", json={"model_id": self.B})
+        self.assertIsNone(script.poll())
+        body = self.client.post("/api/unload_model", json={"model_id": self.A}).json()
+        self.assertIsNotNone(script.poll())
+        self.assertEqual((body["llm_server"]["state"], body["loaded_model_ids"]), ("off", []))
+
+
+class CancelLoadTest(BootTestCase):
+    def test_a_cancelled_load_leaves_the_lock_free_for_the_next(self):
+        self.runners[self.A]["code"] = "import time\nprint('下载中', flush=True)\ntime.sleep(60)"
+        self.save_runners()
+        self.load(self.A)
+        self.until(lambda: srv.TASK_STATE["message"] == "下载中")
+        body = self.client.post("/api/unload_model", json={"model_id": self.A}).json()
+        self.assertFalse(body["is_loading_vram"])
+        self.assertIn("已停止", body["task_message"])
+        self.loaded(self.B)  # at once, and not cancelled with it
+
+    def test_a_cancel_before_the_script_has_started_counts(self):
+        reached, gate = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+        self.patch(srv, "_make_room_for", lambda *a: (reached.set(), gate.wait(10)))
+        self.load(self.A)
+        self.assertTrue(reached.wait(5))
+        unload = threading.Thread(target=srv.unload_model)
+        unload.start()
+        self.until(lambda: srv._RUNNER["cancelled"])
+        gate.set()
+        unload.join(10)
+        self.assertNotIn(("GET", "/v1/models"), self.llama.asked)  # the script would have made it serve
+        self.assertEqual(self.llama.mode, "down")
+        self.assertFalse(srv._RUNNER["cancelled"])
+
+    def test_an_unload_does_not_call_stopped_what_still_goes_on(self):
+        reached, gate = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+        real = srv._make_room_for
+        self.patch(srv, "_make_room_for", lambda *a: (reached.set(), gate.wait(20), real(*a)))
+        self.patch(srv, "LOAD_STOP_WAIT_S", 0.1, create=True)
+        self.load(self.A)
+        self.assertTrue(reached.wait(5))
+        body = self.client.post("/api/unload_model", json={}).json()
+        self.assertTrue(body["is_loading_vram"])
+        self.assertIn("正在停止", body["task_message"])
+        self.assertNotIn("已停止", body["task_message"])
+        refused = self.client.post("/api/load_model", json={"model_id": self.B})  # never dropped without a word
+        self.assertEqual((refused.status_code, refused.json()["ok"]), (409, False))
+        gate.set()
+        self.until(lambda: not srv.TASK_STATE["is_loading_vram"])
+        self.assertIn("已取消", srv.TASK_STATE["message"])
+        self.loaded(self.B)
+
+    def test_a_cancel_stops_the_clearing_of_the_disk_between_two_files(self):
+        folder = self.path("gone")  # a model that left the list
+        os.makedirs(folder)
+        for i in range(5):
+            open(os.path.join(folder, str(i)), "w").close()
+        srv.write_json(srv.MODELS_FILE, {"gone": {"root": folder, "used": 1}})
+        self.addCleanup(srv._RUNNER.update, cancelled=False)
+        for name in ("remove", "unlink"):  # one delete, then the cancel
+            real = getattr(os, name)
+            self.patch(os, name, lambda path, *a, real=real, **kw: (real(path, *a, **kw), srv._RUNNER.update(cancelled=True))[0])
+        ok, msg = srv._run_kernel_llm_boot(self.B)
+        self.assertFalse(ok)
+        self.assertIn("已取消", msg)
+        self.assertEqual(len(os.listdir(folder)) if os.path.isdir(folder) else 0, 4)
+        self.assertIn("gone", srv._read_models_on_disk())  # and the next load finds the rest
+
+    def test_a_load_after_an_unload_is_not_killed_by_it(self):
+        self.loaded(self.A)
+        reached, gate = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+
+        def slow_stop():
+            if not reached.is_set():  # the unload; a load stops the old model at once
+                reached.set()
+                gate.wait(20)
+            self.stop_server()
+
+        self.patch(srv, "_kill_llama_8081", slow_stop)
+        unload = threading.Thread(target=srv.unload_model)
+        unload.start()
+        self.assertTrue(reached.wait(5))
+        load = threading.Thread(target=self.load, args=(self.B,))
+        load.start()
+        deadline = time.monotonic() + 1  # long enough for B to serve, if nothing held it back
+        while time.monotonic() < deadline and self.llama.alias != SHIPPED_ALIASES[self.B]:
+            time.sleep(0.01)
+        gate.set()
+        unload.join(10)
+        load.join(10)
+        self.until(lambda: not srv.TASK_STATE["is_loading_vram"])
+        self.assertEqual((self.llama.mode, self.llama.alias), ("ready", SHIPPED_ALIASES[self.B]))
+        self.assertIn("已装载", srv.TASK_STATE["message"])
+
+    def test_an_unload_that_lasts_holds_up_a_load_for_a_while_and_nothing_else(self):
+        self.patch(srv, "CONTROL_WAIT_S", 0.05)
+        began = srv.LAST_ACTIVE_TIME
+        with srv._CONTROL_LOCK:
+            refused = self.client.post("/api/load_model", json={"model_id": self.B})
+            self.assertEqual((refused.status_code, refused.json()["ok"]), (409, False))
+            self.assertEqual(self.client.get("/health").status_code, 200)
+            self.assertEqual(self.client.get("/api/status").status_code, 200)
+            srv.TASK_STATE["is_downloading"] = True
+            self.assertFalse(srv._watchdog_tick(1))
+            srv.TASK_STATE["is_downloading"] = False
+        self.assertGreater(srv.LAST_ACTIVE_TIME, began)
+        self.assertFalse(srv._LOAD_LOCK.locked())
+        self.loaded(self.B)
+
+    def test_a_thread_that_cannot_start_leaves_nothing_locked(self):
+        cell = srv._TTLCell(1.0)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaisesRegex(RuntimeError, "new thread"):
+                srv.begin_model_load(self.A, "")
+            with self.assertRaisesRegex(RuntimeError, "new thread"):
+                cell.refresh_soon(lambda: 1)
+        self.assertFalse(srv.TASK_STATE["is_downloading"] or srv.TASK_STATE["is_loading_vram"])
+        self.assertFalse(srv._LOAD_LOCK.locked())
+        self.assertFalse(cell._refreshing)
+        self.loaded(self.A)
+
+    def test_a_script_that_ignores_the_signal_is_killed_with_its_children(self):
+        if os.name == "nt":
+            self.skipTest("process groups are POSIX")
+        child = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('on', flush=True); time.sleep(60)"
+        proc = subprocess.Popen([sys.executable, "-c", "import subprocess, sys\nsubprocess.run([sys.executable, '-c', %r])" % child],
+                                stdout=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(proc.stdout.close)
+        self.assertEqual(proc.stdout.readline(), b"on\n")
+        srv._stop_script(proc)
+        self.assertEqual(proc.stdout.read(), b"")  # its end: nobody holds the pipe any more
+
+
+class KeptWeightsTest(BootTestCase):
+    """Other models' files stay while 30 GB remain beside what the target still downloads."""
+
+    C = "qwen38-27b-rvn"
+
+    def setUp(self):
+        super().setUp()
+        self.capacity = 10_000
+        self.unfinished = set()
+        self.patch(srv, "KEEP_FREE_BYTES", 3000)
+        self.patch(srv.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=self.capacity - self.used()))
+        self.patch(srv, "_read_disk_gb", lambda: (0.0, 0.0))
+        if os.name == "nt":  # no st_blocks: a file made full-size but not written is told apart by hand
+            real = srv._bytes_on_disk
+            self.patch(srv, "_bytes_on_disk", lambda path: 0 if path in self.unfinished and os.path.exists(path) else real(path))
+
+    def used(self):
+        return sum(os.path.getsize(os.path.join(d, n)) for slug in SHIPPED_ALIASES
+                   for d, _, names in os.walk(self.path(slug)) for n in names if os.path.join(d, n) not in self.unfinished)
+
+    def shard(self, slug):
+        return self.path(slug, "Q4", slug + ".gguf")
+
+    def download(self, slug, size=1000):
+        os.makedirs(os.path.dirname(self.shard(slug)), exist_ok=True)
+        with open(self.shard(slug), "wb") as f:
+            f.write(b"x" * size)
+            f.flush()
+            os.fsync(f.fileno())  # some file systems give a file its blocks only then
+
+    def cancelled_download(self, slug, size):
+        self.runners[slug]["files"][0]["size"] = size
+        self.save_runners()
+        os.makedirs(os.path.dirname(self.shard(slug)), exist_ok=True)
+        with open(self.shard(slug), "wb") as f:
+            f.truncate(size)
+        self.unfinished.add(self.shard(slug))
+
+    def kept(self):
+        return {slug for slug in SHIPPED_ALIASES if os.path.exists(self.shard(slug))}
+
+    def test_with_room_the_other_model_stays_on_disk_but_not_on_the_ram_disks(self):
+        self.loaded(self.A)
+        self.download(self.A)
+        os.makedirs(self.path(self.A, "llama-dist"))
+        for base in ("shm", "colab"):
+            for slug in (self.A, self.B):
+                os.makedirs(self.path(base, slug))
+        self.loaded(self.B)
+        self.assertEqual(self.kept(), {self.A})
+        self.assertEqual((os.listdir(self.path("shm")), os.listdir(self.path("colab"))), ([self.B], [self.B]))
+        self.assertTrue(os.path.isdir(self.path(self.B, "llama-dist")))  # the engine moves on
+        self.assertFalse(os.path.exists(self.path(self.A, "llama-dist")))
+
+    def test_the_least_recently_used_go_first_and_only_as_many_as_needed(self):
+        for slug in (self.A, self.B, self.C):
+            self.loaded(slug)
+            self.download(slug)
+        self.loaded(self.A)  # B is now the oldest
+        for capacity, kept in ((7000, {self.A, self.B, self.C}), (6000, {self.A, self.C}), (4000, set())):
+            self.capacity = capacity
+            srv._make_room_for("glm53-flash", self.runners, self.A)  # 1000 of its own to come
+            self.assertEqual(self.kept(), kept, capacity)
+
+    def test_the_model_that_served_until_now_was_used_last(self):
+        for slug in (self.A, self.B):
+            self.download(slug)
+        srv.write_json(srv.MODELS_FILE, {self.A: {"root": self.path(self.A), "used": 1}, self.B: {"root": self.path(self.B), "used": 2}})
+        self.capacity = 5000
+        srv._make_room_for(self.C, self.runners, self.A)
+        self.assertEqual(self.kept(), {self.A})
+
+    def test_what_the_target_has_already_needs_no_room(self):
+        for slug in (self.A, self.B):
+            self.download(slug)
+        self.capacity = 5000  # 3000 free
+        self.loaded(self.B)
+        self.assertEqual(self.kept(), {self.A, self.B})
+        os.remove(self.shard(self.B))
+        self.capacity = 4999  # 3999 free, 1000 to come
+        srv._make_room_for(self.B, self.runners, "")
+        self.assertEqual(self.kept(), set())
+
+    def test_the_file_of_a_cancelled_download_is_no_file(self):
+        # It has its full size from the start, by which alone the boot script tells it is there.
+        self.cancelled_download(self.B, size=1 << 20)
+        self.download(self.A)
+        self.capacity = 1000 + (1 << 20) + 2999
+        srv._make_room_for(self.B, self.runners, "")
+        self.assertEqual(self.kept(), set())
+
+    def test_another_model_keeps_no_unfinished_file(self):
+        self.cancelled_download(self.B, size=1 << 20)
+        self.download(self.A)
+        self.loaded(self.A)
+        self.assertEqual(self.kept(), {self.A})
+
+    def test_files_on_the_ram_disk_count_through_their_link(self):
+        copy = self.path("shm", self.B, self.B + ".gguf")
+        for slug in (self.A, self.B):
+            os.makedirs(self.path("shm", slug))
+        with open(copy, "wb") as f:
+            f.write(b"x" * 1000)
+            f.flush()
+            os.fsync(f.fileno())
+        os.makedirs(os.path.dirname(self.shard(self.B)))
+        try:
+            os.symlink(copy, self.shard(self.B))
+        except OSError:
+            self.skipTest("this Windows account may not make links")
+        self.assertEqual(srv._drop_unfinished_files(self.runners[self.B]), 0)
+        os.remove(copy)
+        self.assertEqual(srv._drop_unfinished_files(self.runners[self.B]), 1000)
+        self.assertFalse(os.path.lexists(self.shard(self.B)))
+
+    def test_a_model_off_the_list_goes_even_after_a_restart(self):
+        self.loaded(self.A)
+        self.download(self.A)
+        os.makedirs(self.path(self.A, "llama-dist"))
+        del self.runners[self.A]
+        self.save_runners()
+        self.loaded(self.B)  # nothing but the file on disk knows of A
+        self.assertFalse(os.path.exists(self.path(self.A)))
+        self.assertTrue(os.path.isdir(self.path(self.B, "llama-dist")))
+
+    def test_a_broken_record_costs_the_order_not_the_load(self):
+        for text in ("{", "[]", '{"a": {"root": 1}}'):
+            with open(srv.MODELS_FILE, "w") as f:
+                f.write(text)
+            self.assertEqual(srv._read_models_on_disk(), {}, text)
+        self.loaded(self.B)
+        self.assertEqual(list(srv._read_models_on_disk()), [self.B])
+
+
+class LoadAfterWakeTest(BootTestCase):
+    def wake_asks_for(self, text):
+        with open(srv.LOAD_FILE, "w", encoding="utf-8") as f:
+            f.write(text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            srv.load_what_the_wake_asked_for()
+        self.assertFalse(os.path.exists(srv.LOAD_FILE))
+        return out.getvalue()
+
+    def test_loads_it_once(self):
+        self.wake_asks_for(self.B + "\n")
+        self.until(lambda: not srv.TASK_STATE["is_loading_vram"])
+        self.assertEqual(self.client.get("/api/status").json()["loaded_model_ids"], [self.B])
+        with mock.patch.object(srv, "begin_model_load") as load:
+            srv.load_what_the_wake_asked_for()  # a server started anew
+        load.assert_not_called()
+
+    def test_what_is_not_on_the_list_is_logged_and_not_loaded(self):
+        with mock.patch.object(srv, "begin_model_load") as load:
+            self.assertIn("nope", self.wake_asks_for("nope"))
+            self.assertIn("''", self.wake_asks_for(""))
+            os.remove(self.models_path)
+            self.assertIn("没有加载", self.wake_asks_for(self.B))
+        load.assert_not_called()
+
+
+class McpBridgeStartTest(LiveLlmTestCase):
+    def test_no_load_waits_for_the_forwarder(self):
+        gate, done = threading.Event(), []
+        self.addCleanup(gate.set)
+        self.patch(srv, "_ensure_mcp_bridge", lambda: (gate.wait(5), done.append(1)))
+        self.assertTrue(srv._run_kernel_llm_boot("qwen38-huihui-v2")[0])  # served already
+        self.assertEqual(done, [])
+        gate.set()
+        self.until(lambda: done)
+
+
+class TunnelRetryTest(unittest.TestCase):
+    def test_backs_off_from_one_second_to_fifteen(self):
+        answers = iter([OSError("no")] * 6 + ["http://abc.gradio.live"])
+
+        def setup_tunnel(local_host, local_port, share_token):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        gradio = types.ModuleType("gradio")
+        gradio.networking = types.SimpleNamespace(setup_tunnel=setup_tunnel)
+        slept, out = [], io.StringIO()
+        with mock.patch.dict(sys.modules, {"gradio": gradio}), mock.patch.object(srv.time, "sleep", slept.append), \
+                contextlib.redirect_stdout(out):
+            srv._publish_tunnel()
+        self.assertEqual(slept, [1, 2, 4, 8, 15, 15])
+        self.assertTrue(out.getvalue().endswith("COLAB_YOGA_URL=https://abc.gradio.live\n"))
+
+
+class GzipStatusTest(BoundStatusTestCase):
+    def raw(self, accept):
+        with self.client.stream("GET", "/api/status", headers={"Accept-Encoding": accept}) as r:
+            return r.headers, b"".join(r.iter_raw())
+
+    def test_compressed_only_when_asked_for_and_worth_it(self):
+        with mock.patch.object(srv, "get_console_lines", return_value=["一行日志 " * 10] * 60):
+            headers, body = self.raw("gzip, deflate")
+            self.assertEqual((headers["content-encoding"], headers["vary"]), ("gzip", "Accept-Encoding"))
+            self.assertEqual(int(headers["content-length"]), len(body))
+            for accept in ("identity", "br", "gzip;q=0", "gzip; q=0.0"):
+                headers, plain = self.raw(accept)
+                self.assertNotIn("content-encoding", headers, accept)
+                self.assertEqual(json.loads(plain).keys(), json.loads(gzip.decompress(body)).keys())
+            self.assertLess(len(body) * 5, len(plain))
+        with mock.patch.object(srv, "get_console_lines", return_value=[]), mock.patch.object(srv, "GZIP_MIN_BYTES", 4096):
+            self.assertNotIn("content-encoding", self.raw("gzip")[0])
+
+
+class VmBootMainTest(unittest.TestCase):
+    """main() with pkill and pgrep made up; the server it starts is a real process."""
+
+    setUp, run_wait = VmBootWaitTest.setUp, VmBootWaitTest.run_wait
+
+    def run_main(self, killed, alive_for=0):
+        """What it slept before the server was started, and what it printed."""
+        server = os.path.join(self.tmp.name, "server.py")
+        with open(server, "w", newline="\n") as f:
+            f.write("print('COLAB_YOGA_URL=https://abc.gradio.live', flush=True)\n")
+        slept, alive, started = [], iter([0] * alive_for + [1] * 100), []
+
+        def run(cmd, **kw):
+            return types.SimpleNamespace(returncode=next(alive) if cmd[0] == "pgrep" else 0 if cmd[-1] in killed else 1)
+
+        def popen(*a, cwd, **kw):
+            started.append((subprocess.Popen(*a, **kw), list(slept)))
+            self.addCleanup(started[0][0].wait)
+            return started[0][0]
+
+        fake = types.SimpleNamespace(run=run, Popen=popen, STDOUT=subprocess.STDOUT, DEVNULL=subprocess.DEVNULL)
+        clock = types.SimpleNamespace(time=time.time, sleep=lambda s: (slept.append(s), time.sleep(0.01)))
+        self.boot.update(DEPENDENCIES={}, SERVER=server, subprocess=fake, time=clock)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.boot["main"]()
+        return started[0][1], out.getvalue()
+
+    def test_waits_only_for_a_server_it_has_ended(self):
+        self.assertEqual(self.run_main(killed=(), alive_for=3), ([], "WAKE_URL:https://abc.gradio.live\n"))
+        old = "python.*/content/colab_yoga_server.py"
+        self.assertEqual(self.run_main(killed=(old,), alive_for=3)[0], [0.1] * 3)
+        self.assertEqual(self.run_main(killed=(old,))[0], [])
+
+    def test_looks_before_it_sleeps(self):
+        with open(self.log, "w", newline="\n") as f:
+            f.write("COLAB_YOGA_URL=https://abc.gradio.live\n")
+        self.boot["time"] = types.SimpleNamespace(time=time.time, sleep=mock.Mock(side_effect=AssertionError("slept")))
+        self.assertIn("WAKE_URL:", self.run_wait(mock.Mock()))
 
 
 if __name__ == "__main__":

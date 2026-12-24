@@ -14,10 +14,10 @@ The token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`,
 
 | Method | Path | Auth | Body | Effect and answer |
 |---|---|---|---|---|
-| GET | `/health` | none | | Only `ok`, `idle_seconds` (since the last use), `idle_timeout_minutes`, `idle_remaining_seconds`, `is_downloading`, `is_loading_vram`, `llm_online`; reading it does not extend the idle timer. |
-| GET | `/api/status` | Bearer | | The full status object below, including logs. |
-| POST | `/api/load_model` | Bearer | `{"model_id": "<slug>", "context_length": <int, optional>, "hf_token": "<optional>"}` | Starts the runner of `model_id` (a slug in `colab_kernel_runners.json`; empty or missing gives `400 {"ok": false, "message": "model_id is required"}`) and replaces whatever runs on `:8081`. `context_length` is clamped to 4096..262144. `hf_token` is passed to the runner as `HF_TOKEN` for gated downloads. Returns immediately with the status; progress shows in `is_downloading`, `is_loading_vram`, `task_progress`, `task_message`. Interrupts live chats. |
-| POST | `/api/unload_model` | Bearer | `{"model_id": "<slug, optional>"}` | Stops `:8081` and a boot still running. A `model_id` that is not the served one is a no-op. Returns the status. |
+| GET | `/health` | none | | Only `ok`, `idle_seconds` (since the last use), `idle_timeout_minutes`, `idle_remaining_seconds`, `is_downloading`, `is_loading_vram`, `llm_online` (`llm_server.state` is `ready`); reading it does not extend the idle timer. |
+| GET | `/api/status` | Bearer | | The full status object below, including logs. Compressed with gzip when the request's `Accept-Encoding` takes it and the body is 1 KB or more. |
+| POST | `/api/load_model` | Bearer | `{"model_id": "<slug>", "context_length": <int, optional>, "hf_token": "<optional>"}` | Starts the runner of `model_id` (a slug in `colab_kernel_runners.json`; empty or missing gives `400 {"ok": false, "message": "model_id is required"}`) and replaces whatever runs on `:8081`. `context_length` is clamped to 4096..262144. `hf_token` is passed to the runner as `HF_TOKEN` for gated downloads. Returns immediately with the status; progress shows in `is_downloading`, `is_loading_vram`, `task_progress`, `task_message`. A load that already runs goes on and the new one is not taken: unload first to change it. While an unload is under way the call waits for it, up to 10 s; when that is not enough, or the load it cancelled has not ended, the answer is `409 {"ok": false, "message": "..."}` and nothing was started: try again. Interrupts live chats. |
+| POST | `/api/unload_model` | Bearer | `{"model_id": "<slug, optional>"}` | Stops `:8081`, also when it is `stuck`, and a boot still running, then returns the status; a load may follow at once. A load that has not ended within 10 s of being cancelled still shows as `is_loading_vram`, and `task_message` says that it is being stopped. A `model_id` that is not the served one is a no-op, unless a model is being loaded. |
 | POST | `/api/touch` | Bearer | `{}` | Resets the idle countdown. Returns the status. |
 | POST | `/api/config_idle` | Bearer | `{"idle_timeout_minutes": <int>}` | Sets the automatic-release timeout (default 30). `0` (negatives become 0) turns it off, so the runtime bills until someone releases it. Also resets the countdown. The keeper sets this from the choice made with the bridge command `keep`, so use that to change it for good. Returns the status. |
 | POST | `/api/disconnect` | Bearer | `{}` | Releases this runtime now, ending every chat on it. Returns `{"ok": true|false, "message": "..."}`. |
@@ -33,12 +33,25 @@ The token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`,
 - `idle_timeout_minutes`, `idle_remaining_seconds` (-1 when the automatic release is off)
 - `loaded_model_ids`, `context_length`
 - `is_downloading`, `is_loading_vram`, `task_progress`, `task_message`, `console_lines`
-- `use`: `{busy_s, loading_s, idle_s}` (cumulative non-negative seconds on this machine; absent on server < 1.4.0)
-- `llm_server`: `{online, state, alias, model_id, slots_total, slots_busy, n_ctx_per_slot, tokens_seen, last_active_age_s, mcp_bridge: {listening, owner, reachable, error, configured, checked_age_s}}`; `state` is `"off"` | `"starting"` | `"ready"` | `"stuck"`; `mcp_bridge.configured` (bool) is true when the runners file sets a `local_tailscale_ip` to forward the MCP to, and false means forwarding is off by choice, not a fault
+- `use`: `{"busy_s", "loading_s", "idle_s"}`, whole seconds of this runtime by what it did. Every 5 s the time since the last look goes to one of them: a download or load first, else inference, else idle; one look counts for 30 s at most. The time before the server's first look is `loading_s`. The same object is in `/content/colab_yoga_use.json` on the VM, at most about 30 s old, and a server started anew goes on from it. Servers before 1.4.0 have no `use`
+- `llm_server`: `{state, online, alias, model_id, slots_total, slots_busy, n_ctx_per_slot, tokens_seen, last_active_age_s, mcp_bridge: {listening, owner, reachable, error, configured, checked_age_s}}`; `mcp_bridge.configured` (bool) is true when the runners file sets a `local_tailscale_ip` to forward the MCP to, and false means forwarding is off by choice, not a fault
 
-`llm_server.model_id` is the runner slug whose `alias` llama-server reports on `:8081`, and `""` when that alias is not in the runners file; `loaded_model_ids` then lists the alias instead. `llm_server.online` false means no model is serving.
+`llm_server.model_id` is the runner slug whose `alias` llama-server reports on `:8081`, and `""` when that alias is not in the runners file; `loaded_model_ids` then lists the alias instead.
 
-The GPU/RAM/disk telemetry and the `:8081` probe are cached for about 2 s, so polling faster than that returns the same numbers; the idle countdown, load progress and console lines are live.
+`llm_server.state` (since 1.4.0) is one of:
+
+| `state` | Meaning |
+|---|---|
+| `off` | Nothing listens on `:8081`, or Strata runs there without a model |
+| `starting` | A model is being loaded, or `:8081` answers `/health` with 503 |
+| `ready` | A model serves |
+| `stuck` | Its processes are there, but `/health` has timed out for 30 s. `alias`, `model_id` and `loaded_model_ids` still name the model. Load it again, or another. It does not count as use: the idle countdown goes on |
+
+`llm_server.online` is `state == "ready"`. Shorter silences keep the state from before. No probe asks for inference.
+
+`is_loading_vram` ends as soon as the model serves. Its boot script may go on for a while (warm-up, giving memory back); its lines still arrive in `console_lines`, and a new load or an unload ends it. The files of other models stay on the VM's disk while 30 GB remain free beside what the new model still has to download, so that switching back downloads less; the least recently used go first.
+
+The GPU/RAM/disk telemetry and the `:8081` probe are cached for about 2 s, so polling faster than that returns the same numbers. A status call never waits for the probe: it returns the last result, at most a few seconds old, and has a new one fetched for the next call; the idle countdown, load progress and console lines are live.
 
 ## Example (PowerShell)
 

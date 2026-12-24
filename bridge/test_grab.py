@@ -346,6 +346,7 @@ class ConsoleGoneTests(unittest.TestCase):
     def test_a_machine_that_comes_after_the_console_went_is_given_back(self) -> None:
         gone = Path(tempfile.mkdtemp()) / "released"
         grab = subprocess.Popen([sys.executable, "-X", "utf8", "-c", GRAB_PROCESS, str(Path(cb.__file__).parent), str(gone)],
+                                env={**os.environ, "LOCALAPPDATA": str(gone.parent)},  # a real wake keeps books
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         for line in grab.stdout:
             if line.startswith(b"asked"):

@@ -5,7 +5,7 @@ import { isRecord, type Json, num, record, str } from "./json";
 
 export type KeepMode = "idle" | "until" | "hold";
 export const DEFAULT_CAP = "150";
-export const KEEPER_REV = 2;
+export const KEEPER_REV = 3;
 export const IDLE_KEEP_CHOICES = [15, 30, 60] as const;
 export const GPU_SPECS = { G4: "96 GB", H100: "80 GB", A100: "40 / 80 GB", L4: "24 GB", T4: "16 GB" } as const;
 

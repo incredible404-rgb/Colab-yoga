@@ -622,7 +622,10 @@ export async function createConsole(host: Host) {
   const call = async (base: string, path: string, body?: Json): Promise<Status> => {
     const r = await host.request(base + path, { method: body ? "POST" : "GET", token: await token(), body });
     if (r.status === 401) throw new Unauthorized("控制令牌无效，正在从云端重新取");
-    if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+    if (r.status !== 200) {
+      const msg = str(r.json, "message");
+      throw new Error(msg || `HTTP ${r.status}`);
+    }
     return parseStatus(r.json);
   };
 
@@ -1482,12 +1485,16 @@ export async function createConsole(host: Host) {
       let reason = "";
       let tries = 0;
       let stopped = false;
+      let gotUrl = false;
       const run = host.wake(wanted, grab, (line) => {
         const e = readWakeLine(line);
         if (e.kind === "url") {
+          gotUrl = true;
           setServerURL(e.url, false);
           wake.update((w) => w && { ...w, grab: null, stage: WAKE_STAGES.length - 1, line: "云端服务已就绪" });
           log("云端服务已就绪");
+          // Connect immediately instead of waiting for post-URL local MCP startup (up to 15 s).
+          void pollStatus(e.url);
         } else if (e.kind === "error") {
           reason = e.reason;
         } else if (e.kind === "machine") {
@@ -1510,7 +1517,7 @@ export async function createConsole(host: Host) {
         } else {
           log(e.line);
           const shownLine = e.shown;
-          if (!shownLine) return;
+          if (!shownLine || gotUrl) return;
           const stage = Math.max(wake()?.stage ?? 0, wakeStageOf(shownLine));
           const got = wake()?.grab;
           if (got && stage > 0) {

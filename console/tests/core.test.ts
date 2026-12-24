@@ -440,7 +440,7 @@ describe("1.0 store behaviors (F5/F6)", () => {
     expect(c.keeperAlive()).toBe(false);
 
     // When keeper.json has empty endpoint (fresh boot before listed), local ledger is adopted normally
-    files.set(host.paths.keeper, JSON.stringify({ pid: 1, rev: 2, endpoint: "", beats: 1, exit_reason: "" }));
+    files.set(host.paths.keeper, JSON.stringify({ pid: 1, rev: 3, endpoint: "", beats: 1, exit_reason: "" }));
     await c.checkReminders();
     expect(c.keeperAlive()).toBe(true);
   });
@@ -471,6 +471,18 @@ describe("1.0 store behaviors (F5/F6)", () => {
     await new Promise((r) => setTimeout(r, 120));
     expect(calls.notified.filter((n) => n.includes("加载失败"))).toEqual([]);
     expect(c.switching()?.id).toBe("birch-70b");
+  });
+
+  test("POST /api/load_model HTTP 409 surfaces the server's message", async () => {
+    const { host, scene, calls } = fakeHost("empty");
+    scene.loadConflictMessage = "上一个模型还没有停下来，没有开始加载，请稍后再试。";
+    const c = await createConsole(host);
+    await c.start();
+    await until(() => c.connected());
+    c.loadModel("atlas-32b");
+    await until(() => calls.notified.length > 0);
+    expect(calls.notified[0]).toContain("上一个模型还没有停下来，没有开始加载，请稍后再试。");
+    expect(c.switching()).toBe(null);
   });
 
   test("F6: wakeLoadLast passes --load only on fresh machines when last model is in catalog", async () => {

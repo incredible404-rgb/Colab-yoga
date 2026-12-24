@@ -130,7 +130,7 @@ describe("arrivals", () => {
 
 describe("keep choices", () => {
   test("bridge values, valid modes and the next machine", () => {
-    expect([DEFAULT_CAP, KEEPER_REV, IDLE_KEEP_CHOICES]).toEqual(["150", 2, [15, 30, 60]]);
+    expect([DEFAULT_CAP, KEEPER_REV, IDLE_KEEP_CHOICES]).toEqual(["150", 3, [15, 30, 60]]);
     expect(GPU_SPECS).toEqual({ G4: "96 GB", H100: "80 GB", A100: "40 / 80 GB", L4: "24 GB", T4: "16 GB" });
     expect(parseKeepBook({})).toEqual(emptyKeepBook());
     expect(isChoiceKnown(emptyChoice())).toBe(false);

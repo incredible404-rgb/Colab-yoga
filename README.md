@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/Colab-yoga/actions/workflows/ci.yml) [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/colab-yoga)
 
-> **这是 nsh 架构的试水分支，不替代原版。** Colab-yoga 的正式版是 Go + [MyGo](https://github.com/egoist/mygo) 版，在 `main` 分支，会继续更新，日常使用和 [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases) 都以它为准。这个分支用 [nsh](https://nsh.dev)（Native Shell，TypeScript）重写了管理台界面，用来试 nsh 合不合适，版本号带 `-nsh`（如 `0.6.0-nsh.1`：基于 0.6.0 的第 1 个试水版）。目前只在 Windows 上实测过，没有发布安装包，想试就按[自己打免安装包](#自己打免安装包)打一个，放在单独的文件夹里运行；它和正式版共用设置和状态文件。
+> **这是 nsh 架构的试水分支，不替代原版。** Colab-yoga 的正式版是 Go + [MyGo](https://github.com/egoist/mygo) 版，在 `main` 分支，会继续更新，日常使用和 [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases) 都以它为准。这个分支用 [nsh](https://nsh.dev)（Native Shell，TypeScript）重写了管理台界面，用来试 nsh 合不合适，版本号带 `-nsh`（如 `1.0.0-nsh.1`：基于 1.0.0 的第 1 个试水版，在 Releases 中标为预发布）。它和正式版共用设置和状态文件，可放在单独文件夹里运行，或按[自己打免安装包](#自己打免安装包)自行构建。
 
 常驻系统托盘的 Colab GPU 管理台：一键唤醒、释放 Google Colab 付费 GPU 上的大模型实例，随时查看余额和各入口是否连通，没人用时自动关停。
 

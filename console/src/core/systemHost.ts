@@ -165,7 +165,14 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
       if (init.token) headers.Authorization = `Bearer ${init.token}`;
       try {
         const r = await fetch(url, { method: init.method, headers, body: init.body && JSON.stringify(init.body), signal: abort.signal });
-        return { status: r.status, json: r.status === 200 ? parseObject(await r.text()) : {} };
+        let json: Json = {};
+        try {
+          const text = await r.text();
+          if (text.trim()) json = parseObject(text);
+        } catch {
+          if (r.status === 200) throw new Error("server returned invalid JSON");
+        }
+        return { status: r.status, json };
       } catch (e) {
         throw abort.signal.aborted ? new Error("timeout") : e;
       } finally {

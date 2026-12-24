@@ -74,6 +74,8 @@ export interface Scene {
   authError?: string;
   /** F5: optional artificial delay for auth_status in ms. */
   authDelayMs?: number;
+  /** 1.0 server: simulate HTTP 409 message on POST /api/load_model while a prior model is stopping. */
+  loadConflictMessage?: string;
 }
 
 const MODELS: Record<string, FakeModelEntry> = {
@@ -276,7 +278,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       balance: 1284.6 - (settled * rate) / 12, checked_ts: now / 1000, active: 1, official_rate: rate, poll_s: 15,
       session: { start_balance: 1284.6, start_ts: start / 1000, exact: true, points },
     }));
-    files.set(paths.keeper, JSON.stringify({ pid: 1, rev: 2, endpoint: "gpu-g4-s-asso1c0-3i88", beats: 9, exit_reason: "" }));
+    files.set(paths.keeper, JSON.stringify({ pid: 1, rev: 3, endpoint: "gpu-g4-s-asso1c0-3i88", beats: 9, exit_reason: "" }));
   };
   if (scene.server) writeLedger();
 
@@ -301,7 +303,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     const online = scene.llmState ? scene.llmState === "ready" : !!scene.serving;
     const modelId = Object.values(modelsMap).find((m) => m.alias === scene.serving)?.slug ?? (loading?.id ?? "");
     return {
-      server_version: scene.serverVersion ?? "1.3.0",
+      server_version: scene.serverVersion ?? "1.4.0",
       runners_sha: pushedSha,
       gpu_name: "NVIDIA RTX PRO 6000 Blackwell Server Edition",
       vram_used_gb: vram, vram_total_gb: 95.6,
@@ -475,7 +477,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     paths,
     defaultMcpRoot: "C:\\Users\\someone\\Documents",
     version: "0.7.0",
-    localServerVersion: scene.localServerVersion ?? "1.3.0",
+    localServerVersion: scene.localServerVersion ?? "1.4.0",
     readFile: async (path) => {
       const text = files.get(path);
       return text === undefined ? null : { text, modifiedAt: Date.now() };
@@ -500,6 +502,9 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
           if (scene.llmState) scene.llmState = "off";
         }
         if (path === "/api/load_model") {
+          if (scene.loadConflictMessage) {
+            return { status: 409, json: { ok: false, message: scene.loadConflictMessage } };
+          }
           const m = Object.values(modelsMap).find((e) => e.slug === init.body!.model_id)!;
           scene.serving = null;
           if (scene.llmState) scene.llmState = undefined;
