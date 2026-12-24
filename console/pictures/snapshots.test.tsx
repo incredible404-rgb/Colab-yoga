@@ -4,12 +4,22 @@ import fs from "fs/promises";
 import { open, test } from "nsh/test";
 import type { SceneName } from "../tests/fakeHost";
 
-const views: { name: string; scene: SceneName; theme?: string; page?: string; width?: number; height?: number; ms?: number; press?: string[]; then?: string[]; after?: number }[] = [
+const views: { name: string; scene: SceneName; theme?: string; page?: string; width?: number; height?: number; ms?: number; press?: string[]; keys?: string[]; then?: string[]; after?: number }[] = [
   { name: "none-dark", scene: "none" },
   { name: "serving-dark", scene: "serving", ms: 60_000 },
   { name: "serving-light", scene: "serving", theme: "light", ms: 60_000 },
   { name: "grouped-dark", scene: "grouped", ms: 60_000 },
   { name: "grouped-light", scene: "grouped", theme: "light", ms: 60_000 },
+  { name: "billing10-dark", scene: "billing10", ms: 60_000 },
+  { name: "billing10-light", scene: "billing10", theme: "light", ms: 60_000 },
+  { name: "history-popover-dark", scene: "idleHistory", press: ["role:button[往次]"], ms: 1200 },
+  { name: "history-popover-light", scene: "idleHistory", theme: "light", press: ["role:button[往次]"], ms: 1200 },
+  { name: "stuck-dark", scene: "stuck", ms: 2000 },
+  { name: "stuck-light", scene: "stuck", theme: "light", ms: 2000 },
+  { name: "stale-balance-dark", scene: "staleBalance", ms: 1200 },
+  { name: "stale-balance-light", scene: "staleBalance", theme: "light", ms: 1200 },
+  { name: "palette-dark", scene: "grouped", keys: ["mod+k"], ms: 600 },
+  { name: "palette-light", scene: "grouped", theme: "light", keys: ["mod+k"], ms: 600 },
   { name: "reminder-dark", scene: "reminder", ms: 2000 },
   { name: "manage-dark", scene: "grouped", press: ["role:button[管理]"], ms: 1200 },
   { name: "empty-dark", scene: "empty" },
@@ -42,6 +52,10 @@ for (const v of views) {
     await app.clock!.runFor(2500);
     for (const p of v.press ?? []) {
       await app.press(p);
+      await app.clock!.runFor(400);
+    }
+    for (const k of v.keys ?? []) {
+      await app.keyboard.press(k);
       await app.clock!.runFor(400);
     }
     await app.clock!.runFor(v.ms ?? 1200);

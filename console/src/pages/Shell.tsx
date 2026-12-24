@@ -1,10 +1,11 @@
-import { createAnimatedValue, createMotion, Easing, effect, type JSX, reduceMotion, Scroll, type ScrollRef, setColorScheme, Shader, signal, Text, token, View, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, createMotion, Easing, effect, type JSX, keymap, reduceMotion, Scroll, type ScrollRef, setColorScheme, Shader, signal, Text, token, View, type ViewRef } from "nsh";
 import { Dialog } from "nsh/base";
 import theme from "../../theme.json";
 import { PageViewport, useConsole, type ViewportTracker } from "../context";
 import type { Toast } from "../store";
 import { Button } from "../ui/controls";
 import { atOnce, follow, spring } from "../ui/motion";
+import { CommandPalette, type PaletteActions, type PaletteState } from "./CommandPalette";
 import { Connection } from "./Connection";
 import { Dashboard } from "./Dashboard";
 import { ModelManager } from "./ModelManager";
@@ -100,6 +101,7 @@ function Main() {
         <Page />
         <Logs />
       </View>
+      <PaletteHost />
       <If when={dropLink()}>
         {(link) => (
           <View
@@ -125,6 +127,67 @@ function Main() {
       </View>
     );
   }
+}
+
+function PaletteHost() {
+  const c = useConsole();
+  const open = signal(false);
+  keymap.bind("mod+k", () => {
+    if (!open() && (c.ask() || c.quitAsk() || c.manageOpen())) return;
+    open.set(!open());
+  });
+  const state = computed<PaletteState>(() => {
+    const visibleIds = new Set<string>();
+    for (const g of c.visibleGroups()) for (const m of g.models) visibleIds.add(m.id);
+    const servedId = c.served()?.model?.id ?? "";
+    const switchingId = c.switching()?.id ?? "";
+    return {
+      os: c.host.os,
+      gpu: c.gpu(),
+      connected: c.connected(),
+      active: c.account().active,
+      waking: !!c.wake(),
+      grabbing: !!c.wake()?.grab,
+      loadingModel: c.loadingModel(),
+      servedName: c.served()?.model?.name ?? c.served()?.alias ?? "",
+      tsURL: c.tsURL(),
+      keepMode: c.kept().mode,
+      keepMinutes: c.kept().minutes,
+      theme: c.theme(),
+      logsOpen: c.logsOpen(),
+      page: c.page(),
+      loggedIn: c.account().loggedIn,
+      models: c.catalog().models.map((m) => ({
+        id: m.id,
+        name: m.name,
+        alias: m.alias,
+        sizeGB: m.sizeGB,
+        running: servedId === m.id,
+        loading: switchingId === m.id,
+        hidden: !visibleIds.has(m.id),
+      })),
+    };
+  });
+  const actions: PaletteActions = {
+    onWake: () => void c.startWake(),
+    onGrab: () => void c.startGrab(),
+    onStopGrab: c.stopGrab,
+    onLoadModel: c.askSwitch,
+    onOpenWeb: c.openWeb,
+    onKeepTouch: () => void c.touch(),
+    onExtendUntil: c.extendUntilHour,
+    onSetIdleMinutes: (m) => c.setIdle(m),
+    onOpenConnection: () => c.page.set("connection"),
+    onOpenDashboard: () => c.page.set("dashboard"),
+    onOpenManage: c.openManage,
+    onRelease: c.askRelease,
+    onToggleLogs: () => {
+      c.logsOpen.set(!c.logsOpen());
+      c.logsAlert.set(false);
+    },
+    onToggleTheme: () => c.setTheme(c.theme() === "dark" ? "light" : "dark"),
+  };
+  return <CommandPalette open={open()} onClose={() => open.set(false)} state={state()} actions={actions} />;
 }
 
 function PageScroll(props: { children: JSX.Element }) {

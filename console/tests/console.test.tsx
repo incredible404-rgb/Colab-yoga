@@ -404,6 +404,25 @@ describe("1.0 features (F1–F6, N2, N3, reduced-motion Spark)", () => {
     expect((await seen(app)).bridge).toContain("wake --gpu G4 --load atlas-32b");
   });
 
+  test("N1: mod+k opens CommandPalette, searches hidden models, and runs commands safely", async () => {
+    const app = await start("grouped");
+    await app.keyboard.press("mod+k");
+    await app.waitFor("输入命令或模型名");
+    // Hidden version Atlas-32B (Q4_K_M) is still reachable via the palette
+    await app.type("label:搜索命令", "Q4_K_M");
+    await app.waitFor("切换到 Atlas-32B (Q4_K_M)");
+    await app.keyboard.press("enter");
+    // Switching goes through askSwitch confirmation dialog rather than firing blindly
+    await app.waitFor("切换到 Atlas-32B (Q4_K_M)？");
+    await app.press(button("取消"));
+    await app.clock!.runFor(200);
+    expect((await seen(app)).posts.length).toBe(0);
+
+    // Shortcut toggles logs drawer directly even while palette is closed
+    await app.keyboard.press("mod+l");
+    await app.waitFor("运行日志");
+  });
+
   test("N3: dropping a Hugging Face link onto the window opens ModelManager and inspects it", async () => {
     const app = await start("grouped");
     await app.dropFiles("role:toolbar", ["https://huggingface.co/Community/Delta-24B-GGUF"]);
