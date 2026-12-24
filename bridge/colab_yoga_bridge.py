@@ -233,7 +233,11 @@ def _signed_in(creds) -> bool:
     which would read the keyring a second time for its own."""
     global _CHECKED_CREDS
     _CHECKED_CREDS = creds
-    state._client = Client(Prod(), AuthorizedSession(creds))
+    session = AuthorizedSession(creds)
+    # Its own default is 120 s, six minutes for the three tries of _safe_sync_sessions, all of them
+    # without a beat. Colab holds a request for a machine for some 30 s; --grab names its own limit.
+    session.request = partial(session.request, timeout=HTTP_TIMEOUT_S)
+    state._client = Client(Prod(), session)
     return True
 
 
