@@ -74,6 +74,7 @@ type App struct {
 	// live
 	page              string // "dashboard" | "connection"
 	hiddenOpen        bool   // the rail's hidden-series disclosure is expanded
+	rail              *railLists
 	flyingGroup       string // group key elevated while gliding over sibling cards
 	flyingModel       string // model ID elevated while gliding over sibling rows
 	flyPhase          int    // 0 rest, 1 elevated+top, 2 landing+top (keeps ZIndex until settled)
@@ -233,7 +234,10 @@ func (a *App) redraw() {
 }
 
 // changed tells what the view made that the state changed.
-func (a *App) changed() { a.rev.Update(func(n int) int { return n + 1 }) }
+func (a *App) changed() {
+	a.rail = nil
+	a.rev.Update(func(n int) int { return n + 1 })
+}
 
 // follow makes fn, which derives a value from the state, one that a binding runs again as
 // the state changes.
@@ -1160,6 +1164,9 @@ func readGroupOrder(m map[string]any, key string) []string {
 }
 
 func (a *App) saveGroupSet(key string, set map[string]bool) {
+	// A pin or restore reads the new order or hidden count inside the
+	// same action, before changed signals the next revision.
+	a.rail = nil
 	keys := make([]string, 0, len(set))
 	for k := range set {
 		keys = append(keys, k)
@@ -1169,6 +1176,7 @@ func (a *App) saveGroupSet(key string, set map[string]bool) {
 }
 
 func (a *App) saveStringList(key string, list []string) {
+	a.rail = nil
 	if list == nil {
 		list = []string{}
 	}
@@ -1371,8 +1379,7 @@ func (a *App) orderedGroups() []modelGroup {
 		mRank[id] = i
 	}
 	for i := range base {
-		ms := slices.Clone(base[i].Models)
-		slices.SortStableFunc(ms, func(x, y Model) int {
+		slices.SortStableFunc(base[i].Models, func(x, y Model) int {
 			px, py := a.modelPinned(x.ID), a.modelPinned(y.ID)
 			if px != py {
 				if px {
@@ -1393,7 +1400,6 @@ func (a *App) orderedGroups() []modelGroup {
 				return 0
 			}
 		})
-		base[i].Models = ms
 	}
 	gRank := make(map[string]int, len(a.groupOrder))
 	for i, k := range a.groupOrder {
@@ -1424,7 +1430,7 @@ func (a *App) orderedGroups() []modelGroup {
 }
 
 func (a *App) fullGroup(key string) modelGroup {
-	for _, g := range a.orderedGroups() {
+	for _, g := range a.groups() {
 		if g.Key == key {
 			return g
 		}
@@ -1441,29 +1447,6 @@ func (a *App) visibleGroup(key string) modelGroup {
 	return modelGroup{}
 }
 
-func (a *App) visibleGroups() []modelGroup {
-	all := a.groups()
-	out := make([]modelGroup, 0, len(all))
-	for _, g := range all {
-		if a.groupHidden(g.Key) {
-			if a.groupActive(g) {
-				out = append(out, g)
-			}
-			continue
-		}
-		kept := make([]Model, 0, len(g.Models))
-		for _, m := range g.Models {
-			if !a.modelHidden(m.ID) || a.modelActive(m) {
-				kept = append(kept, m)
-			}
-		}
-		if len(kept) > 0 {
-			out = append(out, modelGroup{Key: g.Key, Name: g.Name, Models: kept})
-		}
-	}
-	return out
-}
-
 type groupSlot struct {
 	Key  string
 	Name string
@@ -1477,49 +1460,62 @@ func groupSlotKey(slot groupSlot) string {
 	return "N:" + slot.Key
 }
 
-// visibleGroupSlots omits the Models slice so ui.For keeps each groupCard mounted when
-// versions inside it reorder; inner version rows then FLIP-glide without recreating the card.
-func (a *App) visibleGroupSlots() []groupSlot {
-	vis := a.visibleGroups()
-	out := make([]groupSlot, len(vis))
-	for i, g := range vis {
-		out[i] = groupSlot{Key: g.Key, Name: g.Name, Solo: len(g.Models) == 1}
-	}
-	return out
-}
-
 type hiddenModelItem struct {
 	Group modelGroup
 	Model Model
 }
 
-func (a *App) hiddenGroups() []modelGroup {
-	var out []modelGroup
-	for _, g := range a.groups() {
-		if a.groupHidden(g.Key) && !a.groupActive(g) {
-			out = append(out, g)
-		}
-	}
-	return out
+// Every card and the library read the same lists for one revision. Never
+// edit them in place: ui.For can still hold the preceding revision's rows.
+type railLists struct {
+	all, visible, hidden []modelGroup
+	hiddenModels         []hiddenModelItem
+	slots                []groupSlot
 }
 
-func (a *App) hiddenModelsList() []hiddenModelItem {
-	var out []hiddenModelItem
-	for _, g := range a.groups() {
-		if a.groupHidden(g.Key) && !a.groupActive(g) {
+func (a *App) lists() *railLists {
+	if a.rail != nil {
+		return a.rail
+	}
+	r := &railLists{all: a.orderedGroups()}
+	r.visible = make([]modelGroup, 0, len(r.all))
+	r.slots = make([]groupSlot, 0, len(r.all))
+	for _, g := range r.all {
+		hidden := a.groupHidden(g.Key)
+		if hidden && !a.groupActive(g) {
+			r.hidden = append(r.hidden, g)
 			continue
 		}
-		for _, m := range g.Models {
-			if a.modelHidden(m.ID) && !a.modelActive(m) {
-				out = append(out, hiddenModelItem{Group: g, Model: m})
+		// A hidden series in use surfaces whole, even its hidden versions.
+		if len(a.hiddenModels) > 0 {
+			kept := make([]Model, 0, len(g.Models))
+			for _, m := range g.Models {
+				if a.modelHidden(m.ID) && !a.modelActive(m) {
+					r.hiddenModels = append(r.hiddenModels, hiddenModelItem{Group: g, Model: m})
+				} else {
+					kept = append(kept, m)
+				}
+			}
+			if !hidden {
+				g.Models = kept
 			}
 		}
+		if len(g.Models) > 0 {
+			r.visible = append(r.visible, g)
+			// Keep the card mounted when versions reorder, so its rows glide.
+			r.slots = append(r.slots, groupSlot{Key: g.Key, Name: g.Name, Solo: len(g.Models) == 1})
+		}
 	}
-	return out
+	a.rail = r
+	return r
 }
 
+func (a *App) groups() []modelGroup        { return a.lists().all }
+func (a *App) visibleGroups() []modelGroup { return a.lists().visible }
+
 func (a *App) hasHiddenInRail() bool {
-	return len(a.hiddenGroups()) > 0 || len(a.hiddenModelsList()) > 0
+	r := a.lists()
+	return len(r.hidden) > 0 || len(r.hiddenModels) > 0
 }
 
 // moveSliceItem moves src to dst's slot: before dst when dragging upward, after dst when downward.

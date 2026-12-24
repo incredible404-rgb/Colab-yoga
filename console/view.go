@@ -14,6 +14,7 @@ import (
 // steps), a left rail (pages, model library, account), the page, and a log
 // drawer. Until a Google account is bound it is the sign-in page alone.
 func (a *App) view() {
+	a.rail = nil // the catalog and running model can change while the tray alone shows
 	c := ui.Current()
 	// Switching themes crossfades every color of the palette rather than flashing: each
 	// element's Transition eases it (themeMotion, colorMotion), and tone what Draw paints.
@@ -346,8 +347,6 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 
 func (a *App) models() []Model { return a.catalog }
 
-func (a *App) groups() []modelGroup { return a.orderedGroups() }
-
 func modelID(m Model) string { return m.ID }
 
 // pickRow is a model in the load button's library: a radio row that chooses it.
@@ -519,7 +518,7 @@ func (a *App) navList() {
 			})
 			a.manageButton()
 		})
-		ui.For(a.follow(a.visibleGroupSlots), groupSlotKey, a.groupCard)
+		ui.For(a.follow(func() []groupSlot { return a.lists().slots }), groupSlotKey, a.groupCard)
 		a.hiddenTray()
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
 			a.noModels()
@@ -716,7 +715,9 @@ func (a *App) groupCard(slot groupSlot) {
 		return live()
 	}
 	running := func() bool { return slices.ContainsFunc(live().Models, a.running) }
-	loading := func() bool { return slices.ContainsFunc(live().Models, func(m Model) bool { return a.switching == m.ID }) }
+	loading := func() bool {
+		return slices.ContainsFunc(live().Models, func(m Model) bool { return a.switching == m.ID })
+	}
 	lifted := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase == 1 })
 	onTop := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase > 0 })
 	hasFlyingRow := a.follow(func() bool {
@@ -924,7 +925,8 @@ func (a *App) hiddenTray() {
 				OnClick(a.on(func() { a.hiddenOpen = !a.hiddenOpen })).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 					words(a.follow(func() string {
-						ng, nm := len(a.hiddenGroups()), len(a.hiddenModelsList())
+						r := a.lists()
+						ng, nm := len(r.hidden), len(r.hiddenModels)
 						switch {
 						case ng > 0 && nm > 0:
 							return fmt.Sprintf("已隐藏 %d 个系列、%d 个版本", ng, nm)
@@ -939,7 +941,7 @@ func (a *App) hiddenTray() {
 			})
 			ui.Show(a.follow(func() bool { return a.hiddenOpen }), func() {
 				ui.Column().Style(s.Padding(0, 10, 8, 10), s.Gap(4), foldMotion).Children(func() {
-					ui.For(a.follow(a.hiddenGroups), groupKey, func(g modelGroup) {
+					ui.For(a.follow(func() []modelGroup { return a.lists().hidden }), groupKey, func(g modelGroup) {
 						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
 							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
 							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Gap(1)).Children(func() {
@@ -952,7 +954,7 @@ func (a *App) hiddenTray() {
 								s.Padding(3, 8), s.FontSize(12)).Label("显示 " + g.label())
 						})
 					})
-					ui.For(a.follow(a.hiddenModelsList), func(it hiddenModelItem) string { return it.Model.ID }, func(it hiddenModelItem) {
+					ui.For(a.follow(func() []hiddenModelItem { return a.lists().hiddenModels }), func(it hiddenModelItem) string { return it.Model.ID }, func(it hiddenModelItem) {
 						m := it.Model
 						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
 							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
