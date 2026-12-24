@@ -654,11 +654,11 @@ creds = cb.Credentials(
     token_uri="https://oauth2.googleapis.com/token",
     client_id="smoke-id",
     client_secret="smoke-sec",
-    scopes=cb.PUBLIC_SCOPES,
+    scopes=cb._cli_auth.PUBLIC_SCOPES,
 )
 assert json.loads(creds.to_json())["refresh_token"] == "smoke-ref"
-flow = cb.InstalledAppFlow.from_client_config(client_cfg, cb.PUBLIC_SCOPES)
-flow.redirect_uri = cb.REMOTE_REDIRECT_URI
+flow = cb.InstalledAppFlow.from_client_config(client_cfg, cb._cli_auth.PUBLIC_SCOPES)
+flow.redirect_uri = cb._cli_auth.REMOTE_REDIRECT_URI
 auth_url, _ = flow.authorization_url(prompt="select_account consent", token_usage="remote")
 assert auth_url.startswith("https://")
 from google.auth.crypt import rsa as _google_rsa
