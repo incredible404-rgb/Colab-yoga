@@ -308,3 +308,39 @@ func TestKeepPictures(t *testing.T) {
 		snap("quit")
 	}
 }
+
+// Enter releases a machine that would go by itself anyway. It does not stop one kept on purpose, nor
+// what else the account runs.
+func TestLeavingReleasesByDefaultOnlyWhatIsPlainlyOurs(t *testing.T) {
+	const ours, all = "GPU 还在计费，确定退出？", "还有 Colab 实例在运行，确定退出？"
+	for _, tc := range []struct {
+		name string
+		set  func(*App)
+		want string
+	}{
+		{"one machine, idle time", func(a *App) {}, ours},
+		{"another beside it", func(a *App) { a.acct.Active = 2 }, all},
+		{"kept until released", func(a *App) { a.setKeep(keepChoice{Mode: keepHold}) }, all},
+		{"not one of ours", func(a *App) { a.connected = false }, all},
+	} {
+		a := fakeApp(t)
+		tc.set(a)
+		tt := show(t, a, 1100, 800)
+		a.quit()
+		tt.Frame()
+		tt.Advance(time.Second)
+		if !tt.HasText(tc.want) {
+			t.Errorf("%s: %q", tc.name, tt.Texts())
+		}
+	}
+}
+
+func TestAFreeNotebookDoesNotBill(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	a.acct.Active, a.acct.Burn, a.acct.Accel = 1, 0, "T4"
+	tt := show(t, a, 1440, 900)
+	if !tt.HasText("未计费") || tt.HasText("计费中") {
+		t.Errorf("%q", tt.Texts())
+	}
+}

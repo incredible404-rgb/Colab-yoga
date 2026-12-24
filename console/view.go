@@ -474,7 +474,7 @@ func (a *App) keepButton() {
 			if c := a.kept(); c.Mode == keepUntil {
 				return "从" + dayTime(c.Until, a.now()) + "再往后延 1 小时"
 			}
-			return "闲置倒计时从头开始，不额外收费"
+			return "闲置倒计时从头开始；机器留着就照常计费"
 		},
 		do: func() {
 			if c := a.kept(); c.Mode == keepUntil {

@@ -148,7 +148,8 @@ class GatewayTests(Case):
         client = types.SimpleNamespace(colab_domain="https://colab.example", _issue_request=request)
         self.patch(cb, "state", types.SimpleNamespace(client=client))
         machines = [types.SimpleNamespace(endpoint=e) for e in ("vm1", "vm2")]
-        self.sync = ({"easycolab": types.SimpleNamespace(endpoint="vm2")}, machines, True)
+        named = {n: types.SimpleNamespace(name=n, endpoint=e) for n, e in (("another", "vm1"), ("easycolab", "vm2"))}
+        self.sync = (named, machines, True)
         self.patch(cb, "_safe_sync_sessions", lambda with_status=False: self.sync)
 
     def test_the_way_to_our_machine(self) -> None:

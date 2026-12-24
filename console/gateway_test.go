@@ -184,12 +184,12 @@ func TestGatewaySaysWhatIsWrong(t *testing.T) {
 			w.Header().Set("Server", "uvicorn")
 			w.WriteHeader(404)
 		}, "重新部署服务端", 1},
-		{"the machine is gone", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }, "没有应答", 2},
+		{"the machine is gone", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }, "没有应答", 1},
 		{"another token", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(serverMark, "1.5.0")
 			w.WriteHeader(401)
 		}, "控制令牌", 1},
-		{"cut", func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) }, "断了", 2},
+		{"cut", func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) }, "断了", 1},
 	} {
 		g, base, finds := startGateway(t, tc.cloud)
 		g.refused = func() { refused++ }
@@ -242,9 +242,40 @@ func TestGatewayRenewsItsPass(t *testing.T) {
 	step(5*time.Minute, "", 4)
 	step(time.Second, "", 4) // not again at once
 	fail = nil
-	step(upstreamRetry, "5", 5)
+	step(2*upstreamRetry, "5", 5)
 	g.forget()
 	step(0, "6", 6)
+}
+
+// A server that is down is polled every few seconds, and every question to the bridge starts a
+// process: they come ever less often, and what is there already serves in between.
+func TestGatewayAsksLessAndLessAfterALostServer(t *testing.T) {
+	now, asked := time.Unix(1_800_000_000, 0), 0
+	g := newGateway(func() (upstream, error) {
+		asked++
+		return upstream{url: &url.URL{Host: "x"}, expires: now.Add(time.Hour)}, nil
+	}, nil, nil)
+	g.now = func() time.Time { return now }
+	for range 120 { // five minutes
+		if _, err := g.way(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		g.lost()
+		now = now.Add(2500 * time.Millisecond)
+	}
+	if asked < 8 || asked > 14 {
+		t.Errorf("asked %d times", asked)
+	}
+	g.reached()
+	asked = 0
+	now = now.Add(time.Minute)
+	if _, err := g.way(t.Context()); err != nil || asked != 0 {
+		t.Errorf("asked %d times of a server that answers (%v)", asked, err)
+	}
+	g.lost() // it was fine for long: the machine may be another
+	if _, err := g.way(t.Context()); err != nil || asked != 1 {
+		t.Errorf("asked %d times (%v)", asked, err)
+	}
 }
 
 // The window's thread calls forget; an agent that retries keeps the bridge busy for up to a minute.
@@ -361,8 +392,8 @@ func TestControlRequestsTakeTheSameWay(t *testing.T) {
 	}
 	before := *finds
 	mark, code = "1.5.0", 200
-	if _, err := s.Status(machine, ""); err != nil || *finds != before+1 {
-		t.Errorf("the way is not asked for again: %v", err)
+	if _, err := s.Status(machine, ""); err != nil || *finds != before {
+		t.Errorf("a server that is back is not found the way it was: %v", err)
 	}
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer server-token" || r.Header.Get("X-Colab-Runtime-Proxy-Token") != "" {

@@ -128,7 +128,7 @@ func agoText(d time.Duration) string {
 func (a *App) billCard() ui.Element {
 	return card(2, "算力账单", "余额与扣费以 Colab 官方账本的实际扣减为准", func() {
 		a.pill(func() (string, s.Color) {
-			if burn, _, _ := a.burnRate(a.now()); a.acct.Active > 0 || a.connected && burn > 0 {
+			if burn, _, _ := a.burnRate(a.now()); (a.connected || a.acct.Active > 0) && burn > 0 || a.unpriced() {
 				return "计费中", pal.Accent
 			}
 			return "未计费", pal.Muted
@@ -192,6 +192,12 @@ func (a *App) balanceReading() reading {
 	return r
 }
 
+// unpriced: a machine was just assigned, which bills from then on, and Colab has yet to say how
+// fast. Later a rate of 0 is its answer: a notebook on a free machine costs nothing.
+func (a *App) unpriced() bool {
+	return a.acct.Active > 0 && a.officialRate() == 0 && !a.gotAt.IsZero() && a.now().Sub(a.gotAt) < 3*time.Minute
+}
+
 func (a *App) rateReading() reading {
 	burn, measured, steps := a.burnRate(a.now())
 	r := reading{value: fmt.Sprintf("%.2f CU/h", burn), col: pal.Text,
@@ -199,7 +205,7 @@ func (a *App) rateReading() reading {
 	switch {
 	case burn > 0:
 		r.col, r.sub = pal.Accent, "官方报价"
-	case a.acct.Active > 0: // it bills already; Colab has yet to say how fast
+	case a.unpriced():
 		r.value, r.col, r.sub = "读取中", pal.Accent, "已经开始计费"
 		if rate := gpuRates[a.acct.Accel]; rate > 0 {
 			r.value, r.sub = fmt.Sprintf("≈ %.0f CU/h", rate), "已经开始计费"

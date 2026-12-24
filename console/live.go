@@ -260,7 +260,7 @@ func (a *App) signInStart() {
 	ui.Button("先不登录，进入控制台").Style(s.Padding(4, 0), s.Radius(4), s.Background(s.Transparent), s.Pressed(s.Background(s.Transparent)),
 		s.BorderWidth(1), s.BorderColor(s.Transparent), s.FontSize(12), s.TextColor(pal.Text3),
 		s.Hover(s.Background(s.Transparent), s.TextColor(pal.Text)), colorMotion).
-		Tooltip("不登录也能看日志、手填服务地址；唤醒和查余额要先登录").OnClick(a.on(func() { a.skipSignIn = true }))
+		Tooltip("不登录也能看界面和日志；唤醒和查余额要先登录").OnClick(a.on(func() { a.skipSignIn = true }))
 }
 
 func (a *App) signInCode() {

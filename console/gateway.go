@@ -30,8 +30,9 @@ const (
 	// localKey is for clients that insist on a key. The address answers this PC only and asks for none.
 	localKey = "colab-yoga"
 
-	upstreamSpare = 5 * time.Minute // a pass is renewed this long before it ends
-	upstreamRetry = 5 * time.Second // and asked for again no sooner than this after a failure
+	upstreamSpare = 5 * time.Minute  // a pass is renewed this long before it ends
+	upstreamRetry = 5 * time.Second  // after a failure it is asked for again no sooner than this,
+	upstreamRest  = 30 * time.Second // twice as long after each, up to this: every question starts the bridge
 )
 
 // serverMark is a header of every answer of the server: without it, the answer is the proxy's own.
@@ -62,6 +63,8 @@ type gateway struct {
 	up      upstream
 	failed  error
 	triedAt time.Time
+	doubt   bool          // nothing answered the last time: it may lead to a machine that is gone
+	losses  int           // questions in a row that did not bring an answer from the server
 	asking  chan struct{} // closed when the question under way is answered; nil when there is none
 	epoch   int           // counts forget: an answer to a question from before it is dropped
 }
@@ -95,7 +98,22 @@ func (g *gateway) forget() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.epoch++
-	g.up, g.failed, g.triedAt = upstream{}, nil, time.Time{}
+	g.up, g.failed, g.triedAt, g.doubt, g.losses = upstream{}, nil, time.Time{}, false, 0
+}
+
+// lost: nothing answered at the end of the way. It is asked for again, but not at every request: a
+// server that is down or being deployed comes back at the same one, which serves until then.
+func (g *gateway) lost() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.doubt = true
+}
+
+// reached: the server itself answered.
+func (g *gateway) reached() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.doubt, g.losses = false, 0
 }
 
 // way is the way to the machine, asked for when there is none yet. One whose pass is about to end
@@ -105,14 +123,16 @@ func (g *gateway) way(ctx context.Context) (upstream, error) {
 		g.mu.Lock()
 		now := g.now()
 		left := g.up.expires.Sub(now)
-		resting := g.failed != nil && now.Sub(g.triedAt) < upstreamRetry
-		if g.asking == nil && !resting && (g.up.url == nil || left < upstreamSpare) {
+		rest := min(upstreamRetry<<min(max(g.losses-1, 0), 8), upstreamRest)
+		resting := (g.failed != nil || g.doubt) && now.Sub(g.triedAt) < rest
+		if g.asking == nil && !resting && (g.up.url == nil || left < upstreamSpare || g.doubt) {
 			g.asking = make(chan struct{})
 			go g.ask(g.epoch, g.asking)
 		}
 		up, failed, asking := g.up, g.failed, g.asking
+		usable := up.url != nil && left > 0 && !(g.doubt && asking != nil)
 		g.mu.Unlock()
-		if up.url != nil && left > 0 {
+		if usable {
 			return up, nil
 		}
 		if asking == nil {
@@ -133,9 +153,13 @@ func (g *gateway) ask(epoch int, done chan struct{}) {
 	defer g.mu.Unlock()
 	if epoch == g.epoch {
 		g.triedAt, g.failed = g.now(), err
-		if err == nil {
-			g.up = up
+		if err != nil || g.doubt {
+			g.losses++
 		}
+		if err == nil || g.doubt {
+			g.up = up // none, when what was in doubt is not there any more
+		}
+		g.doubt = false
 	}
 	g.asking = nil
 	close(done)
@@ -198,14 +222,17 @@ func (c controlVia) RoundTrip(r *http.Request) (*http.Response, error) {
 	out.Header.Set("X-Colab-Runtime-Proxy-Token", up.pass)
 	resp, err := c.g.proxy.Transport.RoundTrip(out)
 	if err != nil {
-		c.g.forget()
+		if !errors.Is(err, context.Canceled) {
+			c.g.lost()
+		}
 		return nil, err
 	}
 	if resp.Header.Get(serverMark) == "" { // the proxy's own word: nothing is behind it
 		resp.Body.Close()
-		c.g.forget()
+		c.g.lost()
 		return nil, errLostServer
 	}
+	c.g.reached()
 	return resp, nil
 }
 
@@ -314,9 +341,10 @@ func (g *gateway) answered(resp *http.Response) error {
 		if resp.Header.Get("Server") == "uvicorn" {
 			return errOldServer
 		}
-		g.forget()
+		g.lost()
 		return errLostServer
 	}
+	g.reached()
 	if resp.StatusCode == http.StatusUnauthorized {
 		g.refused()
 		return errBadToken
@@ -334,7 +362,7 @@ func (g *gateway) failedToPass(w http.ResponseWriter, r *http.Request, err error
 	switch err {
 	case errOldServer, errLostServer, errBadToken:
 	default:
-		g.forget()
+		g.lost()
 		err = fmt.Errorf("到云端的连接断了（%s）。", shortErr(err))
 	}
 	apiError(w, http.StatusBadGateway, err.Error())

@@ -130,10 +130,10 @@ func (a *App) serverCard() {
 				return pal.Success, "已连接"
 			case a.discovering:
 				return pal.Warning, "正在从云端找回…"
-			case a.serverURL == "":
+			case a.serverURL == "" || a.gone():
 				return pal.Muted, "没有实例"
 			}
-			return pal.Danger, fmt.Sprintf("连不上（已失败 %d 次）", a.failures)
+			return pal.Danger, "连不上，正在自动重试"
 		}
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			a.statusDot(func() s.Color { col, _ := state(); return col }, 7, func() bool { return a.discovering })

@@ -120,8 +120,10 @@ type App struct {
 	capText           *ui.Signal[string]
 	arrivals          arrivalForm // when compute units arrived, as being typed
 	askQuit           *ui.Signal[bool]
-	leaveAfterRelease bool // chosen on the way out
-	left              bool // the console was told to quit (tests read it)
+	leaveAfterRelease bool             // chosen on the way out
+	askQuitAll        *ui.Signal[bool] // the same question, where releasing takes more than it seems
+	gotAt             time.Time        // when a wake last said that a machine is assigned
+	left              bool             // the console was told to quit (tests read it)
 	logs              []string
 	serverLog         []string
 	logsOpen          bool
@@ -184,7 +186,7 @@ func newApp(p Paths) *App {
 		authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
 		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel(),
-		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false)}
+		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false), askQuitAll: ui.NewSignal(false)}
 	m := a.set.Load()
 	a.serverURL = str(m, "colabServerURL", "")
 	a.tsURL.Set(str(m, "accessTailscaleURL", ""))
@@ -1198,6 +1200,7 @@ func (a *App) gotMachine(line string) {
 		return
 	}
 	a.acct.Active, a.acct.Endpoint, a.acct.Accel = max(1, a.acct.Active), m.Endpoint, m.Accel
+	a.gotAt = a.now()
 	a.keep = readKeep(a.paths.Keep)
 	a.updateTray()
 }

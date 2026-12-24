@@ -488,7 +488,11 @@ func (a *App) quit() {
 		if a.live {
 			a.showWindow()
 		}
-		a.askQuit.Set(true)
+		if a.acct.Active == 1 && a.connected && a.kept().Mode == keepIdle {
+			a.askQuit.Set(true)
+		} else {
+			a.askQuitAll.Set(true)
+		}
 		return
 	}
 	a.leave()
@@ -502,16 +506,26 @@ func (a *App) leave() {
 }
 
 func (a *App) quitDialog() {
-	ui.AlertDialog(a.askQuit, "GPU 还在计费，确定退出？", a.follow(func() string {
+	release := a.on(func() { a.leaveAfterRelease = true; a.release() })
+	stays := func() string {
 		cost := ""
 		if rate, _, _ := a.burnRate(a.now()); rate > 0 {
 			cost = fmt.Sprintf("，每小时继续扣约 %.1f CU", rate)
 		}
 		return "退出只关掉这个程序，GPU 不会停" + cost + "。它现在的设置是：" + a.keepText() + "。"
-	}),
+	}
+	// The last button is the one Enter takes.
+	ui.AlertDialog(a.askQuit, "GPU 还在计费，确定退出？", a.follow(stays),
 		ui.AlertButton{Label: "取消"},
 		ui.AlertButton{Label: "留着，只退出", OnClick: a.on(a.leave)},
-		ui.AlertButton{Label: "释放并退出", OnClick: a.on(func() { a.leaveAfterRelease = true; a.release() })}) // the last is the one Enter takes
+		ui.AlertButton{Label: "释放并退出", OnClick: release})
+	// Releasing takes every machine of the account: one kept on purpose, or a notebook in the browser.
+	ui.AlertDialog(a.askQuitAll, "还有 Colab 实例在运行，确定退出？", a.follow(func() string {
+		return stays() + fmt.Sprintf("释放会停掉账号下全部 %d 台实例，包括在浏览器里打开的。", a.acct.Active)
+	}),
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "全部释放并退出", OnClick: release},
+		ui.AlertButton{Label: "留着，只退出", OnClick: a.on(a.leave)})
 }
 
 // ─── Tray ────────────────────────────────────────────────────────────────────

@@ -14,10 +14,14 @@ type statusRequest struct {
 	done chan struct{}
 }
 
+// gone: the address is of a machine the account no longer has.
+func (a *App) gone() bool {
+	return a.acct.Known && a.acct.Active == 0 && !a.connected && !a.waking && isRuntime(a.serverURL)
+}
+
 func (a *App) requestStatus() <-chan struct{} {
 	// Asking after a machine that is gone would start the bridge every few seconds for nothing.
-	gone := a.acct.Known && a.acct.Active == 0 && !a.connected && !a.waking && isRuntime(a.serverURL)
-	if a.serverURL == "" || gone || a.disableBackground {
+	if a.serverURL == "" || a.gone() || a.disableBackground {
 		return nil
 	}
 	if p := a.statusJob; p != nil && p.url == a.serverURL {

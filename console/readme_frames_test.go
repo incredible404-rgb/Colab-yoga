@@ -567,7 +567,7 @@ func TestReadmeFrames(t *testing.T) {
 	} {
 		a.noteWake(cleanWakeLine(l.line))
 		if strings.Contains(l.line, "成功分配") { // it bills from here
-			a.acct.Active, a.acct.Accel = 1, "G4"
+			a.acct.Active, a.acct.Accel, a.gotAt = 1, "G4", a.now()
 		}
 		a.changed()
 		r.play(l.d, 25, false)

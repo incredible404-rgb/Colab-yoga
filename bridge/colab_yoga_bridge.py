@@ -1400,6 +1400,12 @@ print('EC_DISCOVER:' + json.dumps({'url': _u, 'app_alive': _alive, 'token': _t})
 """
 
 
+def _live_sessions(sessions, endpoints) -> list:
+    """This PC's sessions whose machine still runs, the one a wake made first: with several,
+    everything here must mean the same machine."""
+    return sorted((s for s in sessions.values() if s.endpoint in endpoints), key=lambda s: s.name != "easycolab")
+
+
 def cmd_discover_url():
     """
     Find public URL of server already running on the active runtime.
@@ -1416,7 +1422,7 @@ def cmd_discover_url():
     try:
         local_sessions, assignments = _safe_sync_sessions()
         ep_map = {a.endpoint: a for a in assignments}
-        live = [s for s in local_sessions.values() if s.endpoint in ep_map]
+        live = _live_sessions(local_sessions, ep_map)
         if not live and assignments:
             a0 = assignments[0]
             s_auto = SessionState(
@@ -2266,10 +2272,7 @@ def cmd_keeper():
                     last_assign_check = cycle
                     _note(books.assigned, {a.endpoint: "" for a in assigns}, cycle, _account_id())
                     ep_map = {a.endpoint: a for a in assigns}
-                    live = sorted(
-                        (s for s in local.values() if s.endpoint in ep_map),
-                        key=lambda s: 0 if s.name == "easycolab" else 1,
-                    )
+                    live = _live_sessions(local, ep_map)
                     if not live:
                         st["exit_reason"] = "no_assignment"
                         break
@@ -2859,9 +2862,10 @@ def cmd_push_runners() -> dict:
         if not synced:
             return {"ok": False, "error": "现在查不到 Colab 实例。"}
         by_endpoint = {a.endpoint: a for a in assignments}
-        session = next((s for s in sessions.values() if s.endpoint in by_endpoint), None)
-        if session is None:
+        live = _live_sessions(sessions, by_endpoint)
+        if not live:
             return {"ok": True, "state": "idle"}
+        session = live[0]
         proxy = by_endpoint[session.endpoint].runtime_proxy_info
         session.token, session.url, session.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
         state.store.add(session)
@@ -2887,8 +2891,8 @@ def cmd_gateway() -> dict:
             return {"ok": False, "error": "现在查不到 Colab 实例。"}
         if not assignments:
             return {"ok": False, "error": "没有实例。先唤醒并加载模型。"}
-        ours = {s.endpoint for s in sessions.values()}
-        endpoint = next((a.endpoint for a in assignments if a.endpoint in ours), assignments[0].endpoint)
+        live = _live_sessions(sessions, {a.endpoint for a in assignments})
+        endpoint = live[0].endpoint if live else assignments[0].endpoint
         client = state.client
         found = client._issue_request(
             urljoin(client.colab_domain, "/tun/m/runtime-proxy-token"),

@@ -182,7 +182,7 @@ telemetry or task messages. There is no exemption for requests from 127.0.0.1:
 whatever runs on the VM comes from there (the keeper only
 reads `/health` inside the VM). A server from before the token ignores the header, so a
 console that sends one keeps working against it. The token stops the URL alone from being
-enough; it is not a defence against the tunnel operator, who relays the traffic.
+enough; it is not a defence against Google, whose proxy relays the traffic.
 
 ## VM side
 
@@ -193,7 +193,7 @@ enough; it is not a defence against the tunnel operator, who relays the traffic.
   below) and `colab_yoga_models.json` (which models are on the disk, and when each was last used).
 - `wake --load <slug>` has a new machine load that model without being asked again: the slug is
   uploaded before the server starts, and the server deletes the file and begins, side by side with
-  its tunnel. The console passes it when 服务就绪后 is set to 加载上次的模型 (`wakeLoadLast` in
+  its own start. The console passes it when 服务就绪后 is set to 加载上次的模型 (`wakeLoadLast` in
   `settings.json`, off by default). A machine that is reused ignores it, and no Hugging Face token
   goes with it.
 - A load is done when the boot script prints its banner (the line with 总启动耗时) and `:8081`
