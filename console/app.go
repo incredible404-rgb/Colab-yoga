@@ -17,15 +17,16 @@ import (
 
 // Account is what colab_bridge auth_status reports (official Colab ledger).
 type Account struct {
-	Known    bool
-	LoggedIn bool
-	Email    string
-	Balance  float64
-	Burn     float64
-	Active   int
-	Endpoint string
-	Accel    string
-	Credits  []CreditLot // soonest to expire first
+	Known          bool
+	LoggedIn       bool
+	Email          string
+	Balance        float64
+	Burn           float64
+	Active         int
+	Endpoint       string
+	OtherEndpoints []string // the keeper may be on any of the account's machines
+	Accel          string
+	Credits        []CreditLot // soonest to expire first
 }
 
 const histLen = 48
@@ -87,6 +88,7 @@ type App struct {
 	navWidth          *ui.Signal[float32]
 	connected         bool
 	failures          int
+	firstFailure      time.Time
 	status            *Status
 	statusJob         *statusRequest
 	statusAt          time.Time // when status arrived: the countdown and uptime run on from it
@@ -213,6 +215,7 @@ func newApp(p Paths) *App {
 	a.ledger = readLedger(p.Ledger)
 	a.acceptHistory(a.historyFile.check(p.History))
 	a.loadHotswap()
+	a.dropForeignLedger()
 	return a
 }
 
@@ -316,6 +319,8 @@ func (a *App) say(msg string, undo func()) {
 
 // ─── Background loop ──────────────────────────────────────────────────────────
 
+const statusInterval = 2500 * time.Millisecond
+
 func (a *App) run() {
 	a.onMain(func() {
 		a.requestStatus()
@@ -325,7 +330,7 @@ func (a *App) run() {
 		a.once("access", a.accessJob())
 	})
 	go a.secondHand()
-	t := time.NewTicker(2500 * time.Millisecond)
+	t := time.NewTicker(statusInterval)
 	for tick := 1; ; tick++ {
 		<-t.C
 		ledger := readLedger(a.paths.Ledger)
@@ -359,7 +364,7 @@ func (a *App) step(tick int, ledger Ledger) bool {
 	if a.updateDue() {
 		a.once("update", a.checkUpdate)
 	}
-	lost := a.serverURL == "" || (!a.connected && a.failures >= 4)
+	lost := a.serverURL == "" || (!a.connected && a.statusFailedFor(4))
 	if lost && a.acct.LoggedIn && a.acct.Active > 0 && !a.userClearedURL && !a.waking && !a.discovering &&
 		time.Since(a.lastDiscover) > 2*time.Minute {
 		a.discover(false)
@@ -420,10 +425,16 @@ func schedule(tick int, hidden, connected bool, active int) due {
 	}
 }
 
-func (a *App) pollStatus(url string) {
+// Faster loading polls must not shorten the grace period, nor should a
+// single slow request in the tray be enough to declare the server lost.
+func (a *App) statusFailedFor(polls int) bool {
+	return a.failures >= polls && a.now().Sub(a.firstFailure) >= time.Duration(polls)*statusInterval
+}
+
+func (a *App) pollStatus(url string, job *statusRequest) {
 	st, err := a.server.Status(url, "")
 	a.applyIf(func() bool {
-		if url != a.serverURL {
+		if job != a.statusJob || url != a.serverURL {
 			return false
 		}
 		if err != nil {
@@ -431,8 +442,11 @@ func (a *App) pollStatus(url string) {
 			if errors.Is(err, errUnauthorized) && !a.tokenStale {
 				a.noteAuth(err)
 			}
+			if a.failures == 0 {
+				a.firstFailure = a.now()
+			}
 			a.failures++
-			if a.failures >= 5 && a.connected {
+			if a.connected && a.statusFailedFor(5) {
 				a.connected = false
 				a.logf("云端服务连不上了（%s），等待自动找回…", shortErr(err))
 				return true
@@ -652,10 +666,15 @@ func parseAccount(m map[string]any) (Account, string) {
 	acct.Burn = num(m, "burn_rate_hourly", 0)
 	acct.Active = int(num(m, "active_assignments", 0))
 	acct.Credits = readCredits(m)
-	if ss, ok := m["sessions"].([]any); ok && len(ss) > 0 {
-		if s0, ok := ss[0].(map[string]any); ok {
-			acct.Endpoint, _ = s0["endpoint"].(string)
-			acct.Accel, _ = s0["accelerator"].(string)
+	ss, _ := m["sessions"].([]any)
+	for i, s := range ss {
+		session, _ := s.(map[string]any)
+		endpoint, _ := session["endpoint"].(string)
+		if i == 0 {
+			acct.Endpoint = endpoint
+			acct.Accel, _ = session["accelerator"].(string)
+		} else if endpoint != "" {
+			acct.OtherEndpoints = append(acct.OtherEndpoints, endpoint)
 		}
 	}
 	return acct, ""
@@ -732,6 +751,7 @@ func (a *App) ensureKeeper() {
 	a.applyIf(func() bool {
 		alive, machine, kept, seen := a.keeper.Alive, a.machine(), a.kept(), a.remindSeen
 		a.keeper = k
+		dropped := a.dropForeignLedger()
 		if alive && !k.Alive {
 			a.account.usingLedger = false
 			a.requestAccount()
@@ -747,7 +767,7 @@ func (a *App) ensureKeeper() {
 		if spawn {
 			a.lastKeeperSpawn = time.Now()
 		}
-		return alive != k.Alive || machine != a.machine() || kept != a.kept() || seen != a.remindSeen
+		return dropped || alive != k.Alive || machine != a.machine() || kept != a.kept() || seen != a.remindSeen
 	})
 	if !spawn {
 		return
@@ -780,6 +800,7 @@ func (a *App) setServerURL(u string, byUser bool) {
 		return
 	}
 	a.serverURL, a.failures = u, 0
+	a.statusJob = nil
 	a.urlDraft.Set(u)
 	if u == "" {
 		a.connected = false
@@ -851,12 +872,15 @@ func (a *App) touch() {
 	a.once("touch", func() {
 		st, err := a.server.Post(url, "/api/touch", map[string]any{})
 		a.apply(func() {
+			if url != a.serverURL {
+				return
+			}
 			if err != nil {
 				a.flash("续时失败：" + shortErr(err))
 				a.noteAuth(err)
 				return
 			}
-			a.applyStatus(st)
+			a.applyControlStatus(st)
 			a.flash("已续时：闲置倒计时重新开始")
 		})
 	})
@@ -899,7 +923,14 @@ func (a *App) switchTo(id string) {
 			"model_id": id, "context_length": ctx, "hf_token": hf,
 		})
 		a.apply(func() {
+			if a.switching != id {
+				return // already released
+			}
 			a.asking = false
+			if url != a.serverURL {
+				a.switching = ""
+				return
+			}
 			if err != nil {
 				a.switching = ""
 				a.notify(a.modelName(id)+" 加载失败", shortErr(err))
@@ -908,7 +939,7 @@ func (a *App) switchTo(id string) {
 			}
 			a.lastModel = id
 			_ = a.set.Set(map[string]any{"selectedModelID": id})
-			a.applyStatus(st)
+			a.applyControlStatus(st)
 		})
 	})
 }
@@ -921,12 +952,15 @@ func (a *App) unload(id string) {
 	a.once("unload", func() {
 		st, err := a.server.Post(url, "/api/unload_model", map[string]any{"model_id": id})
 		a.apply(func() {
+			if url != a.serverURL {
+				return
+			}
 			if err != nil {
 				a.flash("卸载失败：" + shortErr(err))
 				a.noteAuth(err)
 				return
 			}
-			a.applyStatus(st)
+			a.applyControlStatus(st)
 			a.flash("已卸载 " + a.modelName(id))
 		})
 	})
@@ -983,6 +1017,7 @@ func (a *App) finishRelease(m map[string]any, err error) {
 		return
 	}
 	a.setServerURL("", false)
+	a.switching, a.switchAt, a.asking = "", time.Time{}, false
 	a.status, a.connected = nil, false
 	a.hist = [3][]float64{}
 	a.acct.Burn = 0
