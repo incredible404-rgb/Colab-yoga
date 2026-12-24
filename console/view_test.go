@@ -728,7 +728,7 @@ func TestHardwareReadingsDoNotAnimate(t *testing.T) {
 }
 
 func TestFullnessColors(t *testing.T) {
-	for share, want := range map[float64]s.Color{0: pal.Success, 0.84: pal.Success, 0.85: pal.Warning, 0.94: pal.Warning, 0.95: pal.Danger, 1: pal.Danger} {
+	for share, want := range map[float64]s.Color{0: pal.Text, 0.84: pal.Text, 0.85: pal.Warning, 0.94: pal.Warning, 0.95: pal.Danger, 1: pal.Danger} {
 		if got := fullness(share); got != want {
 			t.Errorf("%.2f used: %+v", share, got)
 		}

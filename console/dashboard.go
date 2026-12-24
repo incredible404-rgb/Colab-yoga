@@ -601,7 +601,7 @@ func (a *App) mcpSummary(p Palette) (string, s.Color) {
 		case b.Reachable != nil && !*b.Reachable:
 			return "云端连不到本机", p.Danger
 		case b.Reachable != nil && *b.Reachable:
-			return "已连通", p.Success
+			return "已连通", p.Text
 		}
 		return "检查中", p.Text3
 	}
@@ -620,7 +620,7 @@ func chip(text string) {
 // ─── Hardware ─────────────────────────────────────────────────────────────────
 
 func (a *App) hardwareCard() {
-	card(3, "硬件", "已用 / 总量；颜色表示有多满", nil, func() {
+	card(3, "硬件", "已用 / 总量；快满时变色", nil, func() {
 		ui.Row().Style(s.Wrap(true), s.GapX(56), s.GapY(12)).Children(func() {
 			a.meter("GPU 显存", func(st *Status) (used, total float64) { return st.VRAMUsed, st.VRAMTotal })
 			a.meter("系统内存", func(st *Status) (used, total float64) { return st.RAMUsed, st.RAMTotal })
@@ -642,8 +642,8 @@ func (a *App) meter(label string, read func(*Status) (used, total float64)) {
 	}, false)
 }
 
-// fullness is the color of a resource of which share is used. A loaded model fills most of
-// the VRAM on purpose, so only what is nearly out turns.
+// fullness is the color of a resource of which share is used: plain until it runs short. A
+// loaded model fills most of the VRAM on purpose, so only what is nearly out turns.
 func fullness(share float64) s.Color {
 	switch {
 	case share >= 0.95:
@@ -651,7 +651,7 @@ func fullness(share float64) s.Color {
 	case share >= 0.85:
 		return pal.Warning
 	}
-	return pal.Success
+	return pal.Text
 }
 
 // hairline parts what shares a card. Alone in that, it has to be plainer than a card's edge.

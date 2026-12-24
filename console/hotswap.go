@@ -13,8 +13,8 @@ const (
 )
 
 // hotswapState is a one-shot display snapshot handed from a retiring console binary to its
-// replacement during a local upgrade so frame 1 already shows the live GPU, balance and
-// 2-minute hardware sparklines. It carries no tokens, keys, runner scripts or raw logs.
+// replacement during a local upgrade so frame 1 already shows the live GPU and balance.
+// It carries no tokens, keys, runner scripts or raw logs.
 type hotswapState struct {
 	SavedAt    time.Time `json:"saved_at"`
 	Page       string    `json:"page,omitempty"`
