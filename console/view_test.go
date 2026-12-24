@@ -840,7 +840,7 @@ func TestAgentsRowSpeaksOfMagpieOnlyWhereItIsInTheWay(t *testing.T) {
 		{"installed, not set up", MagpieProbe{Installed: true}, true, "ok", ""},
 		{"set up", set, true, "ok", ""},
 		{"no answer about the gateway", with(func(m *MagpieProbe) { m.GatewayUp = nil }), true, "ok", ""},
-		{"off", with(func(m *MagpieProbe) { m.Off = true }), true, "warn", "关着"},
+		{"off, as the user set it", with(func(m *MagpieProbe) { m.Off = true }), true, "ok", ""},
 		{"not running", with(func(m *MagpieProbe) { m.GatewayUp = &no }), true, "warn", "没有在运行"},
 		{"another model", with(func(m *MagpieProbe) { m.Listed = false }), true, "warn", "重新添加"},
 		{"off, but no model either", with(func(m *MagpieProbe) { m.Off = true }), false, "idle", ""},
@@ -940,5 +940,28 @@ func TestAWakeSaysWhatItCostsBeforeItIsClicked(t *testing.T) {
 	tt.Frame()
 	if err := tt.Click("去 Colab 购买"); err != nil || len(a.opened) != 1 || a.opened[0] != buyPage {
 		t.Errorf("%v, opened %q", err, a.opened)
+	}
+}
+
+// From the moment Colab gives a machine it bills, whatever the account's figures say yet.
+func TestTheBillRunsFromTheMachineOn(t *testing.T) {
+	a := fakeApp(t)
+	stateWaking(a)
+	tt := show(t, a, 1440, 900)
+	if !hasTextPart(tt, "未计费") {
+		t.Error("no machine yet, nothing bills")
+	}
+	a.gotMachine(`{"endpoint":"gpu-g4-x","accel":"G4"}`)
+	tt.Frame()
+	tt.Advance(time.Second)
+	for _, want := range []string{"计费中", "≈ 10 CU/h", "已经开始计费", "机器已分到"} {
+		if !hasTextPart(tt, want) {
+			t.Errorf("no %q; texts %q", want, tt.Texts())
+		}
+	}
+	for _, w := range a.waysIn() {
+		if w.state == "down" {
+			t.Errorf("a wake is no fault: %+v", w)
+		}
 	}
 }

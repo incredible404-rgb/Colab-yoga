@@ -121,9 +121,12 @@ func (a *App) runtimeLine(p Palette) (col s.Color, text, tip string) {
 	if code, name := regionOf(a.acct.Endpoint); code != "" {
 		region = " · " + strings.TrimSpace(name+" "+code)
 	}
-	gpu := a.acct.Accel
+	gpu, full := a.acct.Accel, a.acct.Accel
 	if st := a.status; st != nil && st.GPUName != "" && a.connected {
-		gpu = strings.TrimSpace(gpu + " · " + shortGPU(st.GPUName))
+		full = strings.TrimSpace(gpu + " · " + shortGPU(st.GPUName))
+		if gpu == "" {
+			gpu = shortGPU(st.GPUName)
+		}
 	}
 	switch {
 	case a.releasing:
@@ -140,8 +143,7 @@ func (a *App) runtimeLine(p Palette) (col s.Color, text, tip string) {
 	// The state comes first: in a narrow window the line is cut at its end, which then
 	// costs the region or the GPU's name rather than the word that matters.
 	case a.connected:
-		text = "在线" + sep(gpu) + region
-		return p.Success, text, text
+		return p.Success, "在线" + sep(gpu) + region, "在线" + sep(full) + region
 	case a.acct.Active > 0:
 		text = "实例在计费，正在找回服务地址" + sep(gpu) + region
 		return p.Warning, text, text
@@ -472,7 +474,7 @@ func (a *App) keepButton() {
 			if c := a.kept(); c.Mode == keepUntil {
 				return "从" + dayTime(c.Until, a.now()) + "再往后延 1 小时"
 			}
-			return "重置闲置自动释放倒计时"
+			return "闲置倒计时从头开始，不额外收费"
 		},
 		do: func() {
 			if c := a.kept(); c.Mode == keepUntil {
@@ -513,7 +515,7 @@ func (a *App) navList() {
 					if a.status == nil {
 						return ""
 					}
-					return fmt.Sprintf("显存 %.0f GB", a.status.VRAMTotal)
+					return strings.TrimSpace(fmt.Sprintf("%s 显存 %.0f GB", a.acct.Accel, a.status.VRAMTotal))
 				}), 12, pal.Text3)
 			})
 			a.manageButton()
@@ -1573,11 +1575,18 @@ func modelLabel(m *Model) string {
 	return fmt.Sprintf("%s  ·  %.0f GB", m.Name, m.SizeGB)
 }
 
+// gpuVRAM is the G4's, in GB, which the models here are made for.
+const gpuVRAM = 96
+
 // modelSummary is the small line under a model's name in the left rail.
 func modelSummary(tags []string, sizeGB float64) string {
 	parts := append([]string{}, tags...)
 	if sizeGB > 0 {
-		parts = append(parts, fmt.Sprintf("%.0f GB", sizeGB))
+		size := fmt.Sprintf("%.0f GB", sizeGB)
+		if sizeGB > gpuVRAM { // made to run with the rest in the machine's memory
+			size += "（显存+内存）"
+		}
+		parts = append(parts, size)
 	}
 	return strings.Join(parts, " · ")
 }

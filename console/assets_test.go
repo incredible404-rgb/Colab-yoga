@@ -64,7 +64,7 @@ func TestPostAssets(t *testing.T) {
 		a.page = "connection"
 		r := newRecorder(t, a, 1440, 900, 2, 60, "")
 		hdr, ok1 := r.tt.Find("云端实例")
-		btn, ok2 := r.tt.Find("唤醒实例并部署")
+		btn, ok2 := r.tt.Find("唤醒 G4")
 		if !ok1 || !ok2 {
 			t.Fatalf("connection page anchors missing: %v %v", ok1, ok2)
 		}

@@ -18,35 +18,14 @@ Download, sign in, wake: no Python to install, no network to configure, no keys 
 
 The model list comes with the package, from [colab-gpu-llm-service](https://github.com/incredible404-rgb/colab-gpu-llm-service) (engines: `llama.cpp` and `Strata`). A Hugging Face link adds a model of your own.
 
-## Implemented features
-
-- GPU and models: wake, load and switch models, extend, release, independent keepalive, and idle shutdown.
-- Expiring compute units: the balance is kept by arrival, and the bill card shows how much expires first, on which day, and the daily use that wastes none. Colab reports no such breakdown; it is worked out from "90 days from arrival, soonest to expire is used first". Units that were there before the console only have a latest day; 每一批 (every lot) on the card is where to say when they arrived.
-- Where it went: the bill card splits what this session was actually charged into inference, getting ready and loading, and idle. Every session leaves a record of what it used and why it ended; **往次** (past sessions) shows the last 10 and the past 7 days. The record stays on this computer.
-- One address on this PC: web chat and API are at `http://127.0.0.1:3427`, through Colab's own port proxy. Only this PC can reach it.
-- For agents: **接入** (connect) has the start commands for Claude Code and Codex, the OpenCode config, and adds a provider to Magpie with one click. An MCP server lets an agent read the balance, switch models and change the idle time; waking and releasing need your leave first.
-- Status and usage: balance, burn rate, VRAM, inference slots, and whether each way in works. A model that is loading, one that serves and one that no longer answers are told apart.
-- The cloud's model on this PC (optional): the model in the web chat can read and write files here and run commands. It starts with a wake and stops when the last session ends.
-- Native UI: system tray, dark and light palettes, spring motion, press feedback, and reduced motion. Not connected, it draws no frames at all; connected, only for a new reading, a change of state, or a load.
-
-## Components
-
-| Directory | Runs on | Role |
-|---|---|---|
-| `console/` | Local machine | `Colab-yoga.exe` (Windows) / `Colab-yoga.app` (macOS): native UI built with Go + [MyGo](https://github.com/egoist/mygo), resident in the system tray / menu bar |
-| `bridge/` | Local machine | `colab_yoga_bridge.py`: Google account auth, wake, endpoint discovery, release, and background keepalive (`keeper`) |
-| `server/` | Colab VM | `colab_yoga_server.py`: HTTP API, the way from the local address to the model, idle watchdog, and MCP forwarding; `vm_boot.py`: executed inside the VM kernel on wake |
-| `models/` (installs only) | Local machine | The part of colab-gpu-llm-service that registers models and writes their boot scripts, pinned by `tools/model_kit.json` |
-| `tools/` | Local machine | `install.py`: checks, build, runtime and dependency setup, installation, shortcuts, and config migration; `package.py`: builds the portable release zip |
-
-Conventions shared across components (directory layout, APIs, state fields, and keepalive rules) are documented in [docs/architecture.md](docs/architecture.md).
-
 ## Getting started
 
-You need a Google account and paid Colab compute units (Colab Pro, Pro+, or [bought alone](https://colab.research.google.com/signup)).
+You need a Google account and paid Colab compute units (Colab Pro, Pro+, or [bought alone](https://colab.research.google.com/signup)). Which GPU types you can get depends on your plan.
+
+**Cost**: Colab bills in compute units (CU), 100 CU for about 10 US dollars. A G4 takes about 10 CU, so about 1 dollar, an hour (prices of December 2026; Colab's page has the current ones). **Billing runs from the moment you get a machine until it is released, chatting or not.**
 
 1. **Download**: unzip the [portable package](https://github.com/incredible404-rgb/Colab-yoga/releases), run `Colab-yoga.exe` (Windows) or open `Colab-yoga.app` (macOS), and sign in with Google.
-2. **Wake**: click **唤醒 G4** (wake). Beside it stands about what it costs an hour and how long the balance lasts. Billing starts once there is a machine, ready within a minute or two.
+2. **Wake**: click **唤醒 G4** (wake). Above it stands about what it costs an hour and how long the balance lasts. Billing starts once there is a machine, ready within a minute or two.
 3. **Load a model**: click **加载** (load) on one in the left rail. Downloading and loading take some minutes; then open the web chat.
 
 For agents, click **接入…** on the dashboard; see [Agents](#agents). Click **释放** (release) when done. Forgotten, it releases itself after 30 minutes without use.
@@ -57,6 +36,17 @@ For agents, click **接入…** on the dashboard; see [Agents](#agents). Click *
 
 **Versions of one base model stand together**: quantisations and fine-tunes are traced through their Hugging Face model cards to the original model and share one card, with nothing to sort by hand. Click a multi-version card's header to collapse it (the choice is remembered, and a running or loading version still shows in one line while folded); click the star or right-click to pin a series or individual version, drag vertically (or use Move Up / Down in the menu) to reorder cards and versions, and hide either a whole series or a single version without removing it (restore in one click from the **已隐藏** drawer at the foot of the list).
 
+
+## Implemented features
+
+- GPU and models: wake, load and switch models, extend, release, independent keepalive, and idle shutdown.
+- Expiring compute units: the balance is kept by arrival, and the bill card shows how much expires first, on which day, and the daily use that wastes none. Colab reports no such breakdown; it is worked out from "90 days from arrival, soonest to expire is used first". Units that were there before the console only have a latest day; 每一批 (every lot) on the card is where to say when they arrived.
+- Where it went: the bill card splits what this session was actually charged into inference, getting ready and loading, and idle. Every session leaves a record of what it used and why it ended; **往次** (past sessions) shows the last 10 and the past 7 days. The record stays on this computer.
+- One address on this PC: web chat and API are at `http://127.0.0.1:3427`, through Colab's own port proxy. Only this PC can reach it.
+- For agents: **接入** (connect) has the start commands for Claude Code and Codex, the OpenCode config, and adds a provider to Magpie with one click. An MCP server lets an agent read the balance, switch models and change the idle time; waking and releasing need your leave first.
+- Status and usage: balance, burn rate, VRAM, inference slots, and whether each way in works. A model that is loading, one that serves and one that no longer answers are told apart.
+- The cloud's model on this PC (optional): the model in the web chat can read and write files here and run commands. It starts with a wake and stops when the last session ends.
+- Native UI: system tray, dark and light palettes, spring motion, press feedback, and reduced motion. Not connected, it draws no frames at all; connected, only for a new reading, a change of state, or a load.
 
 ## Deployment
 
@@ -160,6 +150,18 @@ It needs Node.js, Pi and the Tailscale setup above. Choose the folder and start 
 - **So that it is not forgotten**, a held machine puts an orange mark on the tray icon, and notifications come at the CU line you set, after 1 hour without use (then less and less often), at 11 and 23 hours, and after 10 minutes without a heartbeat. They **only remind, never release**. Quitting the console asks first while a GPU bills.
 - On Windows a scheduled task, `Colab-yoga keeper`, checks every 5 minutes and restarts a keeper that died; it is removed when no instance is left.
 - Instance keepalive is handled by an independent `keeper` process, so closing or exiting the console does not interrupt a running GPU; a command-line `bridge wake` also starts the keeper itself once the server is up. The server's full status and control calls (load, unload, idle timer, release) need a random Bearer token that wake delivers and stores in `%LOCALAPPDATA%\Colab-yoga\server_token.json`; the console attaches it automatically. Only `GET /health` exposes minimal public health fields; full `/api/status` and logs require the token. If a local update remains connected to an older cloud server, use **Redeploy** to update the server too; the next wake deploys a matching version automatically. The cloud watchdog counts activity across web chat, Magpie, and MCP as active usage, releasing the instance only after the configured idle timeout (default: 30 minutes), with a system notification 5 minutes before release.
+
+## Components
+
+| Directory | Runs on | Role |
+|---|---|---|
+| `console/` | Local machine | `Colab-yoga.exe` (Windows) / `Colab-yoga.app` (macOS): native UI built with Go + [MyGo](https://github.com/egoist/mygo), resident in the system tray / menu bar |
+| `bridge/` | Local machine | `colab_yoga_bridge.py`: Google account auth, wake, endpoint discovery, release, and background keepalive (`keeper`) |
+| `server/` | Colab VM | `colab_yoga_server.py`: HTTP API, the way from the local address to the model, idle watchdog, and MCP forwarding; `vm_boot.py`: executed inside the VM kernel on wake |
+| `models/` (installs only) | Local machine | The part of colab-gpu-llm-service that registers models and writes their boot scripts, pinned by `tools/model_kit.json` |
+| `tools/` | Local machine | `install.py`: checks, build, runtime and dependency setup, installation, shortcuts, and config migration; `package.py`: builds the portable release zip |
+
+Conventions shared across components (directory layout, APIs, state fields, and keepalive rules) are documented in [docs/architecture.md](docs/architecture.md).
 
 ## Development
 

@@ -73,13 +73,13 @@ func (a *App) runtimeCard() {
 		ui.Row().Style(s.Wrap(true), s.GapX(32), s.GapY(12), s.Align(s.Start)).Children(func() {
 			a.metric("运行中的实例", 20, func() reading { return reading{value: fmt.Sprintf("%d 台", a.acct.Active), col: pal.Text} })
 			a.metric("机房", 20, func() reading {
-				if code, region := regionOf(a.acct.Endpoint); code != "" {
+				if code, region := regionOf(a.acct.Endpoint); code != "" && a.acct.Active > 0 {
 					return reading{value: strings.TrimSpace(region + " " + code), col: pal.Text}
 				}
 				return reading{value: "—", col: pal.Text}
 			})
 			a.metric("GPU", 20, func() reading {
-				if a.acct.Accel == "" {
+				if a.acct.Accel == "" || a.acct.Active == 0 {
 					return reading{value: "—", col: pal.Text}
 				}
 				return reading{value: a.acct.Accel, col: pal.Text}
@@ -105,7 +105,7 @@ func (a *App) runtimeCard() {
 				case a.acct.Active > 0:
 					return "重新部署服务端"
 				}
-				return "唤醒实例并部署"
+				return "唤醒 " + a.gpu
 			}), button{off: func() string {
 				switch {
 				case a.grab != nil:
@@ -116,14 +116,14 @@ func (a *App) runtimeCard() {
 				return a.redeployOff()
 			}, tip: is("已有实例时复用同一台机器，只重启服务端；:8081 上的模型不受影响"), do: a.wake})
 			ui.Show(a.follow(func() bool { return a.grab != nil }), func() { a.stopGrabButton() }, func() {
-				a.grabButton(func() string { return "抢 " + a.gpu })
+				a.grabButton(func() string { return "一直抢 " + a.gpu })
 			})
 		})
 	})
 }
 
 func (a *App) serverCard() {
-	card(3, "云端服务", "装在那台机器上，负责加载模型和计时释放。连接断了会自动找回。", nil, func() {
+	card(3, "云端服务", "装在 Colab 机器上的程序，负责加载模型和计时释放。连接断了会自动找回。", nil, func() {
 		state := func() (s.Color, string) {
 			switch {
 			case a.connected:

@@ -70,7 +70,7 @@ func TestGrabFromTheMenuAndTheConnectionPage(t *testing.T) {
 	stateIdle(b)
 	b.page, b.gpu = "connection", "A100"
 	tt = show(t, b, 1440, 900)
-	if err := tt.Click("抢 A100"); err != nil || b.grab == nil || b.grab.gpu != "A100" {
+	if err := tt.Click("一直抢 A100"); err != nil || b.grab == nil || b.grab.gpu != "A100" {
 		t.Fatalf("the connection page must start a grab: %v, grab=%+v", err, b.grab)
 	}
 	if tt.Frame(); hasTextPart(tt, "部署中") {
@@ -85,7 +85,7 @@ func TestTheRingClosesBeforeTheStagesTakeOver(t *testing.T) {
 	stateGrabbing(a)
 	tt := show(t, a, 1440, 900)
 	tt.Advance(time.Second)
-	if !tt.HasExactText("5") || hasTextPart(tt, "启动内核") {
+	if !tt.HasExactText("5") || hasTextPart(tt, "启动机器") {
 		t.Errorf("a grab shows the request it is at and no stages yet; texts %q", tt.Texts())
 	}
 	a.wakeStage = 1
@@ -96,7 +96,7 @@ func TestTheRingClosesBeforeTheStagesTakeOver(t *testing.T) {
 		t.Errorf("a machine that came is marked; texts %q", tt.Texts())
 	}
 	tt.Advance(grabWon + time.Second)
-	if hasTextPart(tt, "抢到了，") || !hasTextPart(tt, "启动内核") {
+	if hasTextPart(tt, "抢到了，") || !hasTextPart(tt, "启动机器") {
 		t.Errorf("then the stages take over; texts %q", tt.Texts())
 	}
 }

@@ -271,7 +271,7 @@ func (a *App) keepCard() {
 			}, 7)
 			words(a.timed(func() string {
 				if a.machine() == "" {
-					return "下一台：" + a.keepText()
+					return "唤醒后：" + a.keepText()
 				}
 				return "这台：" + a.keepText()
 			}), 13, pal.Text, s.FontWeight(600), s.FontFeatures("tnum"), s.Pretty(true)).ContentTransition(crossfade)
@@ -388,7 +388,7 @@ func (a *App) keepHoldPanel() {
 func (a *App) keepLine() (string, float64) {
 	c, now := a.kept(), a.now()
 	if a.machine() == "" {
-		return "下一台：" + a.keepText(), -1
+		return "唤醒后：" + a.keepText(), -1
 	}
 	switch c.Mode {
 	case keepUntil:
@@ -505,13 +505,13 @@ func (a *App) quitDialog() {
 	ui.AlertDialog(a.askQuit, "GPU 还在计费，确定退出？", a.follow(func() string {
 		cost := ""
 		if rate, _, _ := a.burnRate(a.now()); rate > 0 {
-			cost = fmt.Sprintf("每小时约 %.1f CU。", rate)
+			cost = fmt.Sprintf("，每小时继续扣约 %.1f CU", rate)
 		}
-		return cost + "退出只是关掉这个程序，GPU 照旧：" + a.keepText() + "。"
+		return "退出只关掉这个程序，GPU 不会停" + cost + "。它现在的设置是：" + a.keepText() + "。"
 	}),
 		ui.AlertButton{Label: "取消"},
-		ui.AlertButton{Label: "释放并退出", OnClick: a.on(func() { a.leaveAfterRelease = true; a.release() })},
-		ui.AlertButton{Label: "留着，只退出", OnClick: a.on(a.leave)})
+		ui.AlertButton{Label: "留着，只退出", OnClick: a.on(a.leave)},
+		ui.AlertButton{Label: "释放并退出", OnClick: a.on(func() { a.leaveAfterRelease = true; a.release() })}) // the last is the one Enter takes
 }
 
 // ─── Tray ────────────────────────────────────────────────────────────────────

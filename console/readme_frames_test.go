@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -553,17 +554,6 @@ func TestReadmeFrames(t *testing.T) {
 	r := newRecorder(t, a, 1080, 675, 1, 15, dir)
 
 	r.holdStill(800 * time.Millisecond)
-	r.tt.Scroll(ui.Point{X: 800, Y: 550}, 0, 700)
-	r.play(600*time.Millisecond, 1, false)
-	r.click("启动")
-	r.play(750*time.Millisecond, 1, false)
-	a.access.MCPUp = true
-	a.finishMCPStart(mcpStart{OK: true, State: "started"})
-	a.changed()
-	r.play(700*time.Millisecond, 1, false)
-	r.tt.Scroll(ui.Point{X: 800, Y: 350}, 0, -1200)
-	r.play(550*time.Millisecond, 1, false)
-
 	r.click("唤醒 G4")
 	for _, l := range []struct {
 		line string
@@ -576,6 +566,9 @@ func TestReadmeFrames(t *testing.T) {
 		{"WAKE_LOG: 正在下发控制接口令牌...", 400 * time.Millisecond},
 	} {
 		a.noteWake(cleanWakeLine(l.line))
+		if strings.Contains(l.line, "成功分配") { // it bills from here
+			a.acct.Active, a.acct.Accel = 1, "G4"
+		}
 		a.changed()
 		r.play(l.d, 25, false)
 	}
@@ -584,7 +577,7 @@ func TestReadmeFrames(t *testing.T) {
 	r.play(400*time.Millisecond, 25, false)
 
 	// Connected, waiting for a model.
-	llm.Online, llm.State = false, modelOff
+	llm.Online, llm.State, llm.MCP = false, modelOff, nil // the bridge to this PC is an extra
 	st.LLM, st.Uptime, st.VRAMUsed, st.IdleRemaining, st.Use = &llm, 118, 0.6, 1800, nil
 	a.waking, a.serverURL = false, "https://demo.example.com"
 	a.acct.Active, a.acct.Burn, a.acct.Accel, a.acct.Endpoint = 1, 10.05, "G4", "gpu-g4-s-asso1c0-demo0001"

@@ -109,7 +109,7 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 		{"no instance", stateIdle, []string{"唤醒 G4", "选择 GPU 型号", "加载模型", "打开网页对话", "续时", "释放", "没有实例 · 不计费"},
 			[]string{"重新部署", "已唤醒", "已加载"}, 1, "唤醒 G4", func(a *App) bool { return a.waking },
 			[]string{"加载模型", "打开网页对话", "续时", "释放"}, false},
-		{"waking", stateWaking, []string{"唤醒中…", "正在部署服务端…", "01:18", "加载模型", "打开网页对话", "释放"},
+		{"waking", stateWaking, []string{"唤醒中…", "正在装上服务…", "01:18", "加载模型", "打开网页对话", "释放"},
 			[]string{"唤醒 G4", "选择 GPU 型号", "已唤醒", "已加载"}, 0, "", nil, []string{"加载模型", "打开网页对话", "续时"}, true},
 		{"billing without its server", stateLost, []string{"重新部署", "加载模型", "打开网页对话", "释放"},
 			[]string{"唤醒 G4", "已唤醒", "已加载"}, 0, "重新部署", func(a *App) bool { return a.waking },
@@ -374,7 +374,7 @@ func TestWakeShowsItsStagesAndWhereItFailed(t *testing.T) {
 	a.waking, a.wakeErr = false, "Colab 暂时没有空闲的 G4"
 	tt.Frame()
 	tt.Advance(2 * time.Second)
-	for _, want := range []string{"唤醒失败", "Colab 暂时没有空闲的 G4", "部署服务端", "唤醒 G4", "查看日志"} {
+	for _, want := range []string{"唤醒失败", "Colab 暂时没有空闲的 G4", "装上服务", "唤醒 G4", "查看日志"} {
 		if !hasTextPart(tt, want) {
 			t.Errorf("failed wake lacks %q; texts %q", want, tt.Texts())
 		}
@@ -440,7 +440,7 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 		t.Errorf("no instance: MCP shows red %q", text)
 	}
 	tt := show(t, a, 1440, 900)
-	if hasTextPart(tt, "硬件") || hasTextPart(tt, "推理槽位") {
+	if hasTextPart(tt, "硬件") || hasTextPart(tt, "正在回答") {
 		t.Errorf("no instance: empty charts and dashes still show; texts %q", tt.Texts())
 	}
 	stateLost(a)
@@ -457,11 +457,12 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 
 func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 	a := fakeApp(t)
+	a.access.Magpie.Off, a.access.Magpie.Listed = false, false
 	tt := show(t, a, 1440, 900)
 	if hasTextPart(tt, "加载模型后可用") {
 		t.Error("a way in that works should keep its note for the tooltip")
 	}
-	if !hasTextPart(tt, "Magpie 里的「Colab Qwen」是关着的") {
+	if !hasTextPart(tt, "点「接入…」重新添加一次") {
 		t.Errorf("a way in that needs attention must say what; texts %q", tt.Texts())
 	}
 	if !hasTextPart(tt, "已运行 01:19:50") || hasTextPart(tt, "这里管算力和模型") {

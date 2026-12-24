@@ -128,7 +128,7 @@ func agoText(d time.Duration) string {
 func (a *App) billCard() ui.Element {
 	return card(2, "算力账单", "余额与扣费以 Colab 官方账本的实际扣减为准", func() {
 		a.pill(func() (string, s.Color) {
-			if burn, _, _ := a.burnRate(a.now()); (a.connected || a.acct.Active > 0) && burn > 0 {
+			if burn, _, _ := a.burnRate(a.now()); a.acct.Active > 0 || a.connected && burn > 0 {
 				return "计费中", pal.Accent
 			}
 			return "未计费", pal.Muted
@@ -155,6 +155,8 @@ func (a *App) billCard() ui.Element {
 					return pal.Success, "后台保活运行中：关掉这个窗口也不影响 GPU"
 				case a.connected:
 					return pal.Warning, "后台保活没在跑，几十秒内会自动启动"
+				case a.waking && a.acct.Active > 0:
+					return pal.Muted, "机器已分到。就绪后由后台保活看着，关掉窗口也不影响"
 				}
 				return pal.Muted, "没有实例时不需要保活"
 			}
@@ -194,8 +196,14 @@ func (a *App) rateReading() reading {
 	burn, measured, steps := a.burnRate(a.now())
 	r := reading{value: fmt.Sprintf("%.2f CU/h", burn), col: pal.Text,
 		tip: "Colab 官方报价。账本结算满 3 次（开机约 20 分钟）后改用余额实际扣减算出的速率"}
-	if burn > 0 {
+	switch {
+	case burn > 0:
 		r.col, r.sub = pal.Accent, "官方报价"
+	case a.acct.Active > 0: // it bills already; Colab has yet to say how fast
+		r.value, r.col, r.sub = "读取中", pal.Accent, "已经开始计费"
+		if rate := gpuRates[a.acct.Accel]; rate > 0 {
+			r.value, r.sub = fmt.Sprintf("≈ %.0f CU/h", rate), "已经开始计费"
+		}
 	}
 	if measured {
 		r.sub = "账本实测"
@@ -241,7 +249,7 @@ func (a *App) idleBlock() {
 				case !held && frac() < 0.2:
 					return pal.Danger
 				}
-				return pal.Accent
+				return pal.Text3 // time enough: nothing to look at
 			}, "留多久")
 		})
 	})
@@ -528,12 +536,12 @@ func (a *App) servedRows() {
 				}
 				return nil
 			}
-			a.metric("推理槽位", 16, func() reading {
+			a.metric("正在回答", 16, func() reading {
 				r := reading{value: "—", col: pal.Text}
 				if l := llm(); l != nil {
-					r.value = fmt.Sprintf("%d / %d 忙", l.SlotsBusy, l.SlotsTotal)
+					r.value = fmt.Sprintf("%d / %d", l.SlotsBusy, l.SlotsTotal)
 				} else if a.access.Llama.OK {
-					r.value = fmt.Sprintf("%d / %d 忙", a.access.Llama.SlotsBusy, a.access.Llama.SlotsTotal)
+					r.value = fmt.Sprintf("%d / %d", a.access.Llama.SlotsBusy, a.access.Llama.SlotsTotal)
 				}
 				return r
 			})
@@ -771,6 +779,8 @@ func (a *App) waysIn() []wayIn {
 		note = "还没有实例。抢到并加载模型后可用。"
 	case a.noRuntime():
 		note = "没有实例。唤醒并加载模型后可用。"
+	case a.waking:
+		note = "正在唤醒，加载模型后可用。"
 	case !a.connected:
 		state, note = "down", "云端服务没连上，正在自动找回。"
 	case !online:
@@ -815,8 +825,7 @@ func (a *App) magpieState(model string) (state, note string) {
 		return model, ""
 	}
 	switch {
-	case mg.Off:
-		return "warn", fmt.Sprintf("Magpie 里的「%s」是关着的，在 Magpie 里打开它。", mg.ProviderName)
+	case mg.Off: // as the user set it
 	case mg.GatewayUp != nil && !*mg.GatewayUp:
 		return "warn", "Magpie 没有在运行，打开它就行。"
 	case !mg.Listed:

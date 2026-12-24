@@ -23,8 +23,8 @@ var (
 // log lines, so its stage is read from their wording (wakeStageOf): a line this does not
 // recognise leaves the stage where it was and still shows as the latest line.
 var (
-	wakeStages = []string{"申请 GPU", "启动内核", "部署服务端", "服务就绪"}
-	wakeDoing  = []string{"正在申请 GPU…", "正在启动内核…", "正在部署服务端…", "服务已就绪，正在连接…"}
+	wakeStages = []string{"申请 GPU", "启动机器", "装上服务", "服务就绪"}
+	wakeDoing  = []string{"正在申请 GPU…", "正在启动机器…", "正在装上服务…", "服务已就绪，正在连接…"}
 	loadStages = []string{"下载权重", "装入显存", "模型就绪"}
 )
 
@@ -242,7 +242,7 @@ func (a *App) signInPage() {
 func (a *App) signInStart() {
 	title("登录 Google 账号", 34)
 	words("用来申请 Colab 的 GPU 和查余额。只需要做一次，之后会一直保持登录。", 14, pal.Text2)
-	words("跑大模型要用付费的 Colab 算力：Colab Pro、Pro+，或单独购买。还没有的话，登录后再买也行。", 13, pal.Text3, s.Pretty(true))
+	words("跑大模型要用付费的 Colab 算力，单位是 CU，100 CU 约 10 美元。G4 每小时约 10 CU，也就是约 1 美元。还没有的话，登录后再买也行。", 13, pal.Text3, s.Pretty(true))
 	a.button(a.follow(func() string {
 		if a.authBusy {
 			return "正在打开授权页…"
@@ -254,7 +254,7 @@ func (a *App) signInStart() {
 		}
 		return ""
 	}, do: a.startBinding}, s.Margin(6, 0, 0, 0))
-	words("会在浏览器打开 Google 授权页，授权后把页面上的授权码粘贴回来。", 12, pal.Text3)
+	words("会在浏览器打开 Google 授权页。用的是 Google 官方 Colab 命令行工具的身份，页面上显示它的名字是正常的。", 12, pal.Text3)
 	// Signing in can be passed by: the log and the server address are worth reaching
 	// most when the authorization itself is what fails.
 	ui.Button("先不登录，进入控制台").Style(s.Padding(4, 0), s.Radius(4), s.Background(s.Transparent), s.Pressed(s.Background(s.Transparent)),
@@ -265,7 +265,7 @@ func (a *App) signInStart() {
 
 func (a *App) signInCode() {
 	title("粘贴授权码", 34)
-	words("在浏览器里完成授权，把页面上显示的授权码粘贴到这里。", 14, pal.Text2)
+	words("在浏览器里点允许，页面会显示一串授权码。复制它粘贴到这里，然后可以关掉那个页面。", 14, pal.Text2)
 	busy := func() string {
 		if a.authBusy {
 			return "正在处理…"

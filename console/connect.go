@@ -292,14 +292,14 @@ func (a *App) agentsDialog() {
 		})
 		size := ui.Current().Size()
 		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(640, size.Get().Height-240) }), s.Width(s.Fill), s.Gap(20)).Children(func() {
-			section("用云端的模型", "地址和模型名固定，换机器、换模型都不用改。复制的命令只在那个终端窗口里有效，不动原来的配置。", func() {
+			section("用云端的模型", "地址和模型名固定，换机器、换模型都不用改。", func() {
 				ui.Show(has("claude"), func() {
-					row("Claude Code", "", func() {
+					row("Claude Code", "先加载模型，再粘贴到新终端运行。那个终端里的 Claude Code 会改用 Colab 上的模型，关掉就恢复。", func() {
 						copying("复制启动命令", a.modelCommand("claude", runtime.GOOS), "已复制，粘贴到终端运行")
 					})
 				})
 				ui.Show(has("codex"), func() {
-					row("Codex", "", func() {
+					row("Codex", "同上，只管那一个终端。", func() {
 						copying("复制启动命令", a.modelCommand("codex", runtime.GOOS), "已复制，粘贴到终端运行")
 					})
 				})
@@ -324,7 +324,7 @@ func (a *App) agentsDialog() {
 		ui.Show(a.follow(func() bool { return a.agents.err != "" }), func() {
 			words(a.follow(func() string { return a.agents.err }), 12, pal.Danger, s.Pretty(true))
 		})
-		ui.Row().Style(s.Justify(s.End)).Children(func() {
+		ui.Row().Style(s.Justify(s.End), s.Padding(14, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border)).Children(func() {
 			a.button("完成", button{look: is(ink), do: func() { a.agents.open.Set(false) }})
 		})
 	})
