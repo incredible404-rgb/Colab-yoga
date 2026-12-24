@@ -12,6 +12,7 @@ import itertools
 import json
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -385,7 +386,12 @@ class WakeTests(Case):
         self.uploads, self.boots, self.kept_alive = {}, [], 0
         self.fresh = types.SimpleNamespace(name="easycolab", endpoint="new", accelerator="G4", url="u", token="t", kernel_id=None, session_id=None)
 
+        self.refused, self.on_upload, self.at_boot = set(), lambda dst: None, set()
+
         def upload(src, dst):
+            self.on_upload(dst)
+            if dst in self.refused:
+                raise OSError("reset")
             self.uploads[dst] = Path(src).read_text(encoding="utf-8", errors="replace")[:80]
         test = self
 
@@ -394,6 +400,7 @@ class WakeTests(Case):
                 pass
 
             def execute_code(self, code, allow_stdin, output_hook, timeout):
+                test.at_boot = set(test.uploads)
                 step = test.boots.pop(0)
                 if step != "dies first":
                     output_hook({"text": "WAKE_URL:https://x"})
@@ -415,11 +422,11 @@ class WakeTests(Case):
             self.addCleanup(p.stop)
         cb.state.history = None
 
-    def wake(self, *boots, gpu="G4") -> tuple[bool, str]:
+    def wake(self, *boots, gpu="G4", **kw) -> tuple[bool, str]:
         self.boots = list(boots)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            ok = cb.cmd_wake(gpu)
+            ok = cb.cmd_wake(gpu, **kw)
         return ok, out.getvalue()
 
     def alone(self) -> None:
@@ -470,8 +477,60 @@ class WakeTests(Case):
         sess.accelerator, sess.kernel_id, sess.session_id = "G4", None, None
         self.vm = lambda t: {"app_alive": True, "idle_remaining": -1, "idle_timeout": 0, "url": "https://old"}  # woken by 0.8.0
         ok, _ = self.wake("up")
-        self.assertEqual((ok, cb._choice_of("vm1")["mode"], self.uploads["content/colab_yoga_idle"], self.told), (True, "hold", "0", [0]))
+        self.assertEqual((ok, cb._choice_of("vm1")["mode"], self.uploads["content/colab_yoga_idle"], self.told), (True, "hold", "0", []))
         self.assertGreaterEqual(self.kept_alive, 1, "a keeper that knows of it is there before the server goes down")
+
+    def test_a_server_that_could_not_be_told_beforehand_is_told_once_it_runs(self) -> None:
+        self.alone()
+        self.refused = {"content/colab_yoga_idle"}
+        cb.cmd_keep("hold")
+        ok, said = self.wake("up")
+        self.assertEqual((ok, self.told, self.boots), (True, [0], []))
+        self.assertIn("启动后再设", said)
+
+    def test_nothing_is_started_before_everything_it_reads_is_there(self) -> None:
+        self.alone()
+        together = threading.Barrier(4, timeout=5)  # opens only when all are under way at once
+        self.on_upload = lambda dst: together.wait()
+        ok, _ = self.wake("up", load="my-model")
+        want = {"content/colab_yoga_server.py", "content/colab_yoga_token", "content/colab_yoga_idle", "content/colab_yoga_load"}
+        self.assertEqual((ok, self.at_boot & want), (True, want))
+        self.on_upload = lambda dst: None
+        for missing in ("content/colab_yoga_server.py", "content/colab_yoga_token"):
+            self.refused = {missing}
+            ok, said = self.wake("up")
+            self.assertEqual((ok, self.boots), (False, ["up"]), missing)
+            self.assertIn("WAKE_ERROR", said)
+
+    def test_only_a_new_machine_loads_a_model_by_itself(self) -> None:
+        self.alone()
+        self.assertTrue(self.wake("up", load="my-model")[0])
+        self.assertEqual(self.uploads["content/colab_yoga_load"], "my-model")
+        self.uploads.clear()
+        self.wake("up")
+        self.assertNotIn("content/colab_yoga_load", self.uploads)
+        self.refused = {"content/colab_yoga_load"}
+        ok, said = self.wake("up", load="my-model")
+        self.assertEqual((ok, said.count("请手动加载模型")), (True, 1), "a machine that runs is worth more than this")
+
+    def test_a_machine_that_was_there_keeps_what_it_runs(self) -> None:
+        sess = cb._safe_sync_sessions()[0]["easycolab"]
+        sess.accelerator, sess.kernel_id, sess.session_id = "G4", None, None
+        ok, said = self.wake("up", load="my-model")
+        self.assertEqual((ok, "content/colab_yoga_load" in self.uploads), (True, False))
+        self.assertEqual([x for x in said.splitlines() if "不自动加载" in x], ["WAKE_LOG: 用的是原有的机器，不自动加载模型。"])
+
+    def test_the_address_does_not_wait_for_the_local_mcp(self) -> None:
+        self.alone()
+        out = []
+
+        def slow_start():
+            out.append(sys.stdout.getvalue())
+            return {"state": "started", "error": ""}
+        with mock.patch.object(cb, "local_mcp_tunnel_configured", lambda: True), mock.patch.object(cb, "ensure_local_mcp", slow_start):
+            ok, said = self.wake("up")
+        self.assertIn("WAKE_URL:https://x", out[0])
+        self.assertEqual((ok, said.count("WAKE_URL:")), (True, 1))
 
     def test_a_machine_that_never_had_a_server_was_not_set_to_stay(self) -> None:
         sess = cb._safe_sync_sessions()[0]["easycolab"]

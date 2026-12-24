@@ -637,7 +637,7 @@ def cmd_stop_all():
 def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
     """
     Wait for Colab container Jupyter server (/api/kernels) to be ready.
-    If 404/410 detected repeatedly, returns False so instance can be reallocated.
+    If it still says 404/410 two seconds after it first did, returns False.
     """
     base_url = session.url.rstrip("/")
     probe_url = f"{base_url}/api/kernels"
@@ -649,7 +649,7 @@ def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
     }
     params = {"authuser": "0", "colab-runtime-proxy-token": session.token}
     deadline = time.time() + timeout_s
-    not_found_count = 0
+    not_found_at = None
 
     while time.time() < deadline:
         try:
@@ -657,12 +657,12 @@ def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
             if r.status_code == 200:
                 return True
             if r.status_code in (404, 410):
-                not_found_count += 1
-                if not_found_count >= 2:
+                not_found_at = not_found_at or time.time()
+                if time.time() - not_found_at >= 2.0:
                     return False
         except requests.exceptions.RequestException:
             pass
-        time.sleep(2.0)
+        time.sleep(0.5)
     return False
 
 
@@ -953,29 +953,52 @@ def local_mcp_tunnel_configured(env=None) -> bool:
     return configured
 
 
-SERVER_TOKEN_REMOTE = "content/colab_yoga_token"
-
-
-def _upload_server_token(contents, token: str) -> None:
-    """Put the token on the VM as /content/colab_yoga_token (the server reads it at start).
-    Goes through a private temp file that is removed right after."""
-    fd, tmp = tempfile.mkstemp(prefix="colab-yoga-tok-")
+def _upload(contents, remote: str, path: str = "", text: str = None) -> None:
+    """Put a file on the VM, or a text by way of a private temporary file; tried four times."""
+    if text is not None:
+        fd, path = tempfile.mkstemp(prefix="colab-yoga-up-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(token)
-        for attempt in range(4):
+        if text is not None:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        for tries_left in (3, 2, 1, 0):
             try:
-                contents.upload(tmp, SERVER_TOKEN_REMOTE)
-                return
+                return contents.upload(path, remote)
             except Exception:
-                if attempt == 3:
+                if not tries_left:
                     raise
                 time.sleep(2.5)
     finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        if text is not None:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def _deploy_files(contents, server_py: str, token: str, choice, load: str) -> bool:
+    """Everything the server reads as it starts, uploaded side by side; returns once all of it is
+    there. Without its code or the token there is nothing to start: that raises. Returns whether the
+    server will know how long to keep the machine."""
+    jobs = {"server": partial(_upload, contents, "content/colab_yoga_server.py", server_py),
+            "token": partial(_upload, contents, "content/colab_yoga_token", text=token)}
+    runners = resolve_runners_path()
+    if runners and os.path.isfile(runners):
+        jobs["runners"] = partial(_upload, contents, "content/colab_kernel_runners.json", runners)
+    if choice:
+        # Without it a server started anew counts by its own default until somebody tells it.
+        jobs["idle"] = partial(_upload, contents, "content/colab_yoga_idle", text=str(int(keep_policy.vm_minutes(choice))))
+    if load:
+        jobs["load"] = partial(_upload, contents, "content/colab_yoga_load", text=load)
+    failed = {name: err for name, (ok, err) in zip(jobs, _run_together(*jobs.values())) if not ok}
+    for name in ("server", "token"):
+        if name in failed:
+            raise failed[name]
+    for name, said in (("runners", "模型清单没传上去"), ("idle", "没能预先下发释放设置，启动后再设"),
+                       ("load", "没能下发自动加载，服务就绪后请手动加载模型")):
+        if name in failed:
+            print(f"WAKE_LOG: ⚠️ {said}：{type(failed[name]).__name__}", flush=True)
+    return "idle" in jobs and "idle" not in failed
 
 
 def _keep_alive() -> None:
@@ -987,15 +1010,18 @@ def _keep_alive() -> None:
         print("WAKE_LOG: 已启动后台保活（独立进程，关掉这个命令也不会中断）", flush=True)
 
 
-def _on_wake_url(token: str) -> None:
+def _on_wake_url(token: str, line: str = "") -> None:
     """The server is up. Before the URL line reaches the console or an agent: store the
     token it needs for POST calls, and make sure a keeper is keeping the runtime alive (the
-    command line alone has no console to spawn one)."""
+    command line alone has no console to spawn one). The local MCP comes after the line: the
+    machine is ready without it, and its helper takes up to LOCAL_MCP_TIMEOUT_S."""
     try:
         save_server_token(token)
     except Exception as e:
         print(f"WAKE_LOG: ⚠️ 本机保存控制令牌失败：{type(e).__name__}", flush=True)
     _keep_alive()
+    if line:
+        print(line, flush=True)
 
     if not local_mcp_tunnel_configured():
         return  # no reverse tunnel: the local MCP is optional and starts only by hand
@@ -1077,13 +1103,15 @@ def cmd_wake(*args, **kwargs) -> bool:
 
 
 def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None,
-             grab: threading.Event = None) -> bool:
+             grab: threading.Event = None, load: str = "") -> bool:
     """
     Wake/reuse Colab GPU VM, upload colab_yoga_server.py & runners, execute vm_boot.py.
     Returns True only when the server printed its WAKE_URL. An instance allocated by this
     call is released if the deployment then fails; a reused one is left alone.
     With grab, asks for a new instance until Colab gives one or the event is set, and never
     releases an instance of another type to make room: there may be none to have for hours.
+    load names the model (its slug) a new instance is to load by itself once the server is up; one
+    that was there already is left with what it runs.
     """
     try:
         logged_in = _has_valid_token()
@@ -1199,31 +1227,16 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             _keep_alive()
 
         print("WAKE_LOG: 正在上传 Colab-yoga 服务端代码 (colab_yoga_server.py)...", flush=True)
-        contents = _contents(target_session)
-        for up_attempt in range(4):
-            try:
-                contents.upload(server_py_path, "content/colab_yoga_server.py")
-                break
-            except Exception as up_err:
-                if up_attempt == 3:
-                    raise up_err
-                time.sleep(2.5)
-
-        runners_path = resolve_runners_path()
-        if runners_path and os.path.isfile(runners_path):
-            try:
-                contents.upload(runners_path, "content/colab_kernel_runners.json")
-            except Exception:
-                pass
-
-        _upload_idle(contents, _choice_of(target_session.endpoint))
-
+        if load and fresh_session is None:
+            print("WAKE_LOG: 用的是原有的机器，不自动加载模型。", flush=True)
+            load = ""
         # A fresh bearer for the server's control API, delivered as a file the server reads
         # at start. Never printed, never put in the code sent to the kernel (the runtime
         # keeps a history of that) or in the URL line.
         api_token = secrets.token_urlsafe(32)
         print("WAKE_LOG: 正在下发控制接口令牌...", flush=True)
-        _upload_server_token(contents, api_token)
+        idle_known = _deploy_files(_contents(target_session), server_py_path, api_token,
+                                   _choice_of(target_session.endpoint), load)
 
         vm_boot_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", "server", "vm_boot.py"
@@ -1256,7 +1269,8 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                             continue
                         if line.startswith("WAKE_URL:"):
                             got_url = True
-                            _on_wake_url(api_token)
+                            _on_wake_url(api_token, line)
+                            continue
                         print(line, flush=True)
                 elif out.get("output_type") == "error":
                     boot_errors.append("WAKE_ERROR: " + str(out.get("evalue", "Execution error")))
@@ -1297,7 +1311,8 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                 _handle_output_item(out)
 
         if got_url:  # the server is up and its URL went out; late errors are only reported
-            _tell_vm(target_session, _choice_of(target_session.endpoint))
+            if not idle_known:
+                _tell_vm(target_session, _choice_of(target_session.endpoint))
             for line in boot_errors:
                 print(line, flush=True)
             return True
@@ -1913,25 +1928,6 @@ def _adopt_choice(sess) -> None:
     except Exception as e:
         print(f"WAKE_LOG: ⚠️ 没能读到这台机器原来的释放设置：{type(e).__name__}", flush=True)
         _store_choice(sess.endpoint, {"mode": "hold", "cap_cu": None, "set_at": time.time()})
-
-
-def _upload_idle(contents, choice) -> None:
-    """The setting the server is to start with: without it, a server started anew would count by its
-    own default until somebody told it."""
-    if choice is None:
-        return
-    fd, tmp = tempfile.mkstemp(prefix="colab-yoga-idle-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(str(int(keep_policy.vm_minutes(choice))))
-        contents.upload(tmp, "content/colab_yoga_idle")
-    except Exception as e:
-        print(f"WAKE_LOG: ⚠️ 没能预先下发释放设置，启动后再设：{type(e).__name__}", flush=True)
-    finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
 
 
 def _tell_vm(sess, choice, kill: bool = False) -> bool:
@@ -2614,6 +2610,13 @@ def main(argv=None):
         help="While Colab has no machine of this type, ask again every few seconds until it has",
     )
     p_wake.add_argument(
+        "--load",
+        metavar="SLUG",
+        default="",
+        help="Model (its slug in the runners file) a new instance loads by itself once the server is up; "
+             "ignored for an instance that was already there",
+    )
+    p_wake.add_argument(
         "--stdin-cancel",
         action="store_true",
         help="With --grab: stop on a line saying cancel on stdin, or when stdin closes",
@@ -2654,7 +2657,7 @@ def main(argv=None):
     elif args.cmd == "wake":
         # Only wake reports failure through its exit code; the JSON commands always exit 0
         # and carry ok/error in their output, which is what the console parses.
-        kw = {"server_py_path": args.server_py, "app_py_path": args.app_py}
+        kw = {"server_py_path": args.server_py, "app_py_path": args.app_py, "load": args.load.strip()}
         if args.grab:
             kw["grab"] = _cancel_from_stdin() if args.stdin_cancel else threading.Event()
             sys.stdout = _Unheard(sys.stdout, kw["grab"])
