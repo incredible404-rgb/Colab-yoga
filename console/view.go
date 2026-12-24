@@ -507,7 +507,7 @@ func (a *App) nav() {
 }
 
 func (a *App) navList() {
-	ui.ScrollView().Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
+	ui.ScrollView().TrackScroll(a.navScroll).Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
 		a.navRow("dashboard", "仪表盘", "算力 · 模型 · 接入")
 		a.navRow("connection", "连接", "实例 · 留多久 · 服务地址")
 		a.navRow("look", "外观", "颜色 · 字体")
@@ -1101,7 +1101,7 @@ func (a *App) modelLoad(m Model) {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 func (a *App) pages() {
-	ui.ScrollView().Style(s.Size(s.Fill)).Children(func() {
+	ui.ScrollView().TrackScroll(a.pageScroll).Style(s.Size(s.Fill)).Children(func() {
 		// Made anew for each page: the page left lifts and fades out over the next, whose
 		// header and cards rise in one after another (arrive).
 		ui.DynamicOn(a.follow(func() string { return a.page }), func(page string) {

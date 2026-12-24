@@ -171,13 +171,6 @@ func tickMark(col s.Color, size float32) {
 	})
 }
 
-var stageLooks = [...]s.Attr{
-	stageAhead:   s.Of(s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Background(pal.Success.Alpha(0))),
-	stageRunning: s.Of(s.BorderWidth(2), s.BorderColor(pal.Warning), s.Background(pal.Success.Alpha(0))),
-	stageDone:    s.Of(s.BorderWidth(1), s.BorderColor(s.Transparent), s.Background(pal.Success.Alpha(0.18))),
-	stageFailed:  s.Of(s.BorderWidth(2), s.BorderColor(pal.Danger), s.Background(pal.Success.Alpha(0))),
-}
-
 func (a *App) stageNode(n int, at func() stage) {
 	const d = 22
 	ui.Box().Style(s.Size(d), s.Radius(d/2), s.Justify(s.Center), s.Align(s.Center),

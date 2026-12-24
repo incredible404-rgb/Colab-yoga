@@ -100,13 +100,16 @@ func TestAgentsReachTheConsoleThroughTheProcess(t *testing.T) {
 	if code, _ := post("http://127.0.0.1:" + strconv.Itoa(d.Port)); code != 403 {
 		t.Errorf("the console's own door, without the key: %d", code)
 	}
-	if code, _ := post(base+localCare+"/stop", "Origin", "https://evil.example", localHeader, "1"); code != 403 || len(stopped) != 0 {
+	if code, _ := post(base+localCare+"/stop", "Origin", "https://evil.example", localHeader, ownerOf(a.paths)); code != 403 || len(stopped) != 0 {
 		t.Errorf("a page stops it: %d", code)
 	}
 	if code, _ := post(base + localCare + "/stop"); code != 403 || len(stopped) != 0 {
 		t.Errorf("without the header: %d", code)
 	}
-	if code, _ := post(base+localCare+"/stop", localHeader, "1"); code != 200 || len(stopped) != 1 {
+	if code, _ := post(base+localCare+"/stop", localHeader, ownerOf(Paths{ConfigDir: "another user's"})); code != 403 || len(stopped) != 0 {
+		t.Errorf("another user's console stops it: %d", code)
+	}
+	if code, _ := post(base+localCare+"/stop", localHeader, ownerOf(a.paths)); code != 200 || len(stopped) != 1 {
 		t.Errorf("the console stops it: %d", code)
 	}
 	if !consoleAnswers(a.paths) || consoleAnswers(Paths{ConfigDir: filepath.Join(t.TempDir(), "none")}) {

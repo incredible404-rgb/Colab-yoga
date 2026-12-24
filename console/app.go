@@ -79,15 +79,17 @@ type App struct {
 	idleMin        int
 	themeName      string // "dark" | "light"
 	dressed        appearance
-	ctxK           int
-	hfToken        string
-	folded         map[string]bool // modelGroup keys folded in the left rail
-	hidden         map[string]bool // modelGroup keys hidden from the left rail
-	hiddenModels   map[string]bool // individual model IDs hidden from the left rail
-	pinnedGroups   map[string]bool // modelGroup keys pinned to the top of the rail
-	pinnedModels   map[string]bool // individual model IDs pinned to the top of their group
-	groupOrder     []string        // custom display order of modelGroup keys
-	modelOrder     []string        // custom display order of model IDs within their group
+	// Where the page and the rail are scrolled to, for a view made anew in other colors.
+	pageScroll, navScroll *ui.ScrollState
+	ctxK                  int
+	hfToken               string
+	folded                map[string]bool // modelGroup keys folded in the left rail
+	hidden                map[string]bool // modelGroup keys hidden from the left rail
+	hiddenModels          map[string]bool // individual model IDs hidden from the left rail
+	pinnedGroups          map[string]bool // modelGroup keys pinned to the top of the rail
+	pinnedModels          map[string]bool // individual model IDs pinned to the top of their group
+	groupOrder            []string        // custom display order of modelGroup keys
+	modelOrder            []string        // custom display order of model IDs within their group
 
 	// live
 	page              string // "dashboard" | "connection" | "look"
@@ -189,7 +191,8 @@ func newApp(p Paths) *App {
 		authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
 		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel(),
-		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false), askQuitAll: ui.NewSignal(false)}
+		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false), askQuitAll: ui.NewSignal(false),
+		pageScroll: ui.NewScrollState(), navScroll: ui.NewScrollState()}
 	m := a.set.Load()
 	a.serverURL = str(m, "colabServerURL", "")
 	a.tsURL.Set(str(m, "accessTailscaleURL", ""))

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // Whatever background and accent are chosen, the text on it can be read.
@@ -117,5 +118,50 @@ func TestLookPictures(t *testing.T) {
 			tt.Advance(2 * time.Second)
 			savePNG(t, filepath.Join(dir, name+"_"+page+".png"), tt.Image())
 		}
+	}
+}
+
+// A color tried further down the page leaves it where it is.
+func TestTheAppearancePageStaysInPlace(t *testing.T) {
+	a := fakeApp(t)
+	a.page = "look"
+	tt := show(t, a, 1100, 700)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 250)
+	tt.Advance(500 * time.Millisecond)
+	was, _ := tt.Find("紫")
+	if a.pageScroll.Y() < 100 {
+		t.Fatalf("not scrolled: %v", a.pageScroll.Y())
+	}
+	if err := tt.Click("紫"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(time.Second)
+	if now, _ := tt.Find("紫"); now.Y != was.Y || a.dressed.Accent == "" {
+		t.Errorf("from %v to %v", was.Y, now.Y)
+	}
+}
+
+// Every style made of the palette is made again with it: the stages of a wake show their rings.
+func TestTheStagesOfAWakeAreSeen(t *testing.T) {
+	a := fakeApp(t)
+	stateWaking(a)
+	tt := show(t, a, 1440, 900)
+	tt.Frame()
+	tt.Advance(time.Second)
+	r, ok := tt.Find("4")
+	if !ok {
+		t.Fatal("no fourth stage")
+	}
+	img, seen := tt.Image(), false
+	for x := int(r.X) - 14; x < int(r.X); x++ {
+		c := img.RGBAAt(x, int(r.Y+r.H/2))
+		b := darkPalette.BorderStrong
+		seen = seen || c.R == b.R && c.G == b.G && c.B == b.B
+	}
+	if !seen {
+		t.Error("the stage ahead has no ring")
 	}
 }

@@ -103,7 +103,7 @@ that reports no `runners_sha` gets the file when it changes while the console ru
 On Windows the address is a process of its own (`console/localaddress.go`): the console starts a
 copy of its own program from `%LOCALAPPDATA%\Colab-yoga\local\` with `--local-address <app dir>`,
 detached and without a window, so the console can restart, crash or be replaced while an agent goes
-on talking to the model. Its version is a hash of `gateway.go` and `localaddress.go`; a console with
+on talking to the model. Its version is a hash of `gateway.go`, `localaddress.go` and `backend.go`; a console with
 another one, or of another install, has it stop, which frees the port at once and finishes the
 answers under way, and starts its own. The console looks after it every 20 s, tells it to forget the
 way when the machine is another one, and stops it when it quits with no machine left. It ends itself
@@ -117,7 +117,7 @@ configured with it) and passes a request on in three steps:
 1. The bridge's `gateway` command asks Colab for its own port proxy to the runtime
    (`GET /tun/m/runtime-proxy-token?endpoint=…&port=7860`, what Colab's page and VS Code extension
    use). The answer is a URL and a pass good for an hour; the console renews it five minutes
-   early and asks again after a failure, at most every 5 s.
+   early and asks again after a failure, after 5 s at first and up to 30 s later on.
 2. The request goes there as `/llm/<path>`, with the pass and the server's token
    (`X-Colab-Yoga-Token`: Google's proxy drops `Authorization`).
 3. The server hands it to `:8081` as `/<path>` without the client's `Authorization`, `Origin`,

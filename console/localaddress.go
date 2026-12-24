@@ -44,10 +44,13 @@ var gatewaySource []byte
 //go:embed localaddress.go
 var localSource []byte
 
-// localVersion changes with the code of the address alone: a new look of the window leaves a
-// running process, and the conversations through it, in place.
+//go:embed backend.go
+var backendSource []byte
+
+// localVersion changes with the code the process runs, and with no other: a new look of the window
+// leaves it, and the conversations through it, in place.
 var localVersion = func() string {
-	sum := sha256.Sum256(append(append([]byte{}, gatewaySource...), localSource...))
+	sum := sha256.Sum256(bytes.Join([][]byte{gatewaySource, localSource, backendSource}, nil))
 	return hex.EncodeToString(sum[:6])
 }()
 
@@ -67,12 +70,19 @@ func (i localIdentity) serves(p Paths) bool {
 	return i.Version == localVersion && samePath(i.AppDir, p.AppDir)
 }
 
+// ownerOf names a profile in a header: another user's console, or a trial's, commands its own only.
+func ownerOf(p Paths) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(p.ConfigDir))))
+	return hex.EncodeToString(sum[:])
+}
+
 func samePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
 
 // consoleDoor is how the process reaches the console, for the agents' MCP requests.
 type consoleDoor struct {
 	Port int    `json:"port"`
 	Key  string `json:"key"`
+	PID  int    `json:"pid"`
 }
 
 func doorPath(p Paths) string { return filepath.Join(p.ConfigDir, "console_door.json") }
@@ -80,7 +90,7 @@ func doorPath(p Paths) string { return filepath.Join(p.ConfigDir, "console_door.
 func readDoor(p Paths) (consoleDoor, bool) {
 	var d consoleDoor
 	b, err := os.ReadFile(doorPath(p))
-	return d, err == nil && json.Unmarshal(b, &d) == nil && d.Port > 0 && d.Key != ""
+	return d, err == nil && json.Unmarshal(b, &d) == nil && d.Port > 0 && d.Key != "" && pidAlive(d.PID)
 }
 
 // ─── The process ─────────────────────────────────────────────────────────────
@@ -153,6 +163,10 @@ func (g *gateway) withCare(p Paths, stop chan<- struct{}) http.Handler {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		if r.Method != http.MethodGet && r.Header.Get(localHeader) != ownerOf(p) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		switch r.Method + strings.TrimPrefix(r.URL.Path, localCare) {
 		case "GET":
 			w.Header().Set("Content-Type", "application/json")
@@ -202,12 +216,14 @@ func consoleAnswers(p Paths) bool {
 	if !ok {
 		return false
 	}
-	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", d.Port), time.Second)
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d", d.Port), nil)
+	req.Header.Set(localHeader, d.Key)
+	resp, err := (&http.Client{Transport: directTransport, Timeout: 3 * time.Second}).Do(req)
 	if err != nil {
 		return false
 	}
-	c.Close()
-	return true
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusMethodNotAllowed // serveMCP, behind the key
 }
 
 // ─── The console's side ──────────────────────────────────────────────────────
@@ -219,7 +235,7 @@ func (a *App) openDoor() error {
 		return err
 	}
 	key := rand.Text()
-	b, _ := json.Marshal(consoleDoor{Port: ln.Addr().(*net.TCPAddr).Port, Key: key})
+	b, _ := json.Marshal(consoleDoor{Port: ln.Addr().(*net.TCPAddr).Port, Key: key, PID: os.Getpid()})
 	if err := os.WriteFile(doorPath(a.paths), b, 0o600); err != nil {
 		ln.Close()
 		return err
@@ -237,9 +253,9 @@ func (a *App) openDoor() error {
 }
 
 // careFor sends one request to whoever has the port. busy: somebody answers who is not ours.
-func careFor(port int, method, path string) (id localIdentity, busy bool, err error) {
+func careFor(p Paths, port int, method, path string) (id localIdentity, busy bool, err error) {
 	req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s%s", port, localCare, path), nil)
-	req.Header.Set(localHeader, "1")
+	req.Header.Set(localHeader, ownerOf(p))
 	resp, err := (&http.Client{Transport: directTransport, Timeout: 3 * time.Second}).Do(req)
 	if err != nil {
 		var op *net.OpError
@@ -258,14 +274,14 @@ var errPortTaken = fmt.Errorf("端口 %d 被别的程序占着，本机地址用
 // ensureLocal has the process run, in the version of this console. Its answer under way is
 // finished by the one it replaces.
 func ensureLocal(p Paths, port int, start func() error) error {
-	id, busy, err := careFor(port, http.MethodGet, "")
+	id, busy, err := careFor(p, port, http.MethodGet, "")
 	switch {
 	case err == nil && !samePath(id.Config, p.ConfigDir): // another user's, or a trial's with a profile of its own
 		return errPortTaken
 	case err == nil && id.serves(p):
 		return nil
 	case err == nil:
-		if _, _, err := careFor(port, http.MethodPost, "/stop"); err != nil {
+		if _, _, err := careFor(p, port, http.MethodPost, "/stop"); err != nil {
 			return err
 		}
 	case busy:
@@ -276,7 +292,7 @@ func ensureLocal(p Paths, port int, start func() error) error {
 	}
 	for range 80 {
 		time.Sleep(100 * time.Millisecond)
-		if id, _, err := careFor(port, http.MethodGet, ""); err == nil && id.serves(p) {
+		if id, _, err := careFor(p, port, http.MethodGet, ""); err == nil && id.serves(p) {
 			return nil
 		}
 	}
@@ -328,10 +344,13 @@ func (a *App) openLocalAddress() {
 			err := ensureLocal(a.paths, gatewayPort, func() error { return startLocal(a.paths) })
 			if err != nil && !errors.Is(err, errPortTaken) {
 				a.localApart.Store(false)
-				a.apply(func() {
-					a.logf("%v（%s），改由这个窗口提供。", errNotStarted, shortErr(err))
-					a.serveLocalHere()
-				})
+				a.apply(func() { a.logf("%v（%s），改由这个窗口提供。", errNotStarted, shortErr(err)) })
+				for here := false; !here; {
+					a.apply(func() { here = a.serveLocalHere() })
+					if !here {
+						time.Sleep(20 * time.Second)
+					}
+				}
 				return
 			}
 			a.apply(func() {
@@ -352,28 +371,31 @@ func (a *App) openLocalAddress() {
 }
 
 // serveLocalHere is the address without a process of its own.
-func (a *App) serveLocalHere() {
+func (a *App) serveLocalHere() bool {
 	ln, err := a.gate.listen(gatewayPort)
 	if err != nil {
-		a.localErr = errPortTaken.Error()
-		a.logf("%s（%v）", a.localErr, err)
-		return
+		if a.localErr == "" {
+			a.localErr = errPortTaken.Error()
+			a.logf("%s（%v）", a.localErr, err)
+		}
+		return false
 	}
 	a.localErr = ""
 	go func() { _ = a.gate.serve(ln) }()
+	return true
 }
 
 // forgetWay: the machine is another one, for the console and for the process.
 func (a *App) forgetWay() {
 	a.gate.forget()
 	if a.localApart.Load() {
-		go func() { _, _, _ = careFor(gatewayPort, http.MethodPost, "/forget") }()
+		go func() { _, _, _ = careFor(a.paths, gatewayPort, http.MethodPost, "/forget") }()
 	}
 }
 
 // closeLocal ends the process where nothing is left to reach through it. Called on the way out.
 func (a *App) closeLocal() {
 	if a.localApart.Load() && a.acct.Known && a.acct.Active == 0 {
-		_, _, _ = careFor(gatewayPort, http.MethodPost, "/stop")
+		_, _, _ = careFor(a.paths, gatewayPort, http.MethodPost, "/stop")
 	}
 }

@@ -46,8 +46,11 @@ func (a *App) setAppearance(l appearance) error {
 	if err := l.check(); err != nil {
 		return err
 	}
+	if err := a.set.Set(map[string]any{"appearance": l}); err != nil {
+		return err
+	}
 	a.dressed = l
-	return a.set.Set(map[string]any{"appearance": l})
+	return nil
 }
 
 // restyle changes the appearance from the page.

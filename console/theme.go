@@ -269,8 +269,9 @@ var (
 	choiceItem        s.Attr
 	flySurface        s.Color
 	// titleSize: a heading in the sans face is bold, and says as much in a smaller size.
-	titleSize func(serif float32) float32
-	looks     [gray + 1]s.Attr
+	titleSize  func(serif float32) float32
+	looks      [gray + 1]s.Attr
+	stageLooks [stageFailed + 1]s.Attr
 )
 
 func init() { dress(appearance{Style: defaultStyle}, "dark") }
@@ -299,6 +300,12 @@ func dress(l appearance, mode string) {
 	choiceItem = s.Of(s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(1), s.Padding(7, 18), s.MinWidth(76),
 		s.Radius(9), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Checked(s.TextColor(pal.Text)), colorMotion)
 	flySurface = pal.Raised
+	stageLooks = [...]s.Attr{
+		stageAhead:   s.Of(s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Background(pal.Success.Alpha(0))),
+		stageRunning: s.Of(s.BorderWidth(2), s.BorderColor(pal.Warning), s.Background(pal.Success.Alpha(0))),
+		stageDone:    s.Of(s.BorderWidth(1), s.BorderColor(s.Transparent), s.Background(pal.Success.Alpha(0.18))),
+		stageFailed:  s.Of(s.BorderWidth(2), s.BorderColor(pal.Danger), s.Background(pal.Success.Alpha(0))),
+	}
 	looks = [...]s.Attr{
 		outline: face(pal.Raised.Alpha(0), pal.Raised, pal.Text, pal.BorderStrong),
 		ink:     face(pal.Ink, pal.InkHover, pal.InkText, pal.Ink),
