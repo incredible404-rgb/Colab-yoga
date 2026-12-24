@@ -621,6 +621,18 @@ func chip(text string) {
 // ─── Hardware ─────────────────────────────────────────────────────────────────
 
 func (a *App) hardwareCard() {
+	// A chart slides only a sample that came while the window had the keyboard and kept it.
+	// Any other is drawn once, in its place, so that behind another window the charts stay up
+	// to date at a frame a sample, and nothing jumps or plays late as the window comes back.
+	active := ui.Current().WindowActive()
+	settle := func() {
+		if !active.Peek() {
+			a.histSettled = a.histAt
+		}
+	}
+	settle()
+	ui.Watch(active.Get, func(bool, bool) { settle() })
+	ui.Watch(a.follow(func() time.Time { return a.histAt }), func(time.Time, time.Time) { settle() })
 	card(3, "硬件", "近 2 分钟走势，每 2.5 秒一个点", nil, func() {
 		ui.Row().Style(s.Wrap(true), s.Gap(14), s.Align(s.Stretch)).Children(func() {
 			a.sparkTile("GPU 显存", 0, pal.ChartVRAM, func(st *Status) (used, total float64) { return st.VRAMUsed, st.VRAMTotal })
@@ -674,7 +686,7 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 			// newest point. Computed from the clock, repainted without running a binding,
 			// and only for the first 900 ms after a sample: still in between.
 			k := float32(1)
-			if dt := pt.Now().Sub(a.histAt); !pt.ReduceMotion() && dt >= 0 && dt < sparkSlide {
+			if dt := pt.Now().Sub(a.histAt); !a.histAt.Equal(a.histSettled) && !pt.ReduceMotion() && dt >= 0 && dt < sparkSlide {
 				k = float32(dt) / float32(sparkSlide)
 				pt.AnimationFrame()
 			}

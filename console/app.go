@@ -115,6 +115,7 @@ type App struct {
 	left              bool // the console was told to quit (tests read it)
 	hist              [3][]float64
 	histAt            time.Time // when the last samples came, for the charts to slide them in
+	histSettled       time.Time // the histAt whose samples the charts draw in their place, with no slide
 	plotVisible       [3]bool
 	logs              []string
 	serverLog         []string

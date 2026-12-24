@@ -748,6 +748,111 @@ func TestSparkMotion(t *testing.T) {
 	}
 }
 
+// Behind another window the charts take each new sample in one frame, at rest, and show the
+// same as the window comes back; in front they slide as ever.
+func TestSparkRestsBehindOtherWindows(t *testing.T) {
+	var a *App
+	var tt *window
+	var clock time.Time // the Tester's
+	advance := func(d time.Duration) {
+		tt.Advance(d)
+		clock = clock.Add(d)
+	}
+	open := func(t *testing.T) {
+		a = fakeApp(t)
+		tt, clock = show(t, a, 1440, 1040), a.now()
+		advance(2 * time.Second)
+	}
+	sample := func(v float64) {
+		advance(statusInterval)
+		for i := range a.hist {
+			a.hist[i] = append(a.hist[i][1:], v)
+		}
+		a.histAt = clock
+		tt.Frame()
+	}
+	// still reports whether the window rests on what it shows now.
+	still := func() bool {
+		first := tt.Image()
+		if tt.FrameRequested() {
+			return false
+		}
+		advance(200 * time.Millisecond)
+		return !tt.FrameRequested() && bytes.Equal(first.Pix, tt.Image().Pix)
+	}
+
+	t.Run("new samples", func(t *testing.T) {
+		open(t)
+		tt.SetWindowActive(false)
+		old := tt.Image()
+		sample(0.1)
+		if bytes.Equal(old.Pix, tt.Image().Pix) {
+			t.Error("the chart must still show a new sample")
+		}
+		if !still() {
+			t.Error("the new sample must be in its place at once")
+		}
+		frames := tt.Stats().Frames
+		sample(0.9)
+		advance(sparkSlide)
+		if n := tt.Stats().Frames - frames; n > 2 { // the sample's, and the time that passed
+			t.Errorf("%d frames for one sample", n)
+		}
+		behind := tt.Image()
+		tt.SetWindowActive(true)
+		if !still() || !bytes.Equal(behind.Pix, tt.Image().Pix) {
+			t.Error("coming back must neither move nor replay the charts")
+		}
+		sample(0.5)
+		if !tt.FrameRequested() {
+			t.Error("a sample that comes in front must slide")
+		}
+	})
+	t.Run("left mid-slide", func(t *testing.T) {
+		open(t)
+		sample(0.1)
+		advance(sparkSlide / 3)
+		if !tt.FrameRequested() {
+			t.Fatal("not sliding")
+		}
+		tt.SetWindowActive(false)
+		advance(20 * time.Millisecond)
+		if !still() {
+			t.Error("the slide must end on its last frame")
+		}
+		tt.SetWindowActive(true)
+		if !still() {
+			t.Error("the slide must not go on as the window comes back")
+		}
+	})
+	t.Run("minimized", func(t *testing.T) {
+		open(t)
+		tt.SetWindowActive(false)
+		tt.SetWindowHidden(true)
+		old := tt.Image()
+		sample(0.1)
+		tt.SetWindowHidden(false)
+		tt.SetWindowActive(true)
+		tt.Frame()
+		if bytes.Equal(old.Pix, tt.Image().Pix) || !still() {
+			t.Error("restored, the window must show the latest sample at rest")
+		}
+	})
+	t.Run("opened behind", func(t *testing.T) {
+		a := fakeApp(t)
+		a.histAt = a.now().Add(2 * time.Second)
+		a.page = "connection"
+		tt := show(t, a, 1440, 1040)
+		tt.SetWindowActive(false)
+		tt.Advance(2 * time.Second)
+		a.page = "dashboard"
+		tt.Frame()
+		if a.histSettled != a.histAt {
+			t.Error("a page made behind must not slide")
+		}
+	})
+}
+
 func TestColorsBlendBetweenTheThemes(t *testing.T) {
 	if between(pal.Bg, 0) != darkPalette.Bg || between(pal.Bg, 1) != lightPalette.Bg {
 		t.Error("the blend must land exactly on each theme")

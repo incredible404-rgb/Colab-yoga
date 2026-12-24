@@ -6,6 +6,8 @@ desktop. Times are application frames, not DWM/scanout measurements.
 --foreground --out FILE runs only gestures and visible idle. Exit 30 means
 less than 30 minutes idle, 31 means new input. Repeat the same command to
 resume from FILE.partial. No global mouse/keyboard events are generated.
+--focus runs only the idle phases of a window that has the keyboard, loses it to
+another window, is minimized and is closed to the tray, on the private desktop.
 Use --rounding-edge to reproduce the original 3220 s fixture. Prefer the
 default for idle: its static uptime never repeatedly crosses a billing digit.
 """
@@ -144,7 +146,7 @@ def instrument(home, env):
                     ignore=shutil.ignore_patterns("website", "examples", "*_test.go"))
     go("mod", "edit", f"-replace={MYGO}=../mygo", cwd=src, env=env)
     patch(src / "main.go", ("func main()", "func unusedMain()"),
-          ('Title:           "Colab-yoga",', 'Title: "YogaBench", DisableFocus:true, SkipTaskbar:true, IgnoreMouseEvents:true,'),
+          ('Title:           "Colab-yoga",', 'Title: "YogaBench", DisableFocus: !benchFocus, SkipTaskbar:true, IgnoreMouseEvents:true,'),
           ('StateKey:        "main",', 'StateKey: "",'))
     # Counters for actual file calls, including failed lookups (not physical I/O).
     for p in src.glob("*.go"):
@@ -235,6 +237,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def fixtures(home, server, mode):
+    mode = mode.removesuffix(".focus")
     cfg = home / "Colab-yoga"
     cfg.mkdir(exist_ok=True)
     url = f"http://127.0.0.1:{server.server_port}"
@@ -287,12 +290,12 @@ def input_guard(initial=None):
 
 def events(home, env, mode, n, desktop, guard=None):
     cmd = [str(home / "YogaBench.exe"), mode, str(n)]
-    idle = mode in {"offline", "online", "loading"}
+    idle = mode.removesuffix(".focus") in {"offline", "online", "loading"}
     if guard is not None:
         input_guard(guard)
     elif not desktop:
         raise RuntimeError("missing desktop")
-    timeout = 25 + (n * 3 if idle else n * 9)
+    timeout = 50 + n * 5 if mode.endswith(".focus") else 25 + (n * 3 if idle else n * 9)
     until = time.monotonic() + timeout
     with contextlib.ExitStack() as stack:
         if idle:
@@ -331,7 +334,7 @@ def events(home, env, mode, n, desktop, guard=None):
                 if row["i"]:
                     values = win32pdh.GetFormattedCounterArray(gpu, win32pdh.PDH_FMT_DOUBLE)
                     engines = [v for k, v in values.items() if k.startswith(f"pid_{pid}_")]
-                    if not engines and row["phase"] == "window":
+                    if not engines and row["phase"] in ("window", "front"):
                         raise RuntimeError("no GPU engine counters for the benchmark process")
                     s["gpu"] = max(engines, default=0)
             yield row
@@ -356,10 +359,10 @@ def check_isolation(home, env, desk, name):
     print("Isolation verified: window on private desktop only", flush=True)
 
 
-def idle_results(mode, rows, seconds, front):
+def idle_results(mode, rows, seconds, phases):
     out = []
-    for phase in (["window"] if front else ["window", "tray"]):
-        samples = [r["sample"] for r in rows if r.get("phase") == phase]
+    for phase in phases:
+        samples = [r["sample"] for r in rows if r.get("phase") == phase][:seconds + 1]
         if len(samples) != seconds + 1:
             raise RuntimeError(f"incomplete {phase} sample")
         prefix = f"{mode}.{phase}."
@@ -469,6 +472,9 @@ def measure(args):
             check_isolation(home, env, desk, name)
             if args.foreground:
                 return foreground(home, env, server, args.out, guard)
+            if args.focus:
+                return [r for mode in ("online.focus", "loading.focus")
+                        for r in segment(home, env, server, name, mode, 60)]
             out = []
             for mode, n in [("cold", 11), ("interaction", 10), ("poll", 11),
                             ("offline", 60), ("online", 60), ("loading", 60)]:
@@ -483,6 +489,8 @@ def measure(args):
 def arguments(ap):
     ap.add_argument("--rounding-edge", action="store_true",
                     help="replay a static uptime that rolls the estimated bill every 2.5 s")
+    ap.add_argument("--focus", action="store_true",
+                    help="only a visible idle window in front, behind another one, minimized and in the tray")
     ap.add_argument("--foreground", action="store_true",
                     help="only active desktop gestures and visible idle; 30 min idle required, input aborts")
 
@@ -538,9 +546,11 @@ def segment(home, env, server, desktop, mode, n, guard=None):
             unit = "bytes" if k.endswith(".bytes") else "count" if k.endswith(".objects") else "ms"
             out.append(result("poll."+k, v, unit))
     else:
-        out.extend(idle_results(mode, rows, n, guard is not None))
+        phases = ("front", "behind", "minimized", "tray") if mode.endswith(".focus") else \
+            ("window", "tray") if guard is None else ("window",)
+        out.extend(idle_results(mode, rows, n, phases))
     return out
 
 
 if __name__ == "__main__":
-    main("console.foreground" if "--foreground" in sys.argv else "console.isolated", measure, arguments)
+    main("console.foreground" if "--foreground" in sys.argv else "console.focus" if "--focus" in sys.argv else "console.isolated", measure, arguments)

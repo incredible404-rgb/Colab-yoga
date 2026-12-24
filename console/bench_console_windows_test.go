@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -23,6 +24,13 @@ import (
 )
 
 type sample map[string]float64
+
+// NAME.focus measures what NAME shows in a window that takes the keyboard and loses it.
+var benchMode, benchFocus = strings.CutSuffix(os.Args[1], ".focus")
+
+// keyboard follows the window's own activation, which the charts go by. IsFocused asks for
+// the system's foreground window, and a private desktop has none.
+var keyboard bool
 
 func emit(v any) {
 	if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
@@ -208,8 +216,11 @@ func idle(a *App, phase string, seconds int) {
 			if !a.acct.LoggedIn || a.connected != (a.serverURL != "") || a.failures != 0 {
 				panic("fixture not ready")
 			}
-			if a.connected && (a.status.IsLoading != (os.Args[1] == "loading") || a.status.LLM.Online != (os.Args[1] == "online")) {
+			if a.connected && (a.status.IsLoading != (benchMode == "loading") || a.status.LLM.Online != (benchMode == "online")) {
 				panic("wrong status")
+			}
+			if benchFocus && a.win != nil && (keyboard != (phase == "front") || a.win.IsMinimized() != (phase == "minimized")) {
+				panic("wrong focus: " + phase)
 			}
 			s["frames"] = float64(frames)
 			s["bindings"] = float64(ui.BenchBindings())
@@ -226,6 +237,27 @@ func idle(a *App, phase string, seconds int) {
 			time.Sleep(time.Second)
 		}
 	}
+}
+
+// focus takes the console through every way of being out of the user's hands: another
+// window has the keyboard while it still shows, it is minimized, it is only a tray icon.
+func focus(a *App, seconds int) {
+	mygo.RunOnMain(func() { a.win.Focus() })
+	idle(a, "front", seconds)
+	var other *mygo.Window
+	mygo.RunOnMain(func() {
+		other = mygo.NewWindow(mygo.WindowOptions{Title: "YogaBench other", Width: 240, Height: 160,
+			SkipTaskbar: true, Content: ui.View(func() { ui.Text("other") })})
+		other.Show()
+		other.Focus()
+	})
+	idle(a, "behind", seconds)
+	mygo.RunOnMain(func() { a.win.Minimize(); other.Focus() })
+	idle(a, "minimized", seconds)
+	mygo.RunOnMain(func() { a.win.Restore(); a.win.Focus() })
+	idle(a, "front", 1) // it comes back
+	mygo.RunOnMain(func() { other.Close(); a.win.Close() })
+	idle(a, "tray", seconds)
 }
 
 func interactions(a *App, n int) {
@@ -293,7 +325,7 @@ func interactions(a *App, n int) {
 }
 
 func main() {
-	mode := os.Args[1]
+	mode := benchMode
 	n, err := strconv.Atoi(os.Args[2])
 	if err != nil || n <= 0 {
 		panic("invalid sample count")
@@ -330,6 +362,8 @@ func main() {
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.WhenReady(func() {
 		a.showWindow()
+		a.win.OnFocus(func() { keyboard = true })
+		a.win.OnBlur(func() { keyboard = false })
 		a.win.OnShow(func() {
 			if shown.IsZero() {
 				shown = now()
@@ -384,6 +418,11 @@ func main() {
 					if err := f.Close(); err != nil {
 						panic(err)
 					}
+					return
+				}
+				if benchFocus {
+					focus(a, n)
+					time.Sleep(300 * time.Millisecond)
 					return
 				}
 				idle(a, "window", n)
