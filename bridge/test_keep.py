@@ -24,6 +24,7 @@ import colab_yoga_bridge as cb  # noqa: E402
 import keep_policy as kp  # noqa: E402
 
 NOW = 1_800_000_000.0
+REAL_LEDGER_POLL = cb.ledger_poll
 HOLD = {"mode": "hold", "cap_cu": None, "set_at": NOW}
 IDLE = {"mode": "idle", "minutes": 30, "set_at": NOW}
 
@@ -340,6 +341,89 @@ class KeeperTests(Case):
         with mock.patch.object(cb, "_waking", lambda: True):
             self.run_keeper()
         self.assertEqual(self.revived, [])
+
+
+class HistoryTests(Case):
+    """What a keeper leaves in history.json, with the ledger read for real."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.use = {"busy_s": 0, "loading_s": 60, "idle_s": 0}
+        self.vm = lambda t: {"app_alive": True, "idle_remaining": max(0, 1800 - t), "idle_timeout": 30, "idle_seconds": t,
+                             "use": {**self.use, "idle_s": int(t)}}
+        self.reads = 0
+
+        def info():
+            self.reads += 1
+            here = self.now < self.gone_at
+            settled = int(min(self.now, self.gone_at) - NOW) // 300
+            return types.SimpleNamespace(paid_compute_units_balance=500 - settled * 10.05 / 12, assignments_count=int(here),
+                                         consumption_rate_hourly=10.05 if here else 0)
+        cb.state.client.get_consumption_user_info = info
+        unassign = cb.state.client.unassign
+
+        def takes_a_second(endpoint):
+            unassign(endpoint)
+            self.now += 1
+        cb.state.client.unassign = takes_a_second
+        p = mock.patch.object(cb, "ledger_poll", REAL_LEDGER_POLL)
+        p.start()
+        self.addCleanup(p.stop)
+        cb.ledger_record(500.0, 0, 0.0, now=NOW - 1)
+
+    def row(self) -> dict:
+        rows = json.loads((self.dir / "history.json").read_text(encoding="utf-8"))["sessions"]
+        self.assertEqual(len(rows), 1, rows)
+        return rows[0]
+
+    def test_a_machine_it_released(self) -> None:
+        self.keep(IDLE)
+        self.run_keeper()
+        row = self.row()
+        self.assertEqual((row["why"], row["end"]), ("idle_release", NOW + self.released[0][1] + 1))
+        self.assertTrue(1700 <= row["use"]["idle_s"] <= 1830, row)
+        self.assertGreater(row["spent"], 4)
+
+    def test_a_machine_that_went_by_itself(self) -> None:
+        for choice, slept, why in ((IDLE, 0, "idle_release"), (HOLD, 0, "no_assignment"), (HOLD, 3 * 3600, "")):
+            with self.subTest(why=why):
+                self.setUp()
+                self.keep(choice)
+                self.gone_at = NOW + 1750
+                beat = self.vm
+
+                def vm(t):
+                    if t > 1700 and slept:
+                        self.now += slept
+                        raise OSError("the PC slept, and the line is gone")
+                    return beat(t)
+                self.vm = vm
+                self.run_keeper()
+                self.assertEqual((self.row()["why"], self.released), (why, []))
+
+    def test_an_old_server_counts_nothing_and_the_rest_is_as_ever(self) -> None:
+        self.keep(IDLE)
+        beat = self.vm
+        self.vm = lambda t: {k: v for k, v in beat(t).items() if k != "use"}
+        self.assertEqual(self.run_keeper()["exit_reason"], "idle_release")
+        self.assertNotIn("use", self.row())
+
+    def test_an_hour_without_news_writes_little(self) -> None:
+        self.keep(HOLD)
+        self.gone_at = NOW + 3600
+        self.vm = lambda t: {"app_alive": True, "idle_remaining": -1, "idle_timeout": 0, "idle_seconds": t}
+        stored, writes, real = [], [], cb.json_file.replace
+        cb.state.store.add = stored.append
+
+        def replace(path, *args, **kw):
+            writes.append(Path(path).name)
+            real(path, *args, **kw)
+        with mock.patch.object(cb.json_file, "replace", replace):
+            self.run_keeper()
+        self.assertGreaterEqual(self.reads, 235, "the balance is asked for as often as ever")
+        self.assertLessEqual(writes.count("ledger.json"), 3600 / 45 + 12)  # and the twelve charges
+        self.assertLessEqual(writes.count("reminders.json"), 6)
+        self.assertEqual(len(stored), 1)
 
 
 class ChoosingTests(Case):

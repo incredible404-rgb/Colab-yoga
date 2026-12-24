@@ -183,7 +183,7 @@ def machine(book: Book, endpoint: str, at: float, gpu: str = "", use: dict | Non
         if book.open:
             _close(book, at, False)
         _begin(book, endpoint, at, acct)
-        book.last_at = max(book.last_at, at)
+        _overtake(book, at)
     s = book.open
     if not s or s.eps and endpoint not in s.eps:
         return
@@ -210,9 +210,15 @@ def claim(book: Book, why: str, at: float, endpoint: str = "", released: bool = 
         if s and WHYS[why] > WHYS[s.why]:
             s.why = why
     if released:
-        book.last_at = max(book.last_at, at)  # a reading asked for before this is out of date
+        _overtake(book, at)
         if s:
             s.released_at = s.released_at or at
+
+
+def _overtake(book: Book, at: float) -> None:
+    """A reading asked for before this moment is out of date. One within the same tick of the clock,
+    which on Windows is 16 ms, is not: it can be the one that follows."""
+    book.last_at = max(book.last_at, math.nextafter(at, 0.0))
 
 
 def parse_use(raw) -> dict | None:
