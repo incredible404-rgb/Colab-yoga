@@ -68,6 +68,7 @@ export interface Account {
   burn: number;
   active: number;
   endpoint: string;
+  endpoints: string[];
   accel: string;
   credits: CreditLot[];
 }
@@ -151,7 +152,7 @@ const FLY_TOUCHDOWN_MS = 340;
 const FLY_FINISH_MS = 580;
 /** The keeper writes its file every 30 s; past this it is not taken for alive without asking. */
 const KEEPER_STALE = 90_000;
-const noAccount: Account = { known: false, loggedIn: false, email: "", balance: 0, burn: 0, active: 0, endpoint: "", accel: "", credits: [] };
+const noAccount: Account = { known: false, loggedIn: false, email: "", balance: 0, burn: 0, active: 0, endpoint: "", endpoints: [], accel: "", credits: [] };
 
 function choice<T extends string | number>(all: readonly T[], value: unknown, fallback: T): T {
   return all.includes(value as T) ? (value as T) : fallback;
@@ -181,7 +182,9 @@ export function schedule(tick: number, hidden: boolean, connected: boolean, acti
  * than show 0 CU and "not billing", which would also disable release while a runtime may bill. */
 export function parseAccount(m: Json): Account | { error: string } {
   if (!flag(m, "ok")) return { error: str(m, "error", "未知错误") };
-  const first = Array.isArray(m.sessions) && isRecord(m.sessions[0]) ? m.sessions[0] : {};
+  const sessions = Array.isArray(m.sessions) ? m.sessions.filter(isRecord) : [];
+  const first = sessions[0] ?? {};
+  const endpoints = sessions.map((s) => str(s, "endpoint")).filter(Boolean);
   return {
     known: true,
     loggedIn: flag(m, "logged_in"),
@@ -190,6 +193,7 @@ export function parseAccount(m: Json): Account | { error: string } {
     burn: num(m, "burn_rate_hourly"),
     active: num(m, "active_assignments"),
     endpoint: str(first, "endpoint"),
+    endpoints,
     accel: str(first, "accelerator"),
     credits: parseCredits(m),
   };
@@ -247,12 +251,12 @@ export async function createConsole(host: Host) {
   const account = signal<Account>(noAccount);
   const accountAt = signal(0);
   const accountFailures = signal(0);
-  const ledger = signal<Ledger>(emptyLedger);
+  const rawLedger = signal<Ledger>(emptyLedger);
   const historyBook = signal<HistoryBook>(emptyHistoryBook());
   const keepBook = signal<KeepBook>(emptyKeepBook());
   const reminder = signal<Reminder | null>(null);
   const access = signal<Access>(noAccess);
-  const keeperAlive = signal(false);
+  const rawKeeperAlive = signal(false);
   const keeperEndpoint = signal("");
   const keeperRev = signal(KEEPER_REV);
   const history = signal<{ at: number; vram: number[]; ram: number[]; disk: number[] }>({ at: 0, vram: [], ram: [], disk: [] });
@@ -389,6 +393,19 @@ export async function createConsole(host: Host) {
   const sinceStatus = () => (statusAt() ? Math.min(60, Math.max(0, (now() - statusAt()) / 1000)) : 0);
   const idleRemaining = computed(() => Math.floor(Math.max(0, (live()?.idle_remaining_seconds ?? 0) - sinceStatus())));
   const uptime = computed(() => Math.floor((live()?.uptime_seconds ?? 0) + sinceStatus()));
+
+  /** Only adopt ledger.json and keeper liveness when keeper.json's endpoint belongs to the
+   * current account (or is still empty during a fresh boot, or before account is known on start).
+   * Prevents account A's still-running keeper from leaking A's balance/spend into account B. */
+  const keeperMatchesAccount = computed(() => {
+    const acct = account();
+    if (!acct.known) return true;
+    if (!acct.loggedIn) return false;
+    const ep = keeperEndpoint();
+    return !ep || acct.endpoints.includes(ep);
+  });
+  const ledger = computed<Ledger>(() => (keeperMatchesAccount() ? rawLedger() : emptyLedger));
+  const keeperAlive = computed(() => rawKeeperAlive() && keeperMatchesAccount());
 
   const billingLive = computed(() =>
     ledgerLive(ledger(), now()) && !(account().known && account().active === 0 && accountAt() > ledger().checkedAt));
@@ -734,7 +751,9 @@ export async function createConsole(host: Host) {
     return once(name, async () => {
       statusEpoch++;
       try {
-        applyStatus(await call(url, path, body));
+        const st = await call(url, path, body);
+        statusEpoch++;
+        applyStatus(st);
         done?.();
       } catch (e) {
         flash(`${failed}：${shortError(e)}`);
@@ -748,7 +767,7 @@ export async function createConsole(host: Host) {
     ignoreLedgerStamp = ledgerStamp;
     ledgerStamp = null;
     batch(() => {
-      ledger.set(emptyLedger);
+      rawLedger.set(emptyLedger);
       accountAt.set(0);
       if (resetAccount === "logout") {
         accountFailures.set(0);
@@ -797,6 +816,7 @@ export async function createConsole(host: Host) {
         accountAt.set(Date.now());
         now.set(Date.now());
       });
+      if (switched) void ensureKeeper();
       void readRemindersFile();
     });
 
@@ -899,7 +919,7 @@ export async function createConsole(host: Host) {
     if (stamp === null || stamp === ledgerStamp || stamp === ignoreLedgerStamp) return;
     const file = await host.readFile(paths.ledger);
     if (file) {
-      ledger.set(parseLedger(parseObject(file.text)));
+      rawLedger.set(parseLedger(parseObject(file.text)));
       ignoreLedgerStamp = null;
       ledgerStamp = stamp;
     }
@@ -999,7 +1019,7 @@ export async function createConsole(host: Host) {
       }
       const alive = !ended && !!file && Date.now() - file.modifiedAt < KEEPER_STALE;
       batch(() => {
-        keeperAlive.set(alive);
+        rawKeeperAlive.set(alive);
         keeperEndpoint.set(ep);
         keeperRev.set(rev);
       });
@@ -1010,7 +1030,7 @@ export async function createConsole(host: Host) {
       lastKeeperStart = Date.now();
       const r = await host.bridge(needsUpgrade ? "keeper_guard" : "keeper_start", [], 30_000);
       const ok = flag(r, "ok") && str(r, "keeper", str(r, "state")) !== "failed";
-      keeperAlive.set(ok);
+      rawKeeperAlive.set(ok);
       if (!ok) log("启动后台保活失败");
       else if (str(r, "state") === "started" || str(r, "keeper") === "started") log("已启动后台保活：关掉窗口也不会中断 GPU");
     });
@@ -1476,6 +1496,7 @@ export async function createConsole(host: Host) {
               ...a,
               active: Math.max(1, a.active),
               endpoint: e.endpoint,
+              endpoints: a.endpoints.includes(e.endpoint) ? a.endpoints : [...a.endpoints, e.endpoint],
               accel: e.accel || a.accel,
             }));
             void readKeepFile(true);
@@ -1545,6 +1566,8 @@ export async function createConsole(host: Host) {
         if (listDiffers()) await pushList();
         statusEpoch++;
         const st = await call(url, "/api/load_model", { model_id: id, context_length: ctxK * 1024, hf_token: hfToken });
+        // Discard any status GET that was issued before /api/load_model returned.
+        statusEpoch++;
         lastModel.set(id);
         save({ selectedModelID: id });
         switching.update((j) => (j && j.id === id ? { ...j, asking: false } : j));

@@ -413,6 +413,66 @@ describe("1.0 store behaviors (F5/F6)", () => {
     expect(c.modelRepo()).toContain("Second-Model");
   });
 
+  test("foreign keeper ledger from account A is ignored after switching to account B", async () => {
+    const { host, files } = fakeHost("serving");
+    const origBridge = host.bridge.bind(host);
+    let asB = false;
+    host.bridge = async (cmd, args, timeout) => {
+      if (cmd === "auth_status" && asB) {
+        return { ok: true, logged_in: true, email: "other@example.com", paid_balance: 500, burn_rate_hourly: 0, active_assignments: 0, sessions: [], credits: [] };
+      }
+      return origBridge(cmd, args, timeout);
+    };
+    const c = await createConsole(host);
+    await c.start();
+    await until(() => c.account().loggedIn && c.keeperAlive() && c.ledger().checkedAt > 0);
+
+    // Switch to Account B while Account A's keeper keeps writing fresher ledger.json with A's endpoint
+    asB = true;
+    await c.refreshAccount();
+    files.set(host.paths.ledger, JSON.stringify({
+      balance: 9999.9, checked_ts: (Date.now() + 60_000) / 1000, active: 1, official_rate: 10.05, poll_s: 15,
+      session: { start_balance: 10000, start_ts: Date.now() / 1000 - 600, exact: true, points: [] },
+    }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(c.balance()).toBe(500);
+    expect(c.billingLive()).toBe(false);
+    expect(c.keeperAlive()).toBe(false);
+
+    // When keeper.json has empty endpoint (fresh boot before listed), local ledger is adopted normally
+    files.set(host.paths.keeper, JSON.stringify({ pid: 1, rev: 2, endpoint: "", beats: 1, exit_reason: "" }));
+    await c.checkReminders();
+    expect(c.keeperAlive()).toBe(true);
+  });
+
+  test("late in-flight GET /api/status issued during POST /api/load_model cannot falsely fail load", async () => {
+    const { host, calls } = fakeHost("serving");
+    const origRequest = host.request.bind(host);
+    let releaseStaleGet: (() => void) | null = null;
+    let armed = false;
+    host.request = async (url, init) => {
+      if (armed && init.method === "GET" && url.endsWith("/api/status") && !releaseStaleGet) {
+        const snap = await origRequest(url, init);
+        await new Promise<void>((r) => {
+          releaseStaleGet = r;
+        });
+        return snap;
+      }
+      return origRequest(url, init);
+    };
+    const c = await createConsole(host);
+    await c.start();
+    await until(() => c.connected());
+    armed = true;
+    c.loadModel("birch-70b");
+    await until(() => calls.posts.some((p) => p.path === "/api/load_model") && !c.switching()?.asking);
+    // Now deliver the stale GET /api/status that saw the old model before load_model completed
+    if (releaseStaleGet) (releaseStaleGet as () => void)();
+    await new Promise((r) => setTimeout(r, 120));
+    expect(calls.notified.filter((n) => n.includes("加载失败"))).toEqual([]);
+    expect(c.switching()?.id).toBe("birch-70b");
+  });
+
   test("F6: wakeLoadLast passes --load only on fresh machines when last model is in catalog", async () => {
     const runCase = async (name: SceneName, setup: (c: Console, scene: Scene) => Promise<void>) => {
       const f = fakeHost(name);
