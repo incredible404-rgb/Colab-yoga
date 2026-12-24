@@ -299,6 +299,49 @@ class SessionTests(Case):
         self.assertEqual((self.one()["gpu"], self.one()["exact"], round(self.one()["spent"], 3)), ("T4", False, 0.2))
 
 
+    def test_sessions_begun_within_one_tick_are_told_apart_and_both_cost(self) -> None:
+        self.reads(0, 100.0, 0)
+        for endpoint, gpu in (("vm1", "G4"), ("vm2", "A100"), ("vm3", "L4")):
+            self.hears(5, endpoint, gpu=gpu, fresh=True)
+        self.reads(300, 99.2, 1, "vm3")
+        self.claims("released", 305, "vm3", released=True)
+        self.reads(900, 99.2, 0)
+        self.assertEqual([r["gpu"] for r in self.rows()], ["G4", "A100", "L4"])
+
+        def sound() -> None:  # the console refuses a file whose sessions do not begin one after the other
+            starts = [r["start"] for r in self.rows()]
+            self.assertEqual((len(starts), sorted(set(starts))), (3, starts))
+            self.assertTrue(all(r["start"] <= r["end"] for r in self.rows()))
+            self.assertAlmostEqual(sum(r["spent"] for r in self.rows()), 0.8, places=3)
+        sound()
+        for lost in (False, True):  # the same start as written before this was seen to, with the book and without
+            doc, book = json.loads((self.dir / "history.json").read_text(encoding="utf-8")), self.book()
+            for s in doc["sessions"] + book["done"]:
+                s["start"] = T0 + 5
+            (self.dir / "history.json").write_text(json.dumps(doc), encoding="utf-8")
+            (self.dir / "book.json").write_text(json.dumps(book), encoding="utf-8")
+            if lost:
+                (self.dir / "book.json").unlink()
+            self.reads(1000 + lost, 99.2, 0)
+            sound()
+
+    def test_a_charge_at_a_rate_nobody_read_counts_and_is_not_called_exact(self) -> None:
+        self.reads(0, 100.0, 0)
+        self.hears(5, "vm1", gpu="G4", fresh=True)
+        self.claims("released", 400, "vm1", released=True)
+        self.reads(410, 98.9, 0)
+        self.reads(900, 98.9, 0)
+        self.assertEqual((round(self.one()["spent"], 3), self.one()["exact"]), (1.1, False))
+
+    def test_an_old_balance_of_the_same_moment_is_not_folded_in(self) -> None:
+        for last, spent in ((97.8, 2.2), (97.5, 2.5)):
+            for f in self.dir.iterdir():
+                f.unlink()
+            for t, balance in ((0, 100.0), (60, 98.0), (60, 100.0), (120, last)):
+                self.reads(t, balance, 1)
+            self.assertAlmostEqual(self.book()["open"]["spent"], spent, places=6)
+
+
 class FileTests(Case):
     def test_two_processes_at_once_lose_nothing(self) -> None:
         # Each takes 100 one-CU sessions through the book; every session has the same balance before
@@ -361,6 +404,30 @@ class FileTests(Case):
         self.reads(1300, balance, 0)
         self.assertEqual(self.rows(), [])
         self.assertTrue((self.dir / "history.json.bad").exists())
+
+    def test_a_session_that_makes_no_sense_makes_a_broken_book(self) -> None:
+        balance = self.runs(minutes=10)
+        self.claims("released", 605, "vm1", released=True)
+        self.reads(1100, balance, 0)
+        rows, good = self.rows(), self.book()
+        for wrong in ({"why": "eaten"}, {"use": {**USE, "busy_s": -1}}, {"use": {"busy_s": 1}}, {"claims": [["eaten", T0]]}):
+            bad = json.loads(json.dumps(good))
+            bad["done"][0].update(wrong)
+            (self.dir / "book.json").write_text(json.dumps(bad), encoding="utf-8")
+            self.reads(1200, balance, 0)
+            self.assertTrue((self.dir / "book.json.bad").exists(), wrong)
+            self.assertEqual(json.loads((self.dir / "book.json.bad").read_text(encoding="utf-8")), bad, wrong)
+            self.assertEqual((self.rows(), self.book()["done"][0]["why"]), (rows, "released"))
+
+    def test_a_number_that_is_none_is_refused_and_leaves_the_files_as_they_were(self) -> None:
+        self.runs(minutes=5)
+        before = {p.name: p.read_bytes() for p in self.dir.iterdir() if p.suffix == ".json"}
+        for n in (float("nan"), float("inf")):
+            self.assertFalse(books.commit(str(self.dir), lambda b: books.reading(b, n, 1, "vm1", T0 + 400)))
+            self.assertIsNone(cb.ledger_record(n, 1, RATE, "vm1", T0 + 400, ""))
+            self.assertEqual({p.name: p.read_bytes() for p in self.dir.iterdir() if p.name != "books.lock"}, before)
+        self.reads(415, 99.0, 1)
+        self.assertEqual(self.book()["open"]["bal"], 99.0)
 
     def test_a_history_lost_or_not_written_comes_back_from_the_book(self) -> None:
         balance = self.runs(minutes=10)

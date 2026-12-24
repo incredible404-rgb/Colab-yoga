@@ -414,6 +414,17 @@ class HistoryTests(Case):
         self.assertEqual(self.run_keeper()["exit_reason"], "idle_release")
         self.assertNotIn("use", self.row())
 
+    def test_use_no_server_can_have_counted_is_not_written(self) -> None:
+        for use in ({"busy_s": -1, "loading_s": 0, "idle_s": 0}, {"busy_s": "9", "loading_s": 0, "idle_s": 0}, {"busy_s": 9}):
+            with self.subTest(use=use):
+                self.setUp()
+                self.keep(IDLE)
+                beat = self.vm
+                self.vm = lambda t: {**beat(t), "use": use}
+                self.assertEqual((self.run_keeper()["exit_reason"], self.row()["why"]), ("idle_release", "idle_release"))
+                self.assertNotIn("use", self.row())
+                self.assertNotIn("busy_s", (self.dir / "book.json").read_text(encoding="utf-8"))
+
     def test_an_hour_without_news_writes_little(self) -> None:
         self.keep(HOLD)
         self.gone_at = NOW + 3600
@@ -584,14 +595,19 @@ class WakeTests(Case):
 
     def test_nothing_is_started_before_everything_it_reads_is_there(self) -> None:
         self.alone()
-        together = threading.Barrier(5, timeout=5)  # opens only when all are under way at once
-        self.on_upload = lambda dst: together.wait()
+        together, order = threading.Barrier(4, timeout=5), []  # opens only when all but the token are under way at once
+
+        def on_upload(dst):
+            order.append(dst)
+            if dst != "content/colab_yoga_token.new":
+                together.wait()
+        self.on_upload = on_upload
         ok, _ = self.wake("up", load="my-model")
-        want = {"content/colab_yoga_server.py", "content/colab_yoga_token", "content/colab_yoga_idle", "content/colab_yoga_load",
+        want = {"content/colab_yoga_server.py", "content/colab_yoga_token.new", "content/colab_yoga_idle", "content/colab_yoga_load",
                 "content/colab_kernel_runners.json"}
-        self.assertEqual((ok, self.at_boot & want), (True, want))
+        self.assertEqual((ok, self.at_boot & want, order[-1]), (True, want, "content/colab_yoga_token.new"))
         self.on_upload = lambda dst: None
-        for missing in ("content/colab_yoga_server.py", "content/colab_yoga_token"):
+        for missing in ("content/colab_yoga_server.py", "content/colab_yoga_token.new"):
             self.refused = {missing}
             ok, said = self.wake("up")
             self.assertEqual((ok, self.boots), (False, ["up"]), missing)

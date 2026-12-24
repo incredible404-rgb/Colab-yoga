@@ -295,7 +295,7 @@ class WakeReuseTests(unittest.TestCase):
 
             def upload(self, local, remote):
                 uploaded.append((local, remote))
-                if remote == "content/colab_yoga_token":
+                if remote == "content/colab_yoga_token.new":
                     with open(local, encoding="utf-8") as fh:
                         token_on_vm.append(fh.read())
 
@@ -346,7 +346,7 @@ class WakeReuseTests(unittest.TestCase):
         self.assertGreaterEqual(len(token), 32)
         self.assertEqual(self.cb.load_server_token(), token)
         self.assertNotIn(token, out)
-        self.assertFalse(os.path.exists(next(l for l, r in uploaded if r == "content/colab_yoga_token")))
+        self.assertFalse(os.path.exists(next(l for l, r in uploaded if r == "content/colab_yoga_token.new")))
         # No keeper was running, so wake started one, before the URL line was printed.
         self.assertEqual(self.spawned, 1)
         self.assertLess(out.index("已启动后台保活"), out.index("WAKE_URL:"))

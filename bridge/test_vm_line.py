@@ -5,9 +5,12 @@ HTTP, against a small Jupyter server in this process."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.server
+import io
 import json
+import socket
 import sys
 import threading
 import time
@@ -19,6 +22,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import colab_yoga_bridge as cb  # noqa: E402
+import test_keep  # noqa: E402
+
+REAL_SYNC = cb._safe_sync_sessions
 
 
 class FakeVm(http.server.ThreadingHTTPServer):
@@ -193,9 +199,167 @@ class UploadTests(Case):
             told = cb._deploy_files(cb._contents(self.sess), cb.__file__, "secret", {"mode": "hold"}, "my-model")
         self.assertTrue(told)
         self.assertEqual({k: v for k, v in self.vm.files.items() if len(v) < 20},
-                         {"content/colab_yoga_token": b"secret", "content/colab_yoga_idle": b"0", "content/colab_yoga_load": b"my-model"})
+                         {"content/colab_yoga_token.new": b"secret", "content/colab_yoga_idle": b"0", "content/colab_yoga_load": b"my-model"})
         self.assertEqual(self.vm.files["content/colab_yoga_server.py"], Path(cb.__file__).read_bytes())
         self.assertLessEqual(len(self.vm.connections), 5, "five files, and the connection the wait had opened")
+
+
+class DeployTokenTests(test_keep.Case):
+    """A redeploy on a machine whose server runs: whatever breaks on the way, the token on the VM is
+    the one the running server started with. The VM is a folder, and the real vm_boot.py runs in it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.keep(test_keep.IDLE)
+        self.vm_dir = self.dir / "content"
+        self.vm_dir.mkdir()
+        self.token = self.vm_dir / "colab_yoga_token"
+        self.serves, self.refused, self.breaks = "old", "", ""  # serves: the running server's token, None when none runs
+        self.pid = 123
+        self.token.write_text("old", encoding="utf-8")
+        cb.save_server_token("old")
+        sess = cb._safe_sync_sessions()[0]["easycolab"]
+        sess.accelerator, sess.kernel_id, sess.session_id = "G4", None, None
+        test = self
+
+        class Contents:
+            def __init__(self, _sess):
+                pass
+
+            def upload(self, local, remote):
+                if remote == test.refused:
+                    raise OSError("reset")
+                (test.dir / remote).write_bytes(Path(local).read_bytes())
+
+        class Kernel:
+            def __init__(self, *a, **kw):
+                pass
+
+            def execute_code(self, code, allow_stdin=False, output_hook=None, timeout=None):
+                if test.breaks == "kernel":
+                    raise OSError("no kernel")
+                if output_hook is None:
+                    return []
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), mock.patch("subprocess.run", test.run_on_vm), \
+                        mock.patch("subprocess.Popen", test.start_on_vm), \
+                        mock.patch("importlib.util.find_spec", lambda name: None if test.breaks == "pip" else name):
+                    exec(compile(code.replace("/content/", test.vm_dir.as_posix() + "/"), "<kernel>", "exec"), {})
+                output_hook({"text": out.getvalue()})
+                return []
+
+            def stop(self, shutdown_kernel=False):
+                pass
+        for name, value in {"ContentsClient": Contents, "_contents": Contents, "ColabRuntime": Kernel,
+                            "resolve_runners_path": lambda: "", "_wait_for_runtime_ready": lambda s, timeout_s=0: True}.items():
+            self.enterContext(mock.patch.object(cb, name, value))
+        cb.state.history = None
+
+    def run_on_vm(self, cmd, **kw):
+        runs, code, said = self.serves is not None, 0, ""
+        if cmd[0] == "pgrep":
+            code, said = (0, f"{self.pid}\n") if runs else (1, "")
+        elif cmd[0] == "pkill":
+            code = 0 if runs and "colab_yoga_server" in cmd[-1] else 1
+            self.serves = None if code == 0 else self.serves
+        elif "pip" in cmd:
+            code, said = 1, "no network"
+        return types.SimpleNamespace(returncode=code, stdout=said, stderr="")
+
+    def start_on_vm(self, cmd, stdout, **kw):
+        if self.breaks == "start":
+            return types.SimpleNamespace(poll=lambda: 1, returncode=1)
+        self.serves, self.pid = self.token.read_text(encoding="utf-8"), self.pid + 1
+        stdout.write("COLAB_YOGA_URL=https://x \n")
+        stdout.flush()
+        return types.SimpleNamespace(poll=lambda: None, returncode=None)
+
+    def wake(self) -> bool:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return cb.cmd_wake("G4")
+
+    def test_a_deployment_that_breaks_off_leaves_the_running_servers_token(self) -> None:
+        for breaks, refused in (("", "content/colab_yoga_server.py"), ("", "content/colab_yoga_token.new"), ("kernel", ""), ("pip", "")):
+            with self.subTest(breaks=breaks, refused=refused):
+                self.breaks, self.refused = breaks, refused
+                self.token.write_text("old", encoding="utf-8")
+                self.assertEqual((self.wake(), self.serves), (False, "old"))
+                self.assertEqual((self.token.read_text(encoding="utf-8"), cb.load_server_token()), ("old", "old"))
+
+    def test_the_new_server_starts_with_the_new_token(self) -> None:
+        self.assertTrue(self.wake())
+        now = self.serves
+        self.assertNotIn(now, (None, "old"))
+        self.assertEqual((self.token.read_text(encoding="utf-8"), cb.load_server_token()), (now, now))
+        self.breaks = "start"
+        self.assertFalse(self.wake())
+        self.assertIsNone(self.serves, "none runs that the token could be wrong for")
+
+    def test_the_boot_sent_twice_keeps_the_new_token(self) -> None:
+        # The line to the kernel can break after the code ran and before it was heard: it is sent again.
+        first, sent = cb.ColabRuntime.execute_code, []
+
+        def breaks_once(runtime, code, output_hook=None, **kw):
+            sent.append(1)
+            if len(sent) == 1:
+                first(runtime, code, output_hook=lambda out: None)
+                raise OSError("connection lost")
+            return first(runtime, code, output_hook=output_hook)
+        with mock.patch.object(cb.ColabRuntime, "execute_code", breaks_once):
+            self.assertTrue(self.wake())
+        self.assertEqual((len(sent), self.token.read_text(encoding="utf-8"), cb.load_server_token()), (2, self.serves, self.serves))
+
+
+class SilentColabTests(test_keep.Case):
+    def test_a_request_for_a_machine_is_given_the_time_colab_takes(self) -> None:
+        limits = []
+
+        class Session:
+            def __init__(self, creds):
+                pass
+
+            def request(self, *args, timeout=None, **kw):
+                limits.append(timeout)
+                raise OSError("enough")
+        with mock.patch.object(cb, "AuthorizedSession", Session), mock.patch.object(cb, "_CHECKED_CREDS", None), mock.patch.dict(cb.os.environ):
+            cb._signed_in(None)
+            for limit in (None, cb.GRAB_REQUEST_S):  # a plain wake, then what --grab sets for itself
+                if limit:
+                    cb.os.environ["COLAB_CLI_REQUEST_TIMEOUT"] = str(limit)
+                with self.assertRaises(OSError):
+                    cb.state._client.list_assignments()
+        self.assertEqual(limits, [cb.HTTP_TIMEOUT_S, cb.GRAB_REQUEST_S])
+        self.assertGreaterEqual(min(limits), 45, "Colab holds a request it cannot fill for about 30 s")
+
+    def test_the_keeper_outlives_a_colab_that_takes_the_connection_and_says_nothing(self) -> None:
+        silent = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(silent.close)
+        where = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        self.keep(test_keep.HOLD)
+        self.gone_at = test_keep.NOW + 240
+        self.vm = lambda t: {"app_alive": True, "idle_remaining": -1, "idle_timeout": 0}
+        listed, asked = cb._safe_sync_sessions, []
+
+        def sync():
+            asked.append(self.now)
+            if test_keep.NOW + 60 < self.now < self.gone_at:
+                return {}, cb.state.client.list_assignments()
+            return listed()[:2]
+        cb.state.sync_sessions = sync
+        cb.state.store.list = lambda: []
+        for name, value in {"_safe_sync_sessions": REAL_SYNC, "ledger_poll": test_keep.REAL_LEDGER_POLL, "HTTP_TIMEOUT_S": 0.05,
+                            "_CHECKED_CREDS": None, "_ACCOUNT_ID": "", "Prod": lambda: types.SimpleNamespace(domain=where, api=where)}.items():
+            self.enterContext(mock.patch.object(cb, name, value))
+        cb._signed_in(types.SimpleNamespace(before_request=lambda *a, **k: None))
+        cb.state.client = cb.state._client
+        keeper = threading.Thread(target=cb.cmd_keeper, daemon=True)
+        keeper.start()
+        keeper.join(15)
+        self.assertFalse(keeper.is_alive(), "still waiting for an answer")
+        st = json.loads((self.dir / "keeper.json").read_text(encoding="utf-8"))
+        self.assertEqual((st["exit_reason"], self.released), ("no_assignment", []))
+        self.assertGreater(len([t for t in asked if t < self.gone_at]), 3, "it asked again with the next beats")
+        self.assertGreaterEqual(st["beats"], 7, "and the machine got its beats meanwhile")
 
 
 class ReadyTests(unittest.TestCase):

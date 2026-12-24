@@ -67,6 +67,7 @@ class StopAllTests(unittest.TestCase):
         answer = self.stop()
         self.assertEqual((self.asked, self.removed, self.mcp), (["vm1"], ["vm1"], [1]))
         self.assertEqual((answer["ok"], answer["stopped_count"], answer["active_assignments"]), (True, 1, 0))
+        self.assertIn("已彻底释放全部云端实例", answer["message"])
 
     def test_one_that_failed_is_tried_once_more(self) -> None:
         self.named, self.live, self.refusals = ["vm1"], ["vm1", "web"], {"vm1": 1, "web": 1}
@@ -76,6 +77,9 @@ class StopAllTests(unittest.TestCase):
         self.live, self.refusals = ["vm1", "vm2"], {"vm1": 9}
         answer = self.stop()
         self.assertEqual((answer["stopped_count"], answer["active_assignments"], self.asked.count("vm1"), self.mcp), (1, 1, 2, []))
+        self.assertNotIn("已彻底释放", answer["message"])
+        self.assertIn("还有 1 台", answer["message"])
+        self.assertIn("10.05 CU/小时", answer["message"])
 
     def test_one_that_hangs_does_not_hold_up_another(self) -> None:
         self.live = ["vm1", "vm2"]
