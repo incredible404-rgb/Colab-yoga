@@ -107,7 +107,7 @@ const DEMO_HISTORY_7D: Json = {
     { start: DEMO_NOW_S - 6 * DAY_S - 7200, end: DEMO_NOW_S - 6 * DAY_S, gpu: "G4", spent: 18.4, exact: true, why: "idle_release", use: { busy_s: 4200, loading_s: 900, idle_s: 2100 } },
     { start: DEMO_NOW_S - 5 * DAY_S - 5400, end: DEMO_NOW_S - 5 * DAY_S, gpu: "G4", spent: 14.2, exact: true, why: "released", use: { busy_s: 3600, loading_s: 600, idle_s: 1200 } },
     { start: DEMO_NOW_S - 3 * DAY_S - 9000, end: DEMO_NOW_S - 3 * DAY_S, gpu: "G4", spent: 22.8, exact: true, why: "until_release", use: { busy_s: 5200, loading_s: 1100, idle_s: 2700 } },
-    { start: DEMO_NOW_S - 2 * DAY_S - 4500, end: DEMO_NOW_S - 2 * DAY_S, gpu: "G4", spent: 11.5, exact: false, why: "no_assignment", use: { busy_s: 1800, loading_s: 700, idle_s: 2000 } },
+    { start: DEMO_NOW_S - 2 * DAY_S - 2760, end: DEMO_NOW_S - 2 * DAY_S, gpu: "G4", spent: 11.5, exact: false, why: "no_assignment", use: { busy_s: 1100, loading_s: 460, idle_s: 1200 } },
     { start: DEMO_NOW_S - 1 * DAY_S - 8580, end: DEMO_NOW_S - 1 * DAY_S, gpu: "G4", spent: 23.94, exact: true, why: "idle_release", use: { busy_s: 4200, loading_s: 900, idle_s: 3480 } },
   ],
 };
