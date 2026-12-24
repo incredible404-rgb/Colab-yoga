@@ -595,14 +595,19 @@ class WakeTests(Case):
 
     def test_nothing_is_started_before_everything_it_reads_is_there(self) -> None:
         self.alone()
-        together = threading.Barrier(5, timeout=5)  # opens only when all are under way at once
-        self.on_upload = lambda dst: together.wait()
+        together, order = threading.Barrier(4, timeout=5), []  # opens only when all but the token are under way at once
+
+        def on_upload(dst):
+            order.append(dst)
+            if dst != "content/colab_yoga_token.new":
+                together.wait()
+        self.on_upload = on_upload
         ok, _ = self.wake("up", load="my-model")
-        want = {"content/colab_yoga_server.py", "content/colab_yoga_token", "content/colab_yoga_idle", "content/colab_yoga_load",
+        want = {"content/colab_yoga_server.py", "content/colab_yoga_token.new", "content/colab_yoga_idle", "content/colab_yoga_load",
                 "content/colab_kernel_runners.json"}
-        self.assertEqual((ok, self.at_boot & want), (True, want))
+        self.assertEqual((ok, self.at_boot & want, order[-1]), (True, want, "content/colab_yoga_token.new"))
         self.on_upload = lambda dst: None
-        for missing in ("content/colab_yoga_server.py", "content/colab_yoga_token"):
+        for missing in ("content/colab_yoga_server.py", "content/colab_yoga_token.new"):
             self.refused = {missing}
             ok, said = self.wake("up")
             self.assertEqual((ok, self.boots), (False, ["up"]), missing)

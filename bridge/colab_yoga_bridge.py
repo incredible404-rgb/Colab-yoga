@@ -980,11 +980,11 @@ def _upload(contents, remote: str, path: str = "", text: str = None) -> None:
 
 
 def _deploy_files(contents, server_py: str, token: str, choice, load: str) -> bool:
-    """Everything the server reads as it starts, uploaded side by side; returns once all of it is
-    there. Without its code or the token there is nothing to start: that raises. Returns whether the
-    server will know how long to keep the machine."""
-    jobs = {"server": partial(_upload, contents, "content/colab_yoga_server.py", server_py),
-            "token": partial(_upload, contents, "content/colab_yoga_token", text=token)}
+    """Everything the server reads as it starts, uploaded side by side, and the token once that is
+    there, beside the one in use (_BOOT_CODE puts it in place). Without the server's code or the
+    token there is nothing to start: that raises. Returns whether the server will know how long to
+    keep the machine."""
+    jobs = {"server": partial(_upload, contents, "content/colab_yoga_server.py", server_py)}
     runners = resolve_runners_path()
     if runners and os.path.isfile(runners):
         jobs["runners"] = partial(_upload, contents, "content/colab_kernel_runners.json", runners)
@@ -994,14 +994,40 @@ def _deploy_files(contents, server_py: str, token: str, choice, load: str) -> bo
     if load:
         jobs["load"] = partial(_upload, contents, "content/colab_yoga_load", text=load)
     failed = {name: err for name, (ok, err) in zip(jobs, _run_together(*jobs.values())) if not ok}
-    for name in ("server", "token"):
-        if name in failed:
-            raise failed[name]
+    if "server" in failed:
+        raise failed["server"]
     for name, said in (("runners", "模型清单没传上去"), ("idle", "没能预先下发释放设置，启动后再设"),
                        ("load", "没能下发自动加载，服务就绪后请手动加载模型")):
         if name in failed:
             print(f"WAKE_LOG: ⚠️ {said}：{type(failed[name]).__name__}", flush=True)
+    _upload(contents, "content/colab_yoga_token.new", text=token)
     return "idle" in jobs and "idle" not in failed
+
+
+# What a wake runs in the kernel: vm_boot.py, with the new token put in place right before it. A server
+# reads its token once, as it starts, and others find it in that file. So when vm_boot.py ends with the
+# older server still running, the older token goes back. The code can come a second time, when the line
+# broke after the first: then the token is in place already.
+_BOOT_CODE = r"""
+def _yoga_boot(boot):
+    import os, subprocess
+    path = '/content/colab_yoga_token'
+    def servers():
+        return set(subprocess.run(['pgrep', '-f', 'python.*/content/colab_yoga_server.py'], capture_output=True, text=True).stdout.split())
+    before, old = servers(), None
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            old = f.read()
+    if os.path.exists(path + '.new'):
+        os.replace(path + '.new', path)
+    try:
+        exec(compile(boot, 'vm_boot.py', 'exec'), {'__name__': '__main__'})
+    finally:
+        if old is not None and before & servers():
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(old)
+_yoga_boot(__BOOT__)
+"""
 
 
 def _keep_alive() -> None:
@@ -1250,7 +1276,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             raise RuntimeError(f"vm_boot.py 未找到: {vm_boot_path}")
 
         with open(vm_boot_path, "r", encoding="utf-8") as f:
-            boot_code = f.read()
+            boot_code = _BOOT_CODE.replace("__BOOT__", repr(f.read()))
 
         def _on_kid(kid):
             target_session.kernel_id = kid
