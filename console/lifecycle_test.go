@@ -88,6 +88,55 @@ func TestReleaseEndsOnlyAConfirmedLoadSession(t *testing.T) {
 	}
 }
 
+func TestStatusLossRequiresBothTimeAndFailures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name      string
+		connected bool
+		count     int
+		wait      time.Duration
+	}{
+		{"disconnect", true, 5, 12500 * time.Millisecond},
+		{"rediscover", false, 4, 10 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fakeApp(t)
+			stateLoading(a)
+			a.serverURL = server.URL
+			now := a.now()
+			a.now = func() time.Time { return now }
+			a.connected = tc.connected
+			start := now
+			failAt := func(elapsed time.Duration, want bool) {
+				t.Helper()
+				now = start.Add(elapsed)
+				a.pollStatus(server.URL, nil)
+				if !tc.connected {
+					a.step(1, Ledger{})
+				}
+				if (a.connected != tc.connected || a.discovering) != want {
+					t.Fatalf("after %d failures in %v, connected=%v discovering=%v", a.failures, elapsed, a.connected, a.discovering)
+				}
+			}
+			for i := range tc.count - 1 {
+				failAt(time.Duration(i)*30*time.Second, false)
+			}
+			// A success resets both the count and the start of the streak.
+			a.applyStatus(a.status)
+			a.connected = tc.connected
+			start = now
+			for i := range tc.count {
+				failAt(time.Duration(i)*time.Second, false)
+			}
+			failAt(tc.wait-time.Millisecond, false)
+			failAt(tc.wait, true)
+		})
+	}
+}
+
 func TestModelStateFromServer(t *testing.T) {
 	a := fakeApp(t)
 	tt := show(t, a, 1440, 900)

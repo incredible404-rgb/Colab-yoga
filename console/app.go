@@ -88,6 +88,7 @@ type App struct {
 	navWidth          *ui.Signal[float32]
 	connected         bool
 	failures          int
+	firstFailure      time.Time
 	status            *Status
 	statusJob         *statusRequest
 	statusAt          time.Time // when status arrived: the countdown and uptime run on from it
@@ -318,6 +319,8 @@ func (a *App) say(msg string, undo func()) {
 
 // ─── Background loop ──────────────────────────────────────────────────────────
 
+const statusInterval = 2500 * time.Millisecond
+
 func (a *App) run() {
 	a.onMain(func() {
 		a.requestStatus()
@@ -327,7 +330,7 @@ func (a *App) run() {
 		a.once("access", a.accessJob())
 	})
 	go a.secondHand()
-	t := time.NewTicker(2500 * time.Millisecond)
+	t := time.NewTicker(statusInterval)
 	for tick := 1; ; tick++ {
 		<-t.C
 		ledger := readLedger(a.paths.Ledger)
@@ -361,7 +364,7 @@ func (a *App) step(tick int, ledger Ledger) bool {
 	if a.updateDue() {
 		a.once("update", a.checkUpdate)
 	}
-	lost := a.serverURL == "" || (!a.connected && a.failures >= 4)
+	lost := a.serverURL == "" || (!a.connected && a.statusFailedFor(4))
 	if lost && a.acct.LoggedIn && a.acct.Active > 0 && !a.userClearedURL && !a.waking && !a.discovering &&
 		time.Since(a.lastDiscover) > 2*time.Minute {
 		a.discover(false)
@@ -422,6 +425,12 @@ func schedule(tick int, hidden, connected bool, active int) due {
 	}
 }
 
+// Faster loading polls must not shorten the grace period, nor should a
+// single slow request in the tray be enough to declare the server lost.
+func (a *App) statusFailedFor(polls int) bool {
+	return a.failures >= polls && a.now().Sub(a.firstFailure) >= time.Duration(polls)*statusInterval
+}
+
 func (a *App) pollStatus(url string, job *statusRequest) {
 	st, err := a.server.Status(url, "")
 	a.applyIf(func() bool {
@@ -433,8 +442,11 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			if errors.Is(err, errUnauthorized) && !a.tokenStale {
 				a.noteAuth(err)
 			}
+			if a.failures == 0 {
+				a.firstFailure = a.now()
+			}
 			a.failures++
-			if a.failures >= 5 && a.connected {
+			if a.connected && a.statusFailedFor(5) {
 				a.connected = false
 				a.logf("云端服务连不上了（%s），等待自动找回…", shortErr(err))
 				return true
