@@ -23,11 +23,11 @@ import colab_yoga_bridge as cb  # noqa: E402
 
 class FakeVm(http.server.ThreadingHTTPServer):
     """/api/kernels, /api/contents and the kernel's websocket. `mood` is how the next execution is
-    met: "ok", "drop" (answer, then close), "mute" (take it and say nothing, as a dead connection)."""
+    met: "ok", "drop" (answer, and close once the answer was read), "mute" (take it and say nothing, as a dead connection)."""
     daemon_threads = True
 
     def __init__(self):
-        self.mood, self.lines, self.executed, self.http, self.files, self.connections = "ok", [], [], [], {}, set()
+        self.mood, self.lines, self.executed, self.http, self.files, self.connections, self.answer_read = "ok", [], [], [], {}, set(), threading.Event()
         super().__init__(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
 
@@ -86,6 +86,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.say("shell", "execute_reply", {"status": "ok", "execution_count": 1}, parent)
             self.say("iopub", "status", {"execution_state": "idle"}, parent)
             if mood == "drop":
+                self.server.answer_read.wait(10)
                 return
 
     def receive(self):
@@ -143,6 +144,7 @@ class BeatLineTests(Case):
     def test_a_line_closed_between_beats_costs_no_beat(self) -> None:
         self.vm.mood = "drop"
         self.beat()
+        self.vm.answer_read.set()
         self.assertEqual((self.beat(), self.beat(), len(self.vm.lines)), (2, 3, 2))
 
     def test_a_dead_line_that_does_not_say_so_costs_no_beat(self) -> None:

@@ -472,6 +472,9 @@ class WakeTests(Case):
         self.fresh = types.SimpleNamespace(name="easycolab", endpoint="new", accelerator="G4", url="u", token="t", kernel_id=None, session_id=None)
 
         self.refused, self.on_upload, self.at_boot = set(), lambda dst: None, set()
+        runners = self.dir / "colab_kernel_runners.json"  # never the one of this PC
+        runners.write_text("{}", encoding="utf-8")
+        self.enterContext(mock.patch.object(cb, "resolve_runners_path", lambda: str(runners)))
 
         def upload(src, dst):
             self.on_upload(dst)
@@ -575,10 +578,11 @@ class WakeTests(Case):
 
     def test_nothing_is_started_before_everything_it_reads_is_there(self) -> None:
         self.alone()
-        together = threading.Barrier(4, timeout=5)  # opens only when all are under way at once
+        together = threading.Barrier(5, timeout=5)  # opens only when all are under way at once
         self.on_upload = lambda dst: together.wait()
         ok, _ = self.wake("up", load="my-model")
-        want = {"content/colab_yoga_server.py", "content/colab_yoga_token", "content/colab_yoga_idle", "content/colab_yoga_load"}
+        want = {"content/colab_yoga_server.py", "content/colab_yoga_token", "content/colab_yoga_idle", "content/colab_yoga_load",
+                "content/colab_kernel_runners.json"}
         self.assertEqual((ok, self.at_boot & want), (True, want))
         self.on_upload = lambda dst: None
         for missing in ("content/colab_yoga_server.py", "content/colab_yoga_token"):
