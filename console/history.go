@@ -201,6 +201,9 @@ func (a *App) weekText() string {
 func (p pastSession) when() string { return p.start.Format("01-02 15:04") }
 func (p pastSession) duration() string {
 	minutes := int(p.end.Sub(p.start).Minutes())
+	if minutes < 60 {
+		return fmt.Sprintf("%d 分", minutes)
+	}
 	return fmt.Sprintf("%d 小时 %d 分", minutes/60, minutes%60)
 }
 func (p pastSession) charge() string {
@@ -236,7 +239,7 @@ func (a *App) historyPanel() {
 				ui.For(a.follow(a.recentSessions), func(p pastSession) time.Time { return p.start }, func(p pastSession) {
 					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(2)).Children(func() {
-							words(p.when()+" · "+p.duration(), 13, pal.Text, digits)
+							words(p.when()+" · "+p.duration(), 13, pal.Text, s.FontFeatures("tnum"))
 							detail := reasonText[p.why]
 							if p.gpu != "" {
 								detail = p.gpu + " · " + detail

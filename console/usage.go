@@ -64,7 +64,7 @@ func (a *App) usageBlock() {
 			ui.Show(a.follow(showUse), a.usageBar)
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 				ui.Show(a.follow(showUse), func() {
-					words(a.timed(a.usageText), 13, pal.Text2, digits, s.Pretty(true), s.Grow(1), s.Shrink(1)).Tooltip(usageTip).ContentTransition(numeric)
+					words(a.timed(a.usageText), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true), s.Grow(1), s.Shrink(1)).Tooltip(usageTip).ContentTransition(numeric)
 				}, func() {
 					ui.Show(a.follow(func() bool { return !a.billing() }), func() {
 						words(a.follow(a.previousUsage), 12, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true), s.Basis(0), s.Grow(1), s.Shrink(1)).ContentTransition(crossfade)
