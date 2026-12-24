@@ -1,6 +1,7 @@
 """Writing a JSON file that other processes read, and may write, at any moment."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -18,16 +19,17 @@ def replace(path: str, data, sync: bool = False, **dump) -> None:
             if sync:
                 f.flush()
                 os.fsync(f.fileno())
-        for tries_left in range(5, -1, -1):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if not tries_left:
-                    raise
-                time.sleep(0.05)
-    finally:
-        try:
+        _put(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
             os.remove(tmp)
-        except FileNotFoundError:
-            pass
+        raise
+
+
+def _put(tmp: str, path: str) -> None:
+    for _ in range(5):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(tmp, path)

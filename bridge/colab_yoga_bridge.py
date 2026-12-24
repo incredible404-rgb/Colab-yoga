@@ -34,6 +34,7 @@ from functools import partial
 
 # The bundled Windows Python searches only what its ._pth lists, not the folder of the script it runs.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import books
 import credit_lots
 import json_file
 import keep_policy
@@ -331,6 +332,19 @@ def _get_account_email() -> str:
     return ""
 
 
+_ACCOUNT_ID = None
+
+
+def _account_id() -> str:
+    """The account whose credentials this process works with, as a hash; "" when it cannot be told.
+    Settled once: a sign-in elsewhere does not change whose balance is read here."""
+    global _ACCOUNT_ID
+    if _ACCOUNT_ID is None:
+        email = _get_account_email() if _CHECKED_CREDS is not None else ""
+        _ACCOUNT_ID = credit_lots.account_key(email) if email else ""
+    return _ACCOUNT_ID
+
+
 def cmd_auth_url():
     client_config = _load_client_config()
     flow = InstalledAppFlow.from_client_config(client_config, _cli_auth.PUBLIC_SCOPES)
@@ -386,7 +400,7 @@ def cmd_auth_code(code: str):
     shared with colab-gpu-llm-service and point at live runtimes. Authorising the same
     account again keeps them all; for another account only those the new account does not
     hold are dropped."""
-    global _CHECKED_CREDS
+    global _CHECKED_CREDS, _ACCOUNT_ID
     try:
         client_config = _load_client_config()
         flow = InstalledAppFlow.from_client_config(client_config, _cli_auth.PUBLIC_SCOPES)
@@ -406,7 +420,7 @@ def cmd_auth_code(code: str):
                 except Exception:
                     pass
         TOKEN_STORE.write(creds.to_json())
-        _CHECKED_CREDS = None
+        _CHECKED_CREDS = _ACCOUNT_ID = None
         new_email = _get_account_email()
         if _same_account(old_email, new_email):
             _reset_state_cache()
@@ -508,12 +522,14 @@ def cmd_auth_status():
         # The keeper records the ledger every LEDGER_POLL_S while a runtime runs. This covers the
         # zero-assignment balance (the next session's start) and a runtime with no live keeper.
         try:
-            stale = time.time() - float(ledger_load().get("checked_ts") or 0) > 3 * LEDGER_POLL_S
+            stale = time.time() - float(ledger_load().get("checked_ts") or 0) > LEDGER_WRITE_S + LEDGER_POLL_S
         except (TypeError, ValueError):
             stale = True
         if int(info.assignments_count) <= 0 or stale:
             ledger_record(info.paid_compute_units_balance, info.assignments_count, info.consumption_rate_hourly,
-                          assignments[0].endpoint if assignments else "")
+                          assignments[0].endpoint if assignments else "", asked,
+                          credit_lots.account_key(email) if email else "",
+                          {a.endpoint: _gpu_name(a.accelerator.value) for a in assignments})
         print(json.dumps({
             "ok": True,
             "logged_in": True,
@@ -838,6 +854,7 @@ def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Ev
     )
     state.store.add(s)
     print(f"WAKE_LOG: ✅ 成功分配 {accel.value} 云端虚拟机！正在等待容器内核就绪...", flush=True)
+    _note(books.machine, endpoint, time.time(), gpu=accel.value, fresh=True, acct=_account_id())
     return s
 
 
@@ -988,6 +1005,7 @@ def _release_fresh_session(session: SessionState, stopped: bool = False) -> str:
     for tries_left in (2, 1, 0):
         try:
             state.client.unassign(session.endpoint)
+            _note(books.claim, "", time.time(), session.endpoint, released=True)
             break
         except Exception as e:
             if tries_left:
@@ -1125,6 +1143,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                 )
                 try:
                     state.client.unassign(target_session.endpoint)
+                    _note(books.claim, "released", time.time(), target_session.endpoint, released=True)
                 except Exception:
                     pass
                 state.prune_session(target_session.name)
@@ -1392,6 +1411,10 @@ try:
               llm_online=_d.get('llm_online'))
 except Exception as _e:
     _o['status_error'] = type(_e).__name__
+try:
+    _o['use'] = json.load(open('/content/colab_yoga_use.json'))
+except Exception:
+    pass
 print('EC_KEEPER:' + json.dumps(_o))
 """
 
@@ -1538,6 +1561,7 @@ def _keeper_save(st: dict) -> None:
 # LEDGER_POLL_S and ledger.json keeps the readings where the balance dropped, so the console
 # shows what was really deducted and a rate measured from those drops, not uptime x price.
 LEDGER_POLL_S = 15
+LEDGER_WRITE_S = 45  # a reading that says nothing new is written this often: the console calls 2 minutes stale
 LEDGER_POINTS_MAX = 60
 # The balance only moves while something is assigned, so the last zero-assignment reading is the
 # session's starting balance. Older than this, a session nobody watched may have run in between.
@@ -1612,20 +1636,61 @@ def ledger_observe(led: dict, now: float, balance: float, active: int, official_
 
 
 def ledger_record(balance: float, active: int, official_rate: float, endpoint: str = "",
-                  now: float = None):
-    """Fold a reading into ledger.json. Never raises: auth_status and stop_all call it, and a
-    bookkeeping problem must not turn their answers into errors. A file that cannot be folded
-    into (hand-edited, half-written by an old build) is started over."""
+                  now: float = None, account: str = None, machines: dict = None):
+    """Fold a reading into ledger.json and the book of sessions (books.py). now is when it was asked
+    for, machines what the account listed at that moment ({endpoint: GPU}), if it did. Never raises:
+    auth_status and stop_all call it, and a bookkeeping problem must not turn their answers into
+    errors. A file that cannot be folded into (hand-edited, half-written by an old build) is started
+    over. Without the lock the ledger is still written, and the book catches up with the next reading."""
     try:
-        args = (time.time() if now is None else now, float(balance), int(active), float(official_rate), endpoint)
-        try:
-            led = ledger_observe(ledger_load(), *args)
-        except Exception:
-            led = ledger_observe({}, *args)
-        _ledger_save(led)
+        at = time.time() if now is None else now
+        args = (at, float(balance), int(active), float(official_rate), endpoint)
+        account = _account_id() if account is None else account
+
+        def note(book):
+            books.assigned(book, machines or {}, at, account)
+            books.reading(book, args[1], args[2], endpoint, at, account, args[3])
+            if args[2] > 0 and endpoint in (machines or {}):
+                books.machine(book, endpoint, at, gpu=machines[endpoint])
+
+        folder = os.path.dirname(ledger_state_path())
+        with books.locked(folder) as held:
+            old = ledger_load()
+            if held:
+                books.fold(folder, note)  # before the ledger is saved: a first book begins from it
+            last = old.get("checked_ts")
+            if _is_num(last) and at < last <= time.time():
+                return old  # overtaken by a newer reading
+            try:
+                led = ledger_observe(old, *args)
+            except Exception:
+                led = ledger_observe({}, *args)
+            if _ledger_news(old, led) or not 0 <= at - last < LEDGER_WRITE_S:
+                _ledger_save(led)
         return led
     except Exception:
         return None
+
+
+def _ledger_news(old: dict, new: dict) -> bool:
+    """Whether more has changed than when it was read."""
+    def said(led):
+        return {k: v for k, v in led.items() if k not in ("checked_ts", "idle_ts")}
+    return said(old) != said(new)
+
+
+def _note(fact, *args, wait: float = None, **kwargs) -> None:
+    """Fold one fact, a function of books.py, into the book of sessions. It never fails a command."""
+    try:
+        folder = os.path.dirname(ledger_state_path())
+    except OSError:
+        return  # no config folder: nothing is kept on this PC
+    books.commit(folder, lambda book: fact(book, *args, **kwargs), wait)
+
+
+def _gpu_name(accelerator: str) -> str:
+    """The GPU for the book: "" for a machine without one."""
+    return "" if accelerator == "NONE" else accelerator
 
 
 def credits_path() -> str:
@@ -1670,9 +1735,10 @@ def cmd_credits(lots: list) -> dict:
 def ledger_poll(endpoint: str = ""):
     """One ccu-info read folded into ledger.json; None when the read failed."""
     try:
+        asked = time.time()
         info = state.client.get_consumption_user_info()
         return ledger_record(info.paid_compute_units_balance, info.assignments_count,
-                             info.consumption_rate_hourly, endpoint)
+                             info.consumption_rate_hourly, endpoint, asked)
     except Exception:
         return None
 
@@ -2028,6 +2094,7 @@ def cmd_keeper():
         _keeper_save(st)
         return
     last_server_ok = last_beat = time.time()
+    last_there = None  # when the machine was last known to be there: listed, or answering
     vm_said = None  # the last answer of the VM's server
     revived_at, revives, server_missing, untold = 0.0, 0, 0, 0
     guard_at = 0.0
@@ -2050,6 +2117,7 @@ def cmd_keeper():
                 local, assigns, synced = _safe_sync_sessions(with_status=True)
                 if synced:
                     last_assign_check = cycle
+                    _note(books.assigned, {a.endpoint: "" for a in assigns}, cycle, _account_id())
                     ep_map = {a.endpoint: a for a in assigns}
                     live = sorted(
                         (s for s in local.values() if s.endpoint in ep_map),
@@ -2058,7 +2126,7 @@ def cmd_keeper():
                     if not live:
                         st["exit_reason"] = "no_assignment"
                         break
-                    sess = live[0]
+                    sess, last_there = live[0], cycle
                     proxy = ep_map[sess.endpoint].runtime_proxy_info
                     sess.token, sess.url, sess.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
                     state.store.add(sess)
@@ -2084,8 +2152,10 @@ def cmd_keeper():
                 try:
                     vm = _vm_says(sess, _KEEPER_CODE, "EC_KEEPER:")
                     st["beats"] += 1
-                    st["last_beat_ts"] = last_beat = time.time()
+                    st["last_beat_ts"] = last_beat = last_there = time.time()
                     st["last_detail"] = "ok"
+                    _note(books.machine, sess.endpoint, last_beat, gpu=_gpu_name(getattr(sess, "accelerator", "")),
+                          use=books.parse_use((vm or {}).get("use")))
                 except Exception as e:
                     st["beat_fails"] += 1
                     st["last_detail"] = f"beat_error {str(e)[:120]}"
@@ -2119,11 +2189,12 @@ def cmd_keeper():
                 except Exception as e:  # still there and billing: try again with the next beat
                     st["last_detail"] = f"unassign_error {str(e)[:120]}"
                 else:
+                    st["exit_reason"] = "until_release" if choice["mode"] == "until" else "idle_release"
+                    _note(books.claim, st["exit_reason"], time.time(), sess.endpoint, released=True)
                     try:
                         state.prune_session(sess.name)
                     except Exception:
                         pass
-                    st["exit_reason"] = "until_release" if choice["mode"] == "until" else "idle_release"
                     break
             elif choice and vm and vm.get("app_alive") and vm.get("idle_timeout") not in (None, keep_policy.vm_minutes(choice)):
                 # Told, and in vain: stop it before it gives a held machine back, or in idle mode
@@ -2155,6 +2226,7 @@ def cmd_keeper():
                 last_mcp_check = cycle
                 mcp_check = threading.Thread(target=keeper_mcp_check, daemon=True)
                 mcp_check.start()
+            st["books_trouble"] = books.trouble
             _keeper_save(st)
             next_ledger = _keeper_wait(time.time() + max(1.0, KEEPER_BEAT_S - (time.time() - cycle)),
                                        sess.endpoint, next_ledger)
@@ -2167,6 +2239,9 @@ def cmd_keeper():
                 why = st["exit_reason"]
                 if why == "no_assignment" and st.get("mode") == "idle" and vm_said and (vm_said.get("idle_remaining") or 0) <= 180:
                     why = "idle_release"  # the VM's own watchdog came first
+                if st["exit_reason"] == "no_assignment" and last_there and time.time() - last_there <= books.CLAIM_S:
+                    # Found hours later, after the PC slept, nobody can say how it went.
+                    _note(books.claim, why, time.time(), st["endpoint"])
                 _remind(st["endpoint"], [r for r in (keep_policy.ended(why),) if r])
             ledger_poll(st.get("endpoint") or "")  # the release settlement, and the session's end
             if mcp_check is not None:
