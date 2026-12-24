@@ -584,7 +584,7 @@ func (a *App) accountChip() {
 				})
 			}).Menu(func(m *ui.Menu) {
 				m.Item("换号").Disabled(a.authBusy).OnClick(a.on(a.startBinding))
-				m.Item("刷新余额").OnClick(func() { a.once("acct", a.refreshAccount) })
+				m.Item("刷新余额").OnClick(a.requestAccount)
 				m.Separator()
 				m.Item("退出账号").Danger().OnClick(func() { a.askLogout.Set(true) })
 			})

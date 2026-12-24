@@ -588,7 +588,11 @@ func readLedger(path string) Ledger {
 	if err != nil || json.Unmarshal(b, &m) != nil {
 		return Ledger{}
 	}
-	l := Ledger{Balance: num(m, "balance", 0), CheckedAt: unixTime(num(m, "checked_ts", 0)),
+	balance, ok := m["balance"].(float64)
+	if !ok {
+		return Ledger{}
+	}
+	l := Ledger{Balance: balance, CheckedAt: unixTime(num(m, "checked_ts", 0)),
 		Active: int(num(m, "active", 0)), OfficialRate: num(m, "official_rate", 0),
 		PollEvery: time.Duration(num(m, "poll_s", 15) * float64(time.Second))}
 	if s, ok := m["session"].(map[string]any); ok {

@@ -7,6 +7,30 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// The wake waits for its first report without blocking bridge output. A
+// scheduled tick can share that request, but never one for a different URL.
+type statusRequest struct {
+	url  string
+	done chan struct{}
+}
+
+func (a *App) requestStatus() <-chan struct{} {
+	if a.serverURL == "" || a.disableBackground {
+		return nil
+	}
+	if p := a.statusJob; p != nil && p.url == a.serverURL {
+		select {
+		case <-p.done:
+		default:
+			return p.done
+		}
+	}
+	p := &statusRequest{a.serverURL, make(chan struct{})}
+	a.statusJob = p
+	go func() { defer close(p.done); a.pollStatus(p.url) }()
+	return p.done
+}
+
 type modelState string
 
 const (

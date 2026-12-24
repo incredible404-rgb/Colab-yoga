@@ -167,10 +167,14 @@ func (a *App) billCard() ui.Element {
 
 func (a *App) balanceReading() reading {
 	r := reading{value: "—", col: pal.Text, tip: "Colab 官方账本余额。账本约每 5 分钟结算一次，结算之间余额不动"}
+	now := a.now()
+	if stamp := a.balanceStamp(now); stamp != "" {
+		r.value, r.sub = thousands(a.balance())+" CU", stamp
+		return r
+	}
 	if !a.acct.Known || !a.acct.LoggedIn {
 		return r
 	}
-	now := a.now()
 	r.value = thousands(a.balance()) + " CU"
 	var sub []string
 	if burn, _, _ := a.burnRate(now); burn > 0 {

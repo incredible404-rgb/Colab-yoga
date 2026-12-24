@@ -32,7 +32,7 @@ const (
 	keepHold  = "hold"
 
 	defaultCap     = "150"
-	keeperRev      = 2 // the oldest keeper that follows keep.json (KEEPER_REV in the bridge)
+	keeperRev      = 3 // the first keeper that records history (KEEPER_REV in the bridge)
 	backgroundFlag = "--background"
 )
 
@@ -448,7 +448,7 @@ func (a *App) passOn(all []reminder) {
 		a.notify(r.Title, r.Body)
 		if r.Kind == "ended" {
 			a.reminder = reminder{}
-			a.once("acct", a.refreshAccount)
+			a.requestAccount()
 		} else if r.Endpoint == a.machine() {
 			a.reminder = r
 		}

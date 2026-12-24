@@ -87,9 +87,11 @@ type App struct {
 	connected         bool
 	failures          int
 	status            *Status
+	statusJob         *statusRequest
 	statusAt          time.Time // when status arrived: the countdown and uptime run on from it
 	acct              Account
 	acctAt            time.Time
+	account           accountPoll
 	ledger            Ledger
 	history           usageHistory
 	historyFile       historyReader
@@ -314,11 +316,10 @@ func (a *App) say(msg string, undo func()) {
 
 func (a *App) run() {
 	a.onMain(func() {
-		if url := a.serverURL; url != "" {
-			a.once("status", func() { a.pollStatus(url) })
-		}
+		a.requestStatus()
 		a.once("keeper", a.ensureKeeper)
-		a.once("acct", a.refreshAccount)
+		a.account.usingLedger = a.keeperBilling(a.now())
+		a.requestAccount()
 		a.once("access", a.accessJob())
 	})
 	go a.secondHand()
@@ -337,12 +338,14 @@ func (a *App) run() {
 // One visit to the main thread per tick. File reads and the jobs started
 // by once run outside it. Only a new bill or starting recovery changes the UI.
 func (a *App) step(tick int, ledger Ledger) bool {
-	due := schedule(tick, a.live && a.win == nil, a.connected, a.acct.Active)
-	if url := a.serverURL; url != "" && due.status {
-		a.once("status", func() { a.pollStatus(url) })
+	hidden, active := a.live && a.win == nil, a.acct.Active
+	changed := a.acceptLedger(ledger)
+	due := schedule(tick, hidden, a.connected, a.acct.Active)
+	if due.status && !a.loadingModel() {
+		a.requestStatus()
 	}
-	if due.account {
-		a.once("acct", a.refreshAccount)
+	if a.accountDue(hidden, active) {
+		a.requestAccount()
 	}
 	if due.access {
 		a.once("access", a.accessJob())
@@ -353,7 +356,6 @@ func (a *App) step(tick int, ledger Ledger) bool {
 	if a.updateDue() {
 		a.once("update", a.checkUpdate)
 	}
-	changed := a.acceptLedger(ledger)
 	lost := a.serverURL == "" || (!a.connected && a.failures >= 4)
 	if lost && a.acct.LoggedIn && a.acct.Active > 0 && !a.userClearedURL && !a.waking && !a.discovering &&
 		time.Since(a.lastDiscover) > 2*time.Minute {
@@ -361,20 +363,6 @@ func (a *App) step(tick int, ledger Ledger) bool {
 		return true
 	}
 	return changed
-}
-
-func (a *App) acceptLedger(ledger Ledger) bool {
-	// A newer check alone can make a reading current again, or give
-	// its balance precedence over the last account poll.
-	now := a.now()
-	old, balance, live := a.ledger, a.balance(), a.ledgerLive(now)
-	a.ledger = ledger
-	old.CheckedAt = ledger.CheckedAt
-	if balance == a.balance() && live == a.ledgerLive(now) && reflect.DeepEqual(old, ledger) {
-		return false
-	}
-	a.updateTray()
-	return true
 }
 
 // timed follows a value that also depends on the clock. Compare what the
@@ -404,27 +392,28 @@ func (a *App) clockChanged() bool {
 func (a *App) secondHand() {
 	t := time.NewTicker(time.Second)
 	for range t.C {
-		a.applyIf(a.clockChanged)
+		a.applyIf(a.second)
 	}
 }
 
-type due struct{ status, account, access bool }
+func (a *App) second() bool {
+	if a.loadingModel() {
+		a.requestStatus()
+	}
+	return a.clockChanged()
+}
 
-// schedule says what the 2.5 s tick polls. Shown: status every tick, account every 40
-// s while connected, access probes every 10 s while a runtime exists. Tray only: status
-// every 30 s (enough for the 5-minute idle warning), account every 80 s, no probes.
+type due struct{ status, access bool }
+
+// The one-second clock takes over status during loads. Otherwise the
+// 2.5 s tick handles it, every 30 s in the tray with no access probes.
 func schedule(tick int, hidden, connected bool, active int) due {
 	if hidden {
-		return due{status: tick%12 == 0, account: tick%32 == 0}
-	}
-	acctEvery := 32
-	if connected {
-		acctEvery = 16
+		return due{status: tick%12 == 0}
 	}
 	return due{
-		status:  true,
-		account: tick%acctEvery == 0,
-		access:  tick%4 == 0 && (connected || active > 0) || tick%24 == 0,
+		status: true,
+		access: tick%4 == 0 && (connected || active > 0) || tick%24 == 0,
 	}
 }
 
@@ -532,37 +521,6 @@ func (a *App) notify(title, body string) {
 	}()
 }
 
-func (a *App) refreshAccount() {
-	m, err := a.bridge.RunJSON(75*time.Second, "auth_status")
-	a.applyIf(func() bool {
-		if err != nil {
-			a.logf("查询 Colab 账号失败：%s", shortErr(err))
-			return true
-		}
-		return a.applyAccountResult(m)
-	})
-}
-
-func (a *App) applyAccountResult(m map[string]any) bool {
-	acct, perr := parseAccount(m)
-	if perr != "" {
-		if reauth, _ := m["reauth_required"].(bool); reauth {
-			a.acct.Known, a.acct.LoggedIn = true, false
-			a.updateTray()
-		}
-		a.logf("查询 Colab 账号失败：%s", perr)
-		return true
-	}
-	now := a.now()
-	old, balance, live := a.acct, a.balance(), a.ledgerLive(now)
-	a.acct, a.acctAt = acct, now
-	if balance == a.balance() && live == a.ledgerLive(now) && reflect.DeepEqual(old, acct) {
-		return false
-	}
-	a.updateTray()
-	return true
-}
-
 // name is this build by its version and the interface it has, as the tray shows it.
 func (a *App) name() string {
 	if a.version == "" {
@@ -660,9 +618,12 @@ func (a *App) submitAuthCode() {
 				return
 			}
 			a.binding, a.skipSignIn = false, false
+			a.forgetBalance()
+			a.acct, a.acctAt = Account{}, time.Time{}
+			a.updateTray()
+			a.requestAccount()
 			a.flash("已绑定 Google 账号")
 		})
-		a.refreshAccount()
 	})
 }
 
@@ -684,9 +645,12 @@ func (a *App) logout() {
 				a.flash("退出账号失败：" + msg)
 				return
 			}
+			a.forgetBalance()
+			a.acct, a.acctAt = Account{Known: true}, time.Time{}
+			a.updateTray()
+			a.requestAccount()
 			a.flash("已退出 Google 账号")
 		})
-		a.refreshAccount()
 	})
 }
 
@@ -784,11 +748,15 @@ func (a *App) ensureKeeper() {
 	a.applyIf(func() bool {
 		alive, machine, kept, seen := a.keeper.Alive, a.machine(), a.kept(), a.remindSeen
 		a.keeper = k
+		if alive && !k.Alive {
+			a.account.usingLedger = false
+			a.requestAccount()
+		}
 		if !a.keepBusy {
 			a.keep = keep
 		}
 		a.passOn(reminders)
-		old = k.Alive && k.Rev < keeperRev // from before an update: it does not know keep.json
+		old = k.Alive && k.Rev < keeperRev
 		spawn = (!k.Alive || old) && a.acct.LoggedIn && a.acct.Active > 0 && a.connected &&
 			time.Since(a.lastKeeperSpawn) > 90*time.Second
 		if spawn {
@@ -856,7 +824,10 @@ func (a *App) discover(manual bool) {
 				return
 			}
 			if n, ok := m["active_assignments"].(float64); ok {
-				a.acct.Active = int(n)
+				if a.acct.Active != int(n) {
+					a.acct.Active = int(n)
+					a.requestAccount()
+				}
 			}
 			u, _ := m["url"].(string)
 			alive, _ := m["app_alive"].(bool)
@@ -993,7 +964,7 @@ func (a *App) release() {
 			_, _ = a.server.Post(url, "/api/disconnect", map[string]any{})
 		}
 		m, err := a.bridge.RunJSON(90*time.Second, "stop_all")
-		a.apply(func() { a.finishRelease(m, err) })
+		a.apply(func() { a.finishRelease(m, err); a.requestAccount() })
 		a.refreshAccess()
 	})
 }
@@ -1067,20 +1038,28 @@ func (a *App) startWake(grab *grabRun) {
 	if a.disableBackground {
 		return
 	}
-	// Not once: waking is the guard, and it is over before the account is read again below.
+	// A wake can start while the previous one's account request is still in flight.
 	go func() {
 		// A failed wake exits non-zero after printing WAKE_ERROR; the exit status then only
 		// repeats what the user was already told.
 		reported := false
+		accountRequested := false
+		var firstStatus <-chan struct{}
 		err := a.bridge.Stream(func(line string) {
 			a.apply(func() {
 				switch {
 				case strings.HasPrefix(line, "WAKE_GRAB:"):
 					a.noteGrab(line)
 				case strings.HasPrefix(line, "WAKE_MACHINE:"):
+					active := a.acct.Active
 					a.gotMachine(strings.TrimPrefix(line, "WAKE_MACHINE:"))
+					if active != a.acct.Active {
+						a.requestAccount()
+						accountRequested = true
+					}
 				case strings.HasPrefix(line, "WAKE_URL:"):
 					a.setServerURL(strings.TrimSpace(strings.TrimPrefix(line, "WAKE_URL:")), false)
+					firstStatus = a.requestStatus()
 					a.wakeStage, a.wakeLine = len(wakeStages)-1, "云端服务已就绪"
 					a.logf("云端服务已就绪")
 				case strings.HasPrefix(line, "WAKE_ERROR:"):
@@ -1115,14 +1094,18 @@ func (a *App) startWake(grab *grabRun) {
 		}, limit, started, args...)
 		// Connect before the wake is called done, so the window goes from the wake's last
 		// stage to the connected server without showing "no instance" in between.
-		var url string
-		a.onMain(func() { url = a.serverURL })
-		if err == nil && url != "" {
-			a.pollStatus(url)
+		if firstStatus == nil && err == nil {
+			a.onMain(func() { firstStatus = a.requestStatus() })
+		}
+		if firstStatus != nil {
+			<-firstStatus
 		}
 		a.apply(func() {
 			g := a.grab
 			a.waking, a.grab = false, nil
+			if !accountRequested || err != nil {
+				a.requestAccount()
+			}
 			a.updateTray()
 			if err != nil && !reported {
 				a.wakeErr = err.Error()
@@ -1132,12 +1115,11 @@ func (a *App) startWake(grab *grabRun) {
 				g.then()
 			}
 		})
-		a.refreshAccount()
 	}()
 }
 
 // gotMachine takes note of the machine a wake works on: from here on it bills, and what is
-// chosen for it is about this one. The account is read again only when the wake is over.
+// chosen for it is about this one.
 func (a *App) gotMachine(line string) {
 	var m struct{ Endpoint, Accel string }
 	if json.Unmarshal([]byte(line), &m) != nil || m.Endpoint == "" {
