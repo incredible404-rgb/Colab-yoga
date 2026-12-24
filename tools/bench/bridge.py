@@ -105,7 +105,7 @@ def _stage_sandbox(sandbox_root: Path) -> tuple[Path, Path]:
     subprocess.run(
         [str(py), "-s", "-X", "utf8", "-c",
          f"import sys; sys.path.insert(0, {str(bridge_dir)!r}); import colab_yoga_bridge as cb; "
-         "cb.ColabRuntime._load(); cb.ContentsClient._load()"],
+         "cb.state._load(); cb.ColabRuntime._load(); cb.ContentsClient._load(); cb.InstalledAppFlow._load()"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env=_base_env(sandbox_root / "_warmup_state"), creationflags=NO_WINDOW, check=True,
     )
@@ -217,6 +217,8 @@ class MockColabServer:
                 elif path.startswith("/api/kernels/"):
                     payload = {"id": FAKE_KERNEL_ID, "name": "python3", "execution_state": "idle"}
                     self._send_bytes(200, json.dumps(payload).encode("utf-8"))
+                elif path == "/health":
+                    self._send_bytes(200, json.dumps({"ok": True, "server": "local_mcp"}).encode("utf-8"))
                 elif path == "/oauth2/v2/userinfo":
                     self._send_bytes(200, json.dumps({"email": "bench@example.com"}).encode("utf-8"))
                 else:
@@ -290,8 +292,9 @@ class MockColabServer:
 
 
 # Child harness executed by bundled runtime/python.exe -s -X utf8 -c <HARNESS>.
-# Keeps pre-import overhead minimal (only os, sys, time) and installs local loopback/memory
-# stubs strictly after import colab_yoga_bridge so startup, import, work and exit are exact.
+# Keeps pre-import overhead minimal (only os, sys, time). The bridge loads third-party code when a
+# command first uses it (lazy_import.load): that time counts as import, whenever it falls, and the
+# loopback/memory stand-ins go in right after each load, so nothing is loaded for their sake.
 CHILD_HARNESS = r"""
 import os, sys, time
 t_py = time.perf_counter_ns()
@@ -304,9 +307,8 @@ sys.path.insert(0, bridge_dir)
 import colab_yoga_bridge as cb
 t_imp = time.perf_counter_ns()
 
-import json, socket, urllib.parse
-import keyring
-from keyring.backend import KeyringBackend
+import json, socket, threading, urllib.parse
+import lazy_import
 
 _real_create_conn = socket.create_connection
 def _guard_create_conn(address, *a, **kw):
@@ -322,45 +324,58 @@ _REWRITE_HOSTS = {
     "oauth2.googleapis.com",
     "www.googleapis.com",
 }
-_orig_sess_req = cb.requests.sessions.Session.request
-def _local_sess_req(self, method, url, *a, **kw):
-    p = urllib.parse.urlsplit(url)
-    if p.hostname in _REWRITE_HOSTS:
-        url = urllib.parse.urlunsplit(("http", f"127.0.0.1:{mock_port}", p.path, p.query, p.fragment))
-    elif p.hostname not in ("127.0.0.1", "localhost", "::1"):
-        raise RuntimeError(f"bench blocked external URL: {url}")
-    return _orig_sess_req(self, method, url, *a, **kw)
-cb.requests.sessions.Session.request = _local_sess_req
+def _stand_in_requests():
+    import requests
+    _orig_sess_req = requests.sessions.Session.request
+    def _local_sess_req(self, method, url, *a, **kw):
+        p = urllib.parse.urlsplit(url)
+        if p.hostname in _REWRITE_HOSTS:
+            url = urllib.parse.urlunsplit(("http", f"127.0.0.1:{mock_port}", p.path, p.query, p.fragment))
+        elif p.hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise RuntimeError(f"bench blocked external URL: {url}")
+        return _orig_sess_req(self, method, url, *a, **kw)
+    requests.sessions.Session.request = _local_sess_req
 
-class _MemKeyring(KeyringBackend):
-    priority = 10
-    def __init__(self, initial):
-        self.data = dict(initial)
-    def get_password(self, service, username):
-        return self.data.get((service, username))
-    def set_password(self, service, username, password):
-        self.data[(service, username)] = password
-    def delete_password(self, service, username):
-        self.data.pop((service, username), None)
+def _stand_in_keyring():
+    import keyring
+    from keyring.backend import KeyringBackend
+    class _MemKeyring(KeyringBackend):  # the token is the only thing anybody asks it for
+        priority = 10
+        raw = os.environ["BENCH_TOKEN_JSON"] if logged_in else None
+        def get_password(self, service, username):
+            return self.raw
+        def set_password(self, service, username, password):
+            self.raw = password
+        def delete_password(self, service, username):
+            self.raw = None
+    keyring.set_keyring(_MemKeyring())
 
-init_ring = {}
-if logged_in:
-    init_ring[(cb.TokenStore.service, cb.TokenStore.username)] = os.environ["BENCH_TOKEN_JSON"]
-keyring.set_keyring(_MemKeyring(init_ring))
+lazy_ns = [0]
+_stand_ins = {"requests": _stand_in_requests, "keyring": _stand_in_keyring}
+_real_load, _loading = lazy_import.load, []
+def _timed_load(name):
+    with lazy_import._LOCK:
+        _loading.append(name)
+        t0 = time.perf_counter_ns()
+        try:
+            return _real_load(name)
+        finally:
+            _loading.pop()
+            if not _loading:
+                lazy_ns[0] += time.perf_counter_ns() - t0
+                for m in [m for m in _stand_ins if m in sys.modules]:
+                    _stand_ins.pop(m)()
+lazy_import.load = _timed_load
+
 cb._schtasks = lambda *a: False
 cb._open_console_in_tray = lambda: None
 
-lazy_ns = [0]
 ws_calls = [0]
 _orig_rt_lazy = cb.ColabRuntime
-_orig_cc_lazy = cb.ContentsClient
 
 class _BenchRuntimeWrapper:
     def __call__(self, *args, **kwargs):
-        if _orig_rt_lazy._real is None:
-            t0 = time.perf_counter_ns()
-            _orig_rt_lazy._load()
-            lazy_ns[0] += time.perf_counter_ns() - t0
+        _orig_rt_lazy._load()
         on_kid = kwargs.get("on_kernel_started")
         on_sid = kwargs.get("on_session_started")
         class _FakeRT:
@@ -385,16 +400,7 @@ class _BenchRuntimeWrapper:
                 pass
         return _FakeRT()
 
-class _BenchContentsWrapper:
-    def __call__(self, *args, **kwargs):
-        if _orig_cc_lazy._real is None:
-            t0 = time.perf_counter_ns()
-            _orig_cc_lazy._load()
-            lazy_ns[0] += time.perf_counter_ns() - t0
-        return _orig_cc_lazy._real(*args, **kwargs)
-
 cb.ColabRuntime = _BenchRuntimeWrapper()
-cb.ContentsClient = _BenchContentsWrapper()
 
 t_stub = time.perf_counter_ns()
 rc = cb.main(cmd_argv) or 0
@@ -657,7 +663,7 @@ def _write_state_fixtures(state_dir: Path, mock_port: int, *, active: bool = Tru
     # Keeper state (alive = current parent PID so keeper_guard / keep / wake see live keeper and never spawn).
     keeper_doc = {
         "pid": os.getpid() if keeper_alive else 9999999,
-        "rev": 2,
+        "rev": 1 << 30,  # never older than the bridge wants: it would end that pid, which is this process
         "started": _PROC_STARTED,
         "beats": 10,
         "beat_fails": 0,
@@ -678,6 +684,9 @@ def _write_state_fixtures(state_dir: Path, mock_port: int, *, active: bool = Tru
         }),
         encoding="utf-8",
     )
+
+    # The local MCP the keeper asks about is the mock server, never the one on this PC.
+    (cfg_dir / "settings.json").write_text(json.dumps({"accessMcpURL": f"http://127.0.0.1:{mock_port}"}), encoding="utf-8")
 
     # Realistic runners file (~20 KB, 5 models).
     runners = {
@@ -740,18 +749,18 @@ def _parse_importtime(stderr_text: str) -> tuple[dict[str, tuple[float, float]],
 
 # Static network-architecture annotations verified against bridge/colab_yoga_bridge.py and colab_cli/*.py.
 NET_NOTES = {
-    "auth_status": "net=2 GET parallel (ccu-info + assignments; +1 userinfo on profile miss), 2× keyring read, new TLS/proc",
-    "auth_status_idle": "net=2 GET parallel (ccu-info + assignments), 2× keyring read, new TLS/proc",
+    "auth_status": "net=2 GET parallel (ccu-info + assignments; +1 userinfo on profile miss), 1× keyring read, new TLS/proc",
+    "auth_status_idle": "net=2 GET parallel (ccu-info + assignments), 1× keyring read, new TLS/proc",
     "auth_url": "net=0 (local PKCE + OAuth URL)",
     "auth_code": "net=3-4 serial (POST oauth2/token, GET userinfo×1-2, then auth_status 2 parallel)",
     "auth_logout": "net=0 (local keyring delete + session prune)",
     "keep": "net=0 (writes keep.json + checks keeper PID)",
-    "credits": "net=1 GET (ccu-info; +1 userinfo on profile miss), 2× keyring read",
+    "credits": "net=1 GET (ccu-info; +1 userinfo on profile miss), 1× keyring read",
     "keeper_guard": "net=0 (reads keeper.json + OpenProcess PID check)",
-    "push_runners": "net=2 serial (GET assignments -> PUT /api/contents via bare requests.request, no Session)",
+    "push_runners": "net=2 serial (GET assignments -> PUT /api/contents)",
     "discover_url": "net=3+WS serial (GET assignments -> GET /api/kernels -> [GET /api/kernels/{id} + WSS exec])",
-    "wake": "net=9+2WS serial (assignments -> ccu-info -> GET+POST assign -> kernels -> 4× serial PUT contents w/o Session -> WS boot -> kernels+WS tell_vm)",
-    "stop_all": "net=5-7 serial (assignments -> [BUG: duplicate GET+POST unassign per active ep] -> assignments again -> ccu-info; loads ColabRuntime for no-op stop)",
+    "wake": "net=9+1WS (assignments -> ccu-info -> GET+POST assign -> kernels -> 4× PUT contents side by side -> WS boot)",
+    "stop_all": "net=4 serial (assignments -> GET+POST unassign per active ep, side by side -> ccu-info)",
     "mcp_start": "net=0, spawns 2× child Python (local_mcp.py start, then local_mcp.py status)",
     "model_list": "net=0, spawns 1× child Python (add_model.py list)",
     "model_inspect": "net=0 (stub; real add_model.py hits HF API), spawns 1× child Python",
@@ -903,7 +912,7 @@ def measure(args) -> list[dict]:
         results.append(common.result("phase.exit_os_exit", os_exit_vals, "ms",
                                      note="bridge/colab_yoga_bridge.py run_cli() uses os._exit(code)"))
         results.append(common.result("phase.exit_normal", norm_exit_vals, "ms",
-                                     note="standard CPython interpreter teardown after 773-module import"))
+                                     note="standard CPython interpreter teardown after importing the bridge"))
 
         # ── 2. -X importtime breakdown (top-level + lazy ColabRuntime/ContentsClient) ──
         imp_runs: list[dict[str, tuple[float, float]]] = []
@@ -1059,7 +1068,7 @@ def measure(args) -> list[dict]:
             )
             if r.returncode == 0:
                 doc_mcp = json.loads(r.stdout.strip().splitlines()[-1])
-                # local_mcp.py spawns every 60s -> 60/h; measure 1 bare child python spawn CPU cost too.
+                # A healthy local MCP is asked over HTTP; what is left is the helper's stop at the end.
                 mcp_subprocs_h = doc_mcp["counts"]["subprocs"] * 6
         # Measure single stub local_mcp.py child CPU cost to add to keeper+MCP hour CPU.
         mcp_child_cpus = []
@@ -1080,7 +1089,7 @@ def measure(args) -> list[dict]:
                 if i >= 1:
                     mcp_child_cpus.append(val)
         mcp_child_cpu_med = sorted(mcp_child_cpus)[len(mcp_child_cpus) // 2]
-        mcp_subproc_cpu_s_h = (60 * mcp_child_cpu_med) / 1000.0
+        mcp_subproc_cpu_s_h = (mcp_subprocs_h * mcp_child_cpu_med) / 1000.0
 
         ep_summary = ", ".join(f"{k}={v}" for k, v in sorted(k_last_meta.get("endpoint_counts", {}).items()))
         counts = k_last_meta.get("counts", {})
@@ -1093,19 +1102,19 @@ def measure(args) -> list[dict]:
             common.result("keeper.cycle.cpu", k_cycle_cpus, "ms",
                           note="process CPU time per 30s beat cycle"),
             common.result("keeper.hour.cpu", k_hour_cpus, "s",
-                          note=f"1h simulated (120 beats, 240 ledger polls, 30 assign syncs; w/ MCP tunnel +{mcp_subproc_cpu_s_h:.2f}s for 60 local_mcp.py spawns)"),
+                          note=f"1h simulated (120 beats, 240 ledger polls, 30 assign syncs; w/ MCP tunnel +{mcp_subproc_cpu_s_h:.2f}s for {mcp_subprocs_h} local_mcp.py spawns)"),
             common.result("keeper.rss", k_rss, "MB",
                           note=f"WorkingSetSize steady-state (peak={sorted(k_peak)[1]:.1f}MB)"),
             common.result("keeper.private_mem", k_priv, "MB",
                           note="PrivateUsage steady-state"),
             common.result("keeper.hour.http_requests", k_http_counts, "req/h",
-                          note=f"observed mock={k_http_counts[0]} ({ep_summary}, TCP conns={k_conn_counts[0]}); real ColabRuntime adds +120 GET /api/kernels/{{id}} (no Session) +120 WSS reconnects = 630 HTTP + 120 WS/h"),
+                          note=f"observed mock={k_http_counts[0]} ({ep_summary}, TCP conns={k_conn_counts[0]}); real ColabRuntime adds a GET /api/kernels/{{id}} and a WSS connection per new kernel line (every token change), not per beat"),
             common.result("keeper.hour.file_reads", [counts.get("reads", 0)], "ops/h",
                           note=f"{rf_note}; globs={counts.get('globs', 0)}/h"),
             common.result("keeper.hour.file_writes", [counts.get("writes", 0)], "ops/h",
                           note=f"{wf_note}; os.replace={counts.get('replaces', 0)}/h, os.fsync={counts.get('fsyncs', 0)}/h"),
             common.result("keeper.hour.subprocesses", [0], "procs/h",
-                          note=f"0/h without MCP tunnel (+1 schtasks/12h); {mcp_subprocs_h}/h (60 local_mcp.py start/h) when LOCAL_MCP_IP configured"),
+                          note=f"0/h without MCP tunnel (+1 schtasks/12h); {mcp_subprocs_h}/h scaled from 10 min with a healthy local MCP when LOCAL_MCP_IP configured"),
             common.result("keeper_guard.hour.procs", [12], "procs/h",
                           note="Windows Scheduled Task 'Colab-yoga keeper' PT5M while GPU active"),
             common.result("keeper_guard.hour.cpu", [12 * summaries["keeper_guard"]["cpu"] / 1000.0], "s/h",

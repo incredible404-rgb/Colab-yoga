@@ -21,11 +21,9 @@ Supports subcommands:
 import errno
 import os
 import re
-import secrets
 import subprocess
 import sys
 import tempfile
-import hashlib
 import json
 import time
 import threading
@@ -34,13 +32,9 @@ from functools import partial
 
 # The bundled Windows Python searches only what its ._pth lists, not the folder of the script it runs.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import credit_lots
+import json_file
 import keep_policy
-import requests
-from google.auth.exceptions import RefreshError, TransportError
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
+from lazy_import import Lazy as _Lazy
 
 
 def _ensure_utf8_stdio():
@@ -56,50 +50,58 @@ def _ensure_utf8_stdio():
 
 _ensure_utf8_stdio()
 
-import keyring
-from keyring.errors import KeyringError, PasswordDeleteError
-
-from colab_cli import auth as _cli_auth
-from colab_cli.auth import PUBLIC_SCOPES, REMOTE_REDIRECT_URI
-from colab_cli.common import state
-from colab_cli.client import (
-    Accelerator,
-    Variant,
-    Shape,
-    resolve_assign_shape,
-    PostAssignmentResponse,
-    Assignment,
-    ColabRequestError,
-    TooManyAssignmentsError,
-)
-from colab_cli.state import SessionState
-
-
-class _Lazy:
-    """Stands in for a class from a module only wake/stop_all/discover/keeper need, so the
-    other commands (auth_status runs in a fresh process every 40-80 s) skip importing it:
-    colab_cli.runtime pulls in the Jupyter kernel client and rich, about 80 ms. Calling it or
-    reading an attribute loads the real class; replacing the module attribute (tests) works."""
-
-    def __init__(self, module: str, name: str):
-        self._module, self._name, self._real = module, name, None
-
-    def _load(self):
-        if self._real is None:
-            import importlib
-
-            self._real = getattr(importlib.import_module(self._module), self._name)
-        return self._real
-
-    def __call__(self, *args, **kwargs):
-        return self._load()(*args, **kwargs)
-
-    def __getattr__(self, attr):
-        return getattr(self._load(), attr)
-
-
+# Every command is a process of its own, and most need little of this: each is imported on first use.
+books = _Lazy("books")
+credit_lots = _Lazy("credit_lots")
+requests = _Lazy("requests")
+keyring = _Lazy("keyring")
+keyring_errors = _Lazy("keyring.errors")
+google_errors = _Lazy("google.auth.exceptions")
+Request = _Lazy("google.auth.transport.requests", "Request")
+AuthorizedSession = _Lazy("google.auth.transport.requests", "AuthorizedSession")
+Credentials = _Lazy("google.oauth2.credentials", "Credentials")
+InstalledAppFlow = _Lazy("google_auth_oauthlib.flow", "InstalledAppFlow")
+_cli_auth = _Lazy("colab_cli.auth")
+state = _Lazy("colab_cli.common", "state")
+SessionState = _Lazy("colab_cli.state", "SessionState")
+StateStore = _Lazy("colab_cli.state", "StateStore")
+Client = _Lazy("colab_cli.client", "Client")
+Prod = _Lazy("colab_cli.client", "Prod")
+Accelerator = _Lazy("colab_cli.client", "Accelerator")
+Variant = _Lazy("colab_cli.client", "Variant")
+Shape = _Lazy("colab_cli.client", "Shape")
+resolve_assign_shape = _Lazy("colab_cli.client", "resolve_assign_shape")
+PostAssignmentResponse = _Lazy("colab_cli.client", "PostAssignmentResponse")
+Assignment = _Lazy("colab_cli.client", "Assignment")
+ColabRequestError = _Lazy("colab_cli.client", "ColabRequestError")
+TooManyAssignmentsError = _Lazy("colab_cli.client", "TooManyAssignmentsError")
 ColabRuntime = _Lazy("colab_cli.runtime", "ColabRuntime")
 ContentsClient = _Lazy("colab_cli.contents", "ContentsClient")
+
+_NO_WINDOW = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
+
+
+_HTTP = None
+HTTP_TIMEOUT_S = 60
+
+
+def _http():
+    """This process's requests.Session: the TLS connection to the Colab proxy is used again instead
+    of negotiated for every request. A request that names no timeout gets one."""
+    global _HTTP
+    if _HTTP is None:
+        _HTTP = requests.Session()
+        _HTTP.request = partial(_HTTP.request, timeout=HTTP_TIMEOUT_S)
+    return _HTTP
+
+
+def _contents(sess):
+    """colab-cli's client for the VM's files, on this process's connections: by itself it opens one
+    for each request and waits for the answer without end."""
+    client = ContentsClient(sess)
+    if "colab_cli.contents" in sys.modules:
+        sys.modules["colab_cli.contents"].requests = _http()
+    return client
 
 
 def _load_client_config() -> dict:
@@ -113,6 +115,16 @@ def _load_client_config() -> dict:
     return json.loads(res.read_text(encoding="utf-8"))
 
 
+class _FromColabCli:
+    """A class attribute whose value is colab_cli.auth's, read when it is asked for."""
+
+    def __init__(self, name: str):
+        self._name = name
+
+    def __get__(self, _obj, _owner):
+        return getattr(_cli_auth, self._name)
+
+
 class TokenStore:
     """The Google OAuth token, shared with the colab CLI and colab-gpu-llm-service: the CLI's
     own OS keyring entry (Windows Credential Manager, macOS Keychain) since colab-cli 0.7.6.
@@ -122,9 +134,9 @@ class TokenStore:
     Raises KeyringError (every backend failure, whatever type the backend used) or OSError
     when the store cannot be read, ValueError when nothing saved can be parsed."""
 
-    service = _cli_auth.KEYRING_SERVICE_NAME
-    username = _cli_auth.KEYRING_USERNAME
-    legacy_path = _cli_auth.LEGACY_TOKEN_PATH
+    service = _FromColabCli("KEYRING_SERVICE_NAME")
+    username = _FromColabCli("KEYRING_USERNAME")
+    legacy_path = _FromColabCli("LEGACY_TOKEN_PATH")
 
     @staticmethod
     def _call(func, *args):
@@ -132,10 +144,10 @@ class TokenStore:
         # over SSH) as win32ctypes' pywintypes.error, which is neither KeyringError nor OSError.
         try:
             return func(*args)
-        except KeyringError:
+        except keyring_errors.KeyringError:
             raise
         except Exception as err:
-            raise KeyringError("%s: %s" % (type(err).__name__, err)) from err
+            raise keyring_errors.KeyringError("%s: %s" % (type(err).__name__, err)) from err
 
     def read(self):
         raw = self._call(keyring.get_password, self.service, self.username)
@@ -156,7 +168,7 @@ class TokenStore:
         json.loads(raw)  # a corrupt file stays where it is (ValueError: offer rebinding)
         try:
             self._call(keyring.set_password, self.service, self.username, raw)
-        except KeyringError:
+        except keyring_errors.KeyringError:
             return raw
         self._remove_legacy()
         return raw
@@ -168,7 +180,7 @@ class TokenStore:
     def delete(self) -> None:
         try:
             self._call(keyring.delete_password, self.service, self.username)
-        except PasswordDeleteError:
+        except keyring_errors.PasswordDeleteError:
             # The macOS backend raises this for any Keychain failure, not only "not found".
             if self._call(keyring.get_password, self.service, self.username) is not None:
                 raise
@@ -192,7 +204,7 @@ def _load_saved_creds():
     raw = TOKEN_STORE.read()
     if not raw:
         return None
-    return Credentials.from_authorized_user_info(json.loads(raw), PUBLIC_SCOPES)
+    return Credentials.from_authorized_user_info(json.loads(raw), _cli_auth.PUBLIC_SCOPES)
 
 
 _CHECKED_CREDS = None  # what _has_valid_token just validated or refreshed, for the same process to reuse
@@ -216,6 +228,15 @@ def _auth_unavailable(err: AuthUnavailableError) -> None:
     print(json.dumps(result))
 
 
+def _signed_in(creds) -> bool:
+    """These credentials are good: the rest of this process works with them, colab-cli's client too,
+    which would read the keyring a second time for its own."""
+    global _CHECKED_CREDS
+    _CHECKED_CREDS = creds
+    state._client = Client(Prod(), AuthorizedSession(creds))
+    return True
+
+
 def _has_valid_token() -> bool:
     global _CHECKED_CREDS
     _CHECKED_CREDS = None
@@ -223,13 +244,12 @@ def _has_valid_token() -> bool:
         creds = _load_saved_creds()
     except ValueError as err:
         raise AuthUnavailableError("本地 Google 凭据格式无效，请重新绑定账号", reauth_required=True) from err
-    except (KeyringError, OSError) as err:
+    except (keyring_errors.KeyringError, OSError) as err:
         raise AuthUnavailableError("无法读取本地 Google 凭据，请稍后重试；现有登录状态保留") from err
     if creds is None:
         return False
     if creds.valid:
-        _CHECKED_CREDS = creds
-        return True
+        return _signed_in(creds)
     if not (creds and creds.expired and creds.refresh_token):
         return False
     request = partial(Request(), timeout=AUTH_REFRESH_TIMEOUT_S)
@@ -237,11 +257,11 @@ def _has_valid_token() -> bool:
         try:
             creds.refresh(request)
             break
-        except (TransportError, requests.RequestException, RefreshError) as err:
+        except (google_errors.TransportError, requests.RequestException, google_errors.RefreshError) as err:
             details = next((arg for arg in err.args if isinstance(arg, dict)), {})
-            if isinstance(err, RefreshError) and details.get("error") == "invalid_grant":
+            if isinstance(err, google_errors.RefreshError) and details.get("error") == "invalid_grant":
                 return False
-            retryable = (isinstance(err, (TransportError, requests.RequestException))
+            retryable = (isinstance(err, (google_errors.TransportError, requests.RequestException))
                          or bool(getattr(err, "retryable", False))
                          or details.get("error") in ("server_error", "temporarily_unavailable"))
             if retryable and attempt + 1 < AUTH_REFRESH_ATTEMPTS:
@@ -253,10 +273,9 @@ def _has_valid_token() -> bool:
             raise AuthUnavailableError(message, retryable=retryable, reauth_required=reauth_required) from err
     try:
         TOKEN_STORE.write(creds.to_json())
-    except (KeyringError, OSError) as err:
+    except (keyring_errors.KeyringError, OSError) as err:
         raise AuthUnavailableError("无法保存 Google 凭据到系统凭据库；现有登录状态保留") from err
-    _CHECKED_CREDS = creds
-    return True
+    return _signed_in(creds)
 
 
 PKCE_VERIFIER_PATH = os.path.expanduser("~/.config/colab-cli/pkce_verifier.txt")
@@ -264,16 +283,13 @@ ACCOUNT_PROFILE_CACHE_PATH = os.path.expanduser("~/.config/colab-cli/account_pro
 
 
 def _clear_local_session_store():
-    """Clear cached Colab session records when switching or logging out."""
+    """Drop the named sessions on signing out."""
     try:
-        existing = state.store.list()
-        if isinstance(existing, dict):
-            for name in list(existing.keys()):
-                state.store.remove(name)
+        store = StateStore()
+        for name in store.list():
+            store.remove(name)
     except Exception:
         pass
-    state._client = None
-    state._sessions = None
 
 
 def _get_account_email() -> str:
@@ -297,7 +313,7 @@ def _get_account_email() -> str:
             except Exception:
                 pass
         if creds and creds.token:
-            r = requests.get(
+            r = _http().get(
                 "https://www.googleapis.com/oauth2/v2/userinfo",
                 headers={"Authorization": f"Bearer {creds.token}"},
                 timeout=5,
@@ -314,10 +330,23 @@ def _get_account_email() -> str:
     return ""
 
 
+_ACCOUNT_ID = None
+
+
+def _account_id() -> str:
+    """The account whose credentials this process works with, as a hash; "" when it cannot be told.
+    Settled once: a sign-in elsewhere does not change whose balance is read here."""
+    global _ACCOUNT_ID
+    if _ACCOUNT_ID is None:
+        email = _get_account_email() if _CHECKED_CREDS is not None else ""
+        _ACCOUNT_ID = credit_lots.account_key(email) if email else ""
+    return _ACCOUNT_ID
+
+
 def cmd_auth_url():
     client_config = _load_client_config()
-    flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
-    flow.redirect_uri = REMOTE_REDIRECT_URI
+    flow = InstalledAppFlow.from_client_config(client_config, _cli_auth.PUBLIC_SCOPES)
+    flow.redirect_uri = _cli_auth.REMOTE_REDIRECT_URI
     auth_url, _ = flow.authorization_url(prompt="select_account consent", token_usage="remote")
     os.makedirs(os.path.dirname(PKCE_VERIFIER_PATH), exist_ok=True)
     if getattr(flow, "code_verifier", None):
@@ -369,11 +398,11 @@ def cmd_auth_code(code: str):
     shared with colab-gpu-llm-service and point at live runtimes. Authorising the same
     account again keeps them all; for another account only those the new account does not
     hold are dropped."""
-    global _CHECKED_CREDS
+    global _CHECKED_CREDS, _ACCOUNT_ID
     try:
         client_config = _load_client_config()
-        flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
-        flow.redirect_uri = REMOTE_REDIRECT_URI
+        flow = InstalledAppFlow.from_client_config(client_config, _cli_auth.PUBLIC_SCOPES)
+        flow.redirect_uri = _cli_auth.REMOTE_REDIRECT_URI
         if os.path.exists(PKCE_VERIFIER_PATH):
             with open(PKCE_VERIFIER_PATH, "r", encoding="utf-8") as f:
                 flow.code_verifier = f.read().strip()
@@ -389,7 +418,7 @@ def cmd_auth_code(code: str):
                 except Exception:
                     pass
         TOKEN_STORE.write(creds.to_json())
-        _CHECKED_CREDS = None
+        _CHECKED_CREDS = _ACCOUNT_ID = None
         new_email = _get_account_email()
         if _same_account(old_email, new_email):
             _reset_state_cache()
@@ -403,7 +432,7 @@ def cmd_auth_code(code: str):
 def cmd_auth_logout():
     try:
         TOKEN_STORE.delete()
-    except (KeyringError, OSError) as e:
+    except (keyring_errors.KeyringError, OSError) as e:
         # Still signed in: keep the named sessions colab-gpu-llm-service may be using.
         print(json.dumps({"ok": False, "error": "无法从系统凭据库删除 Google 凭据，仍保持登录：%s" % type(e).__name__}))
         return
@@ -491,12 +520,14 @@ def cmd_auth_status():
         # The keeper records the ledger every LEDGER_POLL_S while a runtime runs. This covers the
         # zero-assignment balance (the next session's start) and a runtime with no live keeper.
         try:
-            stale = time.time() - float(ledger_load().get("checked_ts") or 0) > 3 * LEDGER_POLL_S
+            stale = time.time() - float(ledger_load().get("checked_ts") or 0) > LEDGER_WRITE_S + LEDGER_POLL_S
         except (TypeError, ValueError):
             stale = True
         if int(info.assignments_count) <= 0 or stale:
             ledger_record(info.paid_compute_units_balance, info.assignments_count, info.consumption_rate_hourly,
-                          assignments[0].endpoint if assignments else "")
+                          assignments[0].endpoint if assignments else "", asked,
+                          credit_lots.account_key(email) if email else "",
+                          {a.endpoint: _gpu_name(a.accelerator.value) for a in assignments})
         print(json.dumps({
             "ok": True,
             "logged_in": True,
@@ -516,7 +547,53 @@ def cmd_auth_status():
         }))
 
 
+def _release(endpoint: str) -> bool:
+    """Give a machine back; whether Colab confirmed it."""
+    try:
+        state.client.unassign(endpoint)
+    except Exception:
+        return False
+    _note(books.claim, "released", time.time(), endpoint, released=True)
+    return True
+
+
+def _release_all(endpoints: list) -> int:
+    """Give these machines back at the same time, so that one that hangs does not hold up another,
+    and those that failed once more. Returns how many went."""
+    left = list(dict.fromkeys(endpoints))
+    total = len(left)
+    for pause in (0, 1.0):
+        if left:
+            time.sleep(pause)
+            done = _run_together(*(partial(_release, e) for e in left))
+            left = [e for e, (ok, gone) in zip(left, done) if not (ok and gone)]
+    return total - len(left)
+
+
+def _stop_cli_keepers() -> None:
+    """End the keep-alive daemons of colab-gpu-llm-service."""
+    import glob
+
+    for ka_file in glob.glob(os.path.join(os.path.expanduser("~/.config/colab-cli"), "keepalive-*.json")):
+        try:
+            with open(ka_file, "r", encoding="utf-8") as kf:
+                ka_pid = int(json.load(kf).get("pid") or 0)
+            if ka_pid > 0:
+                if sys.platform == "win32":
+                    subprocess.run(["taskkill", "/F", "/PID", str(ka_pid)], capture_output=True, **_NO_WINDOW)
+                else:
+                    os.kill(ka_pid, 9)
+        except Exception:
+            pass
+        try:
+            os.remove(ka_file)
+        except OSError:
+            pass
+
+
 def cmd_stop_all():
+    # Before the first request: whoever sees the machine gone from here on finds out why.
+    _note(books.claim, "released", time.time(), wait=0.5)
     try:
         logged_in = _has_valid_token()
     except AuthUnavailableError as err:
@@ -528,56 +605,21 @@ def cmd_stop_all():
 
     try:
         local_sessions, assignments = state.sync_sessions()
-        stopped_count = 0
-        for s in list(local_sessions.values()):
-            try:
-                rt = ColabRuntime(s.url, s.token, kernel_id=s.kernel_id)
-                rt.stop(shutdown_kernel=True)
-            except Exception:
-                pass
-            try:
-                state.client.unassign(s.endpoint)
-                stopped_count += 1
-            except Exception:
-                pass
+        sessions = list(local_sessions.values())
+        stopped_count = _release_all([s.endpoint for s in sessions] + [a.endpoint for a in assignments])
+        for s in sessions:
             state.store.remove(s.name)
-
-        for a in assignments:
-            try:
-                state.client.unassign(a.endpoint)
-                stopped_count += 1
-            except Exception:
-                pass
 
         stop_keeper()
         guard_remove()
         clear_server_token()
+        _stop_cli_keepers()
 
-        try:
-            import glob
-            import subprocess
-            cli_dir = os.path.expanduser("~/.config/colab-cli")
-            for ka_file in glob.glob(os.path.join(cli_dir, "keepalive-*.json")):
-                try:
-                    with open(ka_file, "r", encoding="utf-8") as kf:
-                        ka_pid = int(json.load(kf).get("pid") or 0)
-                    if ka_pid > 0:
-                        if sys.platform == "win32":
-                            subprocess.run(["taskkill", "/F", "/PID", str(ka_pid)], capture_output=True)
-                        else:
-                            os.kill(ka_pid, 9)
-                except Exception:
-                    pass
-                try:
-                    os.remove(ka_file)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-        stop_local_mcp_if_unused()
+        asked = time.time()
         info = state.client.get_consumption_user_info()
-        ledger_record(info.paid_compute_units_balance, info.assignments_count, info.consumption_rate_hourly)
+        ledger_record(info.paid_compute_units_balance, info.assignments_count, info.consumption_rate_hourly, now=asked)
+        if int(info.assignments_count) <= 0:  # another manager may still have one
+            stop_local_mcp()
         print(json.dumps({
             "ok": True,
             "stopped_count": stopped_count,
@@ -593,7 +635,7 @@ def cmd_stop_all():
 def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
     """
     Wait for Colab container Jupyter server (/api/kernels) to be ready.
-    If 404/410 detected repeatedly, returns False so instance can be reallocated.
+    If it still says 404/410 two seconds after it first did, returns False.
     """
     base_url = session.url.rstrip("/")
     probe_url = f"{base_url}/api/kernels"
@@ -605,36 +647,30 @@ def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
     }
     params = {"authuser": "0", "colab-runtime-proxy-token": session.token}
     deadline = time.time() + timeout_s
-    not_found_count = 0
+    not_found_at = None
 
     while time.time() < deadline:
         try:
-            r = requests.get(probe_url, headers=headers, params=params, timeout=8)
+            r = _http().get(probe_url, headers=headers, params=params, timeout=8)
             if r.status_code == 200:
                 return True
             if r.status_code in (404, 410):
-                not_found_count += 1
-                if not_found_count >= 2:
+                not_found_at = not_found_at or time.time()
+                if time.time() - not_found_at >= 2.0:
                     return False
         except requests.exceptions.RequestException:
             pass
-        time.sleep(2.0)
+        time.sleep(0.5)
     return False
 
 
-GPU_ACCEL_MAP = {
-    "h100": Accelerator.H100,
-    "g4": Accelerator.G4,
-    "a100": Accelerator.A100,
-    "l4": Accelerator.L4,
-    "t4": Accelerator.T4,
-}
-
-SINGLE_SHAPE_GPUS = frozenset({Accelerator.G4, Accelerator.H100, Accelerator.L4})
+GPU_TYPES = ("H100", "G4", "A100", "L4", "T4")
+SINGLE_SHAPE_GPUS = ("G4", "H100", "L4")
 
 
 def _resolve_gpu_accel(gpu_type: str) -> Accelerator:
-    return GPU_ACCEL_MAP.get((gpu_type or "g4").strip().lower(), Accelerator.G4)
+    name = (gpu_type or "").strip().upper()
+    return Accelerator(name if name in GPU_TYPES else "G4")
 
 
 def _new_uuid():
@@ -675,7 +711,7 @@ def _grab_refusal(err: Exception):
         if status in (500, 502, 503, 504):
             return "Colab 暂时没有空闲机器", None
         return None
-    if isinstance(err, (requests.exceptions.RequestException, TransportError)):
+    if isinstance(err, (requests.exceptions.RequestException, google_errors.TransportError)):
         return "网络不通", None
     return None
 
@@ -685,8 +721,9 @@ def _assign(accel: Accelerator, shape):
     for once more in the standard one."""
     try:
         return state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=shape), shape
-    except ColabRequestError as req_err:
-        if shape is None or getattr(getattr(req_err, "response", None), "status_code", None) != 400:
+    except Exception as err:
+        if (shape is None or not isinstance(err, ColabRequestError)
+                or getattr(getattr(err, "response", None), "status_code", None) != 400):
             raise
         return state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=None), None
 
@@ -798,7 +835,7 @@ def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Ev
     """A new instance, recorded under session_name. With grab, asks until there is one or the
     event is set."""
     accel = _resolve_gpu_accel(gpu_type)
-    shape = None if accel in SINGLE_SHAPE_GPUS else resolve_assign_shape(accel, high_mem=True)
+    shape = None if accel.value in SINGLE_SHAPE_GPUS else resolve_assign_shape(accel, high_mem=True)
     gpu_desc = "G4 (RTX PRO 6000 · 96GB)" if accel == Accelerator.G4 else accel.value
     print(f"WAKE_LOG: 🚀 正在向 Google Colab 申请分配 {gpu_desc} 实例...", flush=True)
     ledger_poll()  # the balance right before billing starts: this session's exact starting point
@@ -826,6 +863,7 @@ def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Ev
     )
     state.store.add(s)
     print(f"WAKE_LOG: ✅ 成功分配 {accel.value} 云端虚拟机！正在等待容器内核就绪...", flush=True)
+    _note(books.machine, endpoint, time.time(), gpu=accel.value, fresh=True, acct=_account_id())
     return s
 
 
@@ -913,29 +951,52 @@ def local_mcp_tunnel_configured(env=None) -> bool:
     return configured
 
 
-SERVER_TOKEN_REMOTE = "content/colab_yoga_token"
-
-
-def _upload_server_token(contents, token: str) -> None:
-    """Put the token on the VM as /content/colab_yoga_token (the server reads it at start).
-    Goes through a private temp file that is removed right after."""
-    fd, tmp = tempfile.mkstemp(prefix="colab-yoga-tok-")
+def _upload(contents, remote: str, path: str = "", text: str = None) -> None:
+    """Put a file on the VM, or a text by way of a private temporary file; tried four times."""
+    if text is not None:
+        fd, path = tempfile.mkstemp(prefix="colab-yoga-up-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(token)
-        for attempt in range(4):
+        if text is not None:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        for tries_left in (3, 2, 1, 0):
             try:
-                contents.upload(tmp, SERVER_TOKEN_REMOTE)
-                return
+                return contents.upload(path, remote)
             except Exception:
-                if attempt == 3:
+                if not tries_left:
                     raise
                 time.sleep(2.5)
     finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        if text is not None:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def _deploy_files(contents, server_py: str, token: str, choice, load: str) -> bool:
+    """Everything the server reads as it starts, uploaded side by side; returns once all of it is
+    there. Without its code or the token there is nothing to start: that raises. Returns whether the
+    server will know how long to keep the machine."""
+    jobs = {"server": partial(_upload, contents, "content/colab_yoga_server.py", server_py),
+            "token": partial(_upload, contents, "content/colab_yoga_token", text=token)}
+    runners = resolve_runners_path()
+    if runners and os.path.isfile(runners):
+        jobs["runners"] = partial(_upload, contents, "content/colab_kernel_runners.json", runners)
+    if choice:
+        # Without it a server started anew counts by its own default until somebody tells it.
+        jobs["idle"] = partial(_upload, contents, "content/colab_yoga_idle", text=str(int(keep_policy.vm_minutes(choice))))
+    if load:
+        jobs["load"] = partial(_upload, contents, "content/colab_yoga_load", text=load)
+    failed = {name: err for name, (ok, err) in zip(jobs, _run_together(*jobs.values())) if not ok}
+    for name in ("server", "token"):
+        if name in failed:
+            raise failed[name]
+    for name, said in (("runners", "模型清单没传上去"), ("idle", "没能预先下发释放设置，启动后再设"),
+                       ("load", "没能下发自动加载，服务就绪后请手动加载模型")):
+        if name in failed:
+            print(f"WAKE_LOG: ⚠️ {said}：{type(failed[name]).__name__}", flush=True)
+    return "idle" in jobs and "idle" not in failed
 
 
 def _keep_alive() -> None:
@@ -947,15 +1008,18 @@ def _keep_alive() -> None:
         print("WAKE_LOG: 已启动后台保活（独立进程，关掉这个命令也不会中断）", flush=True)
 
 
-def _on_wake_url(token: str) -> None:
+def _on_wake_url(token: str, line: str = "") -> None:
     """The server is up. Before the URL line reaches the console or an agent: store the
     token it needs for POST calls, and make sure a keeper is keeping the runtime alive (the
-    command line alone has no console to spawn one)."""
+    command line alone has no console to spawn one). The local MCP comes after the line: the
+    machine is ready without it, and its helper takes up to LOCAL_MCP_TIMEOUT_S."""
     try:
         save_server_token(token)
     except Exception as e:
         print(f"WAKE_LOG: ⚠️ 本机保存控制令牌失败：{type(e).__name__}", flush=True)
     _keep_alive()
+    if line:
+        print(line, flush=True)
 
     if not local_mcp_tunnel_configured():
         return  # no reverse tunnel: the local MCP is optional and starts only by hand
@@ -976,6 +1040,7 @@ def _release_fresh_session(session: SessionState, stopped: bool = False) -> str:
     for tries_left in (2, 1, 0):
         try:
             state.client.unassign(session.endpoint)
+            _note(books.claim, "", time.time(), session.endpoint, released=True)
             break
         except Exception as e:
             if tries_left:
@@ -1036,13 +1101,15 @@ def cmd_wake(*args, **kwargs) -> bool:
 
 
 def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None,
-             grab: threading.Event = None) -> bool:
+             grab: threading.Event = None, load: str = "") -> bool:
     """
     Wake/reuse Colab GPU VM, upload colab_yoga_server.py & runners, execute vm_boot.py.
     Returns True only when the server printed its WAKE_URL. An instance allocated by this
     call is released if the deployment then fails; a reused one is left alone.
     With grab, asks for a new instance until Colab gives one or the event is set, and never
     releases an instance of another type to make room: there may be none to have for hours.
+    load names the model (its slug) a new instance is to load by itself once the server is up; one
+    that was there already is left with what it runs.
     """
     try:
         logged_in = _has_valid_token()
@@ -1113,6 +1180,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                 )
                 try:
                     state.client.unassign(target_session.endpoint)
+                    _note(books.claim, "released", time.time(), target_session.endpoint, released=True)
                 except Exception:
                     pass
                 state.prune_session(target_session.name)
@@ -1157,31 +1225,18 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             _keep_alive()
 
         print("WAKE_LOG: 正在上传 Colab-yoga 服务端代码 (colab_yoga_server.py)...", flush=True)
-        contents = ContentsClient(target_session)
-        for up_attempt in range(4):
-            try:
-                contents.upload(server_py_path, "content/colab_yoga_server.py")
-                break
-            except Exception as up_err:
-                if up_attempt == 3:
-                    raise up_err
-                time.sleep(2.5)
-
-        runners_path = resolve_runners_path()
-        if runners_path and os.path.isfile(runners_path):
-            try:
-                contents.upload(runners_path, "content/colab_kernel_runners.json")
-            except Exception:
-                pass
-
-        _upload_idle(contents, _choice_of(target_session.endpoint))
-
+        if load and fresh_session is None:
+            print("WAKE_LOG: 用的是原有的机器，不自动加载模型。", flush=True)
+            load = ""
         # A fresh bearer for the server's control API, delivered as a file the server reads
         # at start. Never printed, never put in the code sent to the kernel (the runtime
         # keeps a history of that) or in the URL line.
+        import secrets
+
         api_token = secrets.token_urlsafe(32)
         print("WAKE_LOG: 正在下发控制接口令牌...", flush=True)
-        _upload_server_token(contents, api_token)
+        idle_known = _deploy_files(_contents(target_session), server_py_path, api_token,
+                                   _choice_of(target_session.endpoint), load)
 
         vm_boot_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", "server", "vm_boot.py"
@@ -1214,7 +1269,8 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                             continue
                         if line.startswith("WAKE_URL:"):
                             got_url = True
-                            _on_wake_url(api_token)
+                            _on_wake_url(api_token, line)
+                            continue
                         print(line, flush=True)
                 elif out.get("output_type") == "error":
                     boot_errors.append("WAKE_ERROR: " + str(out.get("evalue", "Execution error")))
@@ -1255,7 +1311,8 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                 _handle_output_item(out)
 
         if got_url:  # the server is up and its URL went out; late errors are only reported
-            _tell_vm(target_session, _choice_of(target_session.endpoint))
+            if not idle_known:
+                _tell_vm(target_session, _choice_of(target_session.endpoint))
             for line in boot_errors:
                 print(line, flush=True)
             return True
@@ -1361,7 +1418,7 @@ def cmd_discover_url():
 
 KEEPER_BEAT_S = 30
 KEEPER_ASSIGN_CHECK_S = 120
-KEEPER_REV = 2  # raised when an older keeper would not follow what a newer console writes
+KEEPER_REV = 3  # raised when an older keeper would not follow what a newer console writes
 KEEPER_REVIVE_S = (90, 600, 1800)  # restarts of a dead server: after the first, second, third+ try
 
 _KEEPER_CODE = r"""
@@ -1380,6 +1437,10 @@ try:
               llm_online=_d.get('llm_online'))
 except Exception as _e:
     _o['status_error'] = type(_e).__name__
+try:
+    _o['use'] = json.load(open('/content/colab_yoga_use.json'))
+except Exception:
+    pass
 print('EC_KEEPER:' + json.dumps(_o))
 """
 
@@ -1415,6 +1476,15 @@ def _colab_yoga_config_dir() -> str:
     return path
 
 
+def _setting(name: str):
+    """A value of the console's settings.json; None when there is none."""
+    try:
+        with open(os.path.join(_colab_yoga_config_dir(), "settings.json"), "r", encoding="utf-8") as f:
+            return json.load(f).get(name)
+    except Exception:
+        return None
+
+
 def keeper_state_path() -> str:
     return os.path.join(_colab_yoga_config_dir(), "keeper.json")
 
@@ -1446,11 +1516,7 @@ def server_token_path() -> str:
 def save_server_token(token: str) -> None:
     """The server's control token, for this PC's console and for agents that POST to its
     API. Lives in the per-user config dir, never in the repo or a package."""
-    path = server_token_path()
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"token": token, "saved": time.time()}, f)
-    os.replace(tmp, path)
+    json_file.replace(server_token_path(), {"token": token, "saved": time.time()})
 
 
 def load_server_token() -> str:
@@ -1521,11 +1587,7 @@ def keeper_status() -> dict:
 
 
 def _keeper_save(st: dict) -> None:
-    path = keeper_state_path()
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(st, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    json_file.replace(keeper_state_path(), st)
 
 
 # ─── Official ledger (what the account was actually charged) ──────────────────
@@ -1534,6 +1596,7 @@ def _keeper_save(st: dict) -> None:
 # LEDGER_POLL_S and ledger.json keeps the readings where the balance dropped, so the console
 # shows what was really deducted and a rate measured from those drops, not uptime x price.
 LEDGER_POLL_S = 15
+LEDGER_WRITE_S = 45  # a reading that says nothing new is written this often: the console calls 2 minutes stale
 LEDGER_POINTS_MAX = 60
 # The balance only moves while something is assigned, so the last zero-assignment reading is the
 # session's starting balance. Older than this, a session nobody watched may have run in between.
@@ -1555,12 +1618,8 @@ def ledger_load() -> dict:
 
 
 def _ledger_save(led: dict) -> None:
-    path = ledger_state_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(led, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    os.makedirs(os.path.dirname(ledger_state_path()), exist_ok=True)
+    json_file.replace(ledger_state_path(), led)
 
 
 def _is_num(v) -> bool:
@@ -1612,20 +1671,61 @@ def ledger_observe(led: dict, now: float, balance: float, active: int, official_
 
 
 def ledger_record(balance: float, active: int, official_rate: float, endpoint: str = "",
-                  now: float = None):
-    """Fold a reading into ledger.json. Never raises: auth_status and stop_all call it, and a
-    bookkeeping problem must not turn their answers into errors. A file that cannot be folded
-    into (hand-edited, half-written by an old build) is started over."""
+                  now: float = None, account: str = None, machines: dict = None):
+    """Fold a reading into ledger.json and the book of sessions (books.py). now is when it was asked
+    for, machines what the account listed at that moment ({endpoint: GPU}), if it did. Never raises:
+    auth_status and stop_all call it, and a bookkeeping problem must not turn their answers into
+    errors. A file that cannot be folded into (hand-edited, half-written by an old build) is started
+    over. Without the lock the ledger is still written, and the book catches up with the next reading."""
     try:
-        args = (time.time() if now is None else now, float(balance), int(active), float(official_rate), endpoint)
-        try:
-            led = ledger_observe(ledger_load(), *args)
-        except Exception:
-            led = ledger_observe({}, *args)
-        _ledger_save(led)
+        at = time.time() if now is None else now
+        args = (at, float(balance), int(active), float(official_rate), endpoint)
+        account = _account_id() if account is None else account
+
+        def note(book):
+            books.assigned(book, machines or {}, at, account)
+            books.reading(book, args[1], args[2], endpoint, at, account, args[3])
+            if args[2] > 0 and endpoint in (machines or {}):
+                books.machine(book, endpoint, at, gpu=machines[endpoint])
+
+        folder = os.path.dirname(ledger_state_path())
+        with books.locked(folder) as held:
+            old = ledger_load()
+            if held:
+                books.fold(folder, note)  # before the ledger is saved: a first book begins from it
+            last = old.get("checked_ts")
+            if _is_num(last) and at < last <= time.time():
+                return old  # overtaken by a newer reading
+            try:
+                led = ledger_observe(old, *args)
+            except Exception:
+                led = ledger_observe({}, *args)
+            if not _is_num(last) or not 0 <= at - last < LEDGER_WRITE_S or _ledger_news(old, led):
+                _ledger_save(led)
         return led
     except Exception:
         return None
+
+
+def _ledger_news(old: dict, new: dict) -> bool:
+    """Whether more has changed than when it was read."""
+    def said(led):
+        return {k: v for k, v in led.items() if k not in ("checked_ts", "idle_ts")}
+    return said(old) != said(new)
+
+
+def _note(fact, *args, wait: float = None, **kwargs) -> None:
+    """Fold one fact, a function of books.py, into the book of sessions. It never fails a command."""
+    try:
+        folder = os.path.dirname(ledger_state_path())
+    except OSError:
+        return  # no config folder: nothing is kept on this PC
+    books.commit(folder, lambda book: fact(book, *args, **kwargs), wait)
+
+
+def _gpu_name(accelerator: str) -> str:
+    """The GPU for the book: "" for a machine without one."""
+    return "" if accelerator == "NONE" else accelerator
 
 
 def credits_path() -> str:
@@ -1670,9 +1770,10 @@ def cmd_credits(lots: list) -> dict:
 def ledger_poll(endpoint: str = ""):
     """One ccu-info read folded into ledger.json; None when the read failed."""
     try:
+        asked = time.time()
         info = state.client.get_consumption_user_info()
         return ledger_record(info.paid_compute_units_balance, info.assignments_count,
-                             info.consumption_rate_hourly, endpoint)
+                             info.consumption_rate_hourly, endpoint, asked)
     except Exception:
         return None
 
@@ -1705,20 +1806,8 @@ def _track_a_covers(endpoint: str | None) -> bool:
     return False
 
 
-_HTTP = None
-
-
-def _http():
-    """One requests.Session for the keeper's every-30-s kernel lookups, so the TLS connection
-    to the Colab proxy is reused between beats instead of re-negotiated each time."""
-    global _HTTP
-    if _HTTP is None:
-        _HTTP = requests.Session()
-    return _HTTP
-
-
-def _exec_on_session(s, code: str, timeout: int = 40) -> list:
-    """Run code in the runtime's existing kernel (the execution itself is the heartbeat)."""
+def _kernel(s):
+    """A client for the runtime's existing kernel; it connects with the first execution."""
     base_url = s.url.rstrip("/")
     headers = {
         "Accept": "application/json",
@@ -1741,7 +1830,7 @@ def _exec_on_session(s, code: str, timeout: int = 40) -> list:
         _s.kernel_id = k
         state.store.add(_s)
 
-    rt = ColabRuntime(
+    return ColabRuntime(
         s.url,
         s.token,
         session_name=s.name,
@@ -1749,13 +1838,65 @@ def _exec_on_session(s, code: str, timeout: int = 40) -> list:
         session_id=s.session_id,
         on_kernel_started=_save_kid,
     )
+
+
+def _hang_up(rt) -> None:
+    try:
+        rt.stop(shutdown_kernel=False)
+    except Exception:
+        pass
+
+
+class _BeatLine:
+    """The keeper's connection to the kernel, kept from one beat to the next instead of two lookups
+    and a new websocket each time. A beat never depends on it: one that gets no answer on the kept
+    line, for whatever reason, is made again at once on a new one, exactly as without this class.
+    That is how a line closed by the proxy, a kernel started anew and, after ANSWER_S, a connection
+    that is dead without saying so all end. So it is only for code that may run twice."""
+
+    ANSWER_S = 20  # the beat waits up to 15 s for the server's /health; then the line is taken for dead
+
+    def __init__(self):
+        self._rt, self._for = None, None
+
+    def run(self, s, code: str, timeout: int) -> list:
+        rt, self._rt = self._rt, None
+        if rt is not None and self._for == (s.url, s.token):
+            try:
+                out = rt.execute_code(code, allow_stdin=False, timeout=self.ANSWER_S)
+                self._rt = rt
+                return out
+            except Exception:
+                pass
+        if rt is not None:  # saying goodbye to a dead line takes seconds the beat does not have
+            threading.Thread(target=_hang_up, args=(rt,), daemon=True).start()
+        rt = _kernel(s)
+        try:
+            out = rt.execute_code(code, allow_stdin=False, timeout=timeout)
+        except BaseException:
+            _hang_up(rt)
+            raise
+        self._rt, self._for = rt, (s.url, s.token)
+        return out
+
+    def close(self) -> None:
+        rt, self._rt = self._rt, None
+        if rt is not None:
+            _hang_up(rt)
+
+
+_BEAT_LINE = None  # the keeper has one
+
+
+def _exec_on_session(s, code: str, timeout: int = 40) -> list:
+    """Run code in the runtime's existing kernel (the execution itself is the heartbeat)."""
+    if _BEAT_LINE is not None and code is _KEEPER_CODE:
+        return _BEAT_LINE.run(s, code, timeout)
+    rt = _kernel(s)
     try:
         return rt.execute_code(code, allow_stdin=False, timeout=timeout)
     finally:
-        try:
-            rt.stop(shutdown_kernel=False)
-        except Exception:
-            pass
+        _hang_up(rt)
 
 
 def _tfe_keep_alive(endpoint: str) -> None:
@@ -1773,6 +1914,27 @@ def _tfe_keep_alive(endpoint: str) -> None:
 
 
 # ─── How long the machine is kept (keep_policy.py has the rules) ──────────────
+
+class _KeepFile:
+    """keep.json for the keeper, which asks twice a beat: read again only when it is another file.
+    Every writer puts a new file in its place, so its identity tells even within one clock tick."""
+
+    def __init__(self):
+        self._stamp, self._data = None, None
+
+    def of(self, endpoint: str):
+        """keep_policy.of; ValueError when the file cannot be read."""
+        try:
+            st = os.stat(keep_path())
+            stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp is None or stamp != self._stamp:
+            self._stamp = None
+            self._data = keep_policy.load(keep_path())
+            self._stamp = stamp
+        return keep_policy.of(self._data, endpoint)
+
 
 def _choice_of(endpoint: str):
     """The owner's choice for this machine; None when there is none or it cannot be read."""
@@ -1810,11 +1972,7 @@ def _bind_choice(endpoint: str) -> None:
     if choice and choice["mode"] == "until" and choice["until"] <= now + 60:
         choice = None  # the time went by while there was no machine
     if choice is None:
-        try:
-            with open(os.path.join(_colab_yoga_config_dir(), "settings.json"), "r", encoding="utf-8") as f:
-                minutes = json.load(f).get("idleTimeoutMinutes")
-        except Exception:
-            minutes = None
+        minutes = _setting("idleTimeoutMinutes")
         choice = {"mode": "idle", "minutes": minutes if minutes in keep_policy.IDLE_MINUTES else keep_policy.DEFAULT_MINUTES}
     data["machines"] = {endpoint: {**choice, "set_at": now, "since": now}}
     data["next"] = None
@@ -1848,25 +2006,6 @@ def _adopt_choice(sess) -> None:
     except Exception as e:
         print(f"WAKE_LOG: ⚠️ 没能读到这台机器原来的释放设置：{type(e).__name__}", flush=True)
         _store_choice(sess.endpoint, {"mode": "hold", "cap_cu": None, "set_at": time.time()})
-
-
-def _upload_idle(contents, choice) -> None:
-    """The setting the server is to start with: without it, a server started anew would count by its
-    own default until somebody told it."""
-    if choice is None:
-        return
-    fd, tmp = tempfile.mkstemp(prefix="colab-yoga-idle-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(str(int(keep_policy.vm_minutes(choice))))
-        contents.upload(tmp, "content/colab_yoga_idle")
-    except Exception as e:
-        print(f"WAKE_LOG: ⚠️ 没能预先下发释放设置，启动后再设：{type(e).__name__}", flush=True)
-    finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
 
 
 def _tell_vm(sess, choice, kill: bool = False) -> bool:
@@ -1950,6 +2089,9 @@ def _open_console_in_tray() -> None:
         pass
 
 
+LAST_ACTIVE_STEP_S = 60  # reminders count in hours: a last use moved by less is not written down
+
+
 def _remind_due(endpoint: str, choice, last_beat: float, idle_seconds) -> None:
     """Give the reminders that are due for this machine."""
     now = time.time()
@@ -1957,9 +2099,12 @@ def _remind_due(endpoint: str, choice, last_beat: float, idle_seconds) -> None:
     fresh = book.get("endpoint") != endpoint
     if fresh:
         book.update(endpoint=endpoint, sent={}, last_active=None)  # a server before 1.3 does not say
-    if isinstance(idle_seconds, (int, float)):
-        book["last_active"] = now - idle_seconds if fresh else max(float(book.get("last_active") or 0), now - idle_seconds)
-    keep_policy.save(reminders_path(), book)
+    used = isinstance(idle_seconds, (int, float)) and (
+        fresh or now - idle_seconds > float(book.get("last_active") or 0) + LAST_ACTIVE_STEP_S)
+    if used:
+        book["last_active"] = now - idle_seconds
+    if fresh or used:
+        keep_policy.save(reminders_path(), book)
     spent, began, rate = _spent_on(endpoint)
     facts = {"spent": spent, "rate": rate, "since": (choice or {}).get("since") or began,
              "last_active": book["last_active"], "last_beat": last_beat}
@@ -1991,7 +2136,7 @@ def _guard_wanted() -> bool:
 
 def _schtasks(*args) -> bool:
     try:
-        return subprocess.run(["schtasks", *args], capture_output=True, creationflags=0x08000000, timeout=30).returncode == 0
+        return subprocess.run(["schtasks", *args], capture_output=True, timeout=30, **_NO_WINDOW).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -2026,6 +2171,8 @@ def cmd_keeper():
     if cur.get("alive") and int(cur.get("pid") or 0) != os.getpid():
         print(json.dumps({"ok": True, "already_running": True, "pid": cur.get("pid")}))
         return
+    global _BEAT_LINE
+    _BEAT_LINE, keep_file = _BeatLine(), _KeepFile()
     st = {"pid": os.getpid(), "rev": KEEPER_REV, "started": time.time(), "beats": 0, "beat_fails": 0, "exit_reason": ""}
     _keeper_save(st)
     try:
@@ -2040,10 +2187,12 @@ def cmd_keeper():
         _keeper_save(st)
         return
     last_server_ok = last_beat = time.time()
+    last_there = None  # when the machine was last known to be there: listed, or answering
     vm_said = None  # the last answer of the VM's server
     revived_at, revives, server_missing, untold = 0.0, 0, 0, 0
     guard_at = 0.0
     last_assign_check = 0.0
+    stored = None  # what sessions.json was last given: the machine, its proxy token and address
     next_ledger = 0.0
     sess = None
     mcp_check = None  # the in-flight local MCP check; a thread, so a slow helper cannot stall a beat
@@ -2052,6 +2201,9 @@ def cmd_keeper():
 
     def keeper_mcp_check():
         if not local_mcp_tunnel_configured():
+            return
+        if local_mcp_healthy():
+            mcp_fails[0] = 0
             return
         res = ensure_local_mcp()
         mcp_fails[0] = mcp_fails[0] + 1 if res.get("state") == "failed" else 0
@@ -2062,6 +2214,7 @@ def cmd_keeper():
                 local, assigns, synced = _safe_sync_sessions(with_status=True)
                 if synced:
                     last_assign_check = cycle
+                    _note(books.assigned, {a.endpoint: "" for a in assigns}, cycle, _account_id())
                     ep_map = {a.endpoint: a for a in assigns}
                     live = sorted(
                         (s for s in local.values() if s.endpoint in ep_map),
@@ -2070,10 +2223,13 @@ def cmd_keeper():
                     if not live:
                         st["exit_reason"] = "no_assignment"
                         break
-                    sess = live[0]
+                    sess, last_there = live[0], cycle
                     proxy = ep_map[sess.endpoint].runtime_proxy_info
+                    told = (sess.endpoint, proxy.token, proxy.url)
                     sess.token, sess.url, sess.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
-                    state.store.add(sess)
+                    if told != stored:
+                        state.store.add(sess)
+                        stored = told
                     st["endpoint"] = sess.endpoint
                     if cycle >= guard_at:  # it runs out by itself unless renewed
                         guard_at = cycle + GUARD_RENEW_S
@@ -2083,7 +2239,7 @@ def cmd_keeper():
                 continue
 
             try:
-                choice, unreadable = keep_policy.of(keep_policy.load(keep_path()), sess.endpoint), ""
+                choice, unreadable = keep_file.of(sess.endpoint), ""
             except ValueError as e:
                 choice, unreadable = None, str(e)  # keep the machine, change nothing on it
             vm = None
@@ -2096,8 +2252,10 @@ def cmd_keeper():
                 try:
                     vm = _vm_says(sess, _KEEPER_CODE, "EC_KEEPER:")
                     st["beats"] += 1
-                    st["last_beat_ts"] = last_beat = time.time()
+                    st["last_beat_ts"] = last_beat = last_there = time.time()
                     st["last_detail"] = "ok"
+                    _note(books.machine, sess.endpoint, last_beat, gpu=_gpu_name(getattr(sess, "accelerator", "")),
+                          use=books.parse_use((vm or {}).get("use")))
                 except Exception as e:
                     st["beat_fails"] += 1
                     st["last_detail"] = f"beat_error {str(e)[:120]}"
@@ -2111,7 +2269,7 @@ def cmd_keeper():
                 st.update(server_url=vm.get("url"), idle_remaining=vm.get("idle_remaining"),
                           llm_online=vm.get("llm_online"))
             try:  # again: a beat can take a while, and a choice made meanwhile is the one to follow
-                choice, unreadable = keep_policy.of(keep_policy.load(keep_path()), sess.endpoint), ""
+                choice, unreadable = keep_file.of(sess.endpoint), ""
             except ValueError as e:
                 choice, unreadable = None, str(e)
             if unreadable:
@@ -2131,11 +2289,12 @@ def cmd_keeper():
                 except Exception as e:  # still there and billing: try again with the next beat
                     st["last_detail"] = f"unassign_error {str(e)[:120]}"
                 else:
+                    st["exit_reason"] = "until_release" if choice["mode"] == "until" else "idle_release"
+                    _note(books.claim, st["exit_reason"], time.time(), sess.endpoint, released=True)
                     try:
                         state.prune_session(sess.name)
                     except Exception:
                         pass
-                    st["exit_reason"] = "until_release" if choice["mode"] == "until" else "idle_release"
                     break
             elif choice and vm and vm.get("app_alive") and vm.get("idle_timeout") not in (None, keep_policy.vm_minutes(choice)):
                 # Told, and in vain: stop it before it gives a held machine back, or in idle mode
@@ -2167,6 +2326,7 @@ def cmd_keeper():
                 last_mcp_check = cycle
                 mcp_check = threading.Thread(target=keeper_mcp_check, daemon=True)
                 mcp_check.start()
+            st["books_trouble"] = books.trouble
             _keeper_save(st)
             next_ledger = _keeper_wait(time.time() + max(1.0, KEEPER_BEAT_S - (time.time() - cycle)),
                                        sess.endpoint, next_ledger)
@@ -2179,11 +2339,16 @@ def cmd_keeper():
                 why = st["exit_reason"]
                 if why == "no_assignment" and st.get("mode") == "idle" and vm_said and (vm_said.get("idle_remaining") or 0) <= 180:
                     why = "idle_release"  # the VM's own watchdog came first
+                if st["exit_reason"] == "no_assignment" and last_there and time.time() - last_there <= books.CLAIM_S:
+                    # Found hours later, after the PC slept, nobody can say how it went.
+                    _note(books.claim, why, time.time(), st["endpoint"])
                 _remind(st["endpoint"], [r for r in (keep_policy.ended(why),) if r])
             ledger_poll(st.get("endpoint") or "")  # the release settlement, and the session's end
             if mcp_check is not None:
                 mcp_check.join(LOCAL_MCP_TIMEOUT_S)  # a start still in flight must not outlive the stop
             stop_local_mcp_if_unused()
+        _BEAT_LINE.close()
+        _BEAT_LINE = None
         st["ended"] = time.time()
         st["exit_reason"] = st.get("exit_reason") or "loop_ended"
         _keeper_save(st)
@@ -2253,8 +2418,7 @@ def stop_keeper() -> None:
     if st.get("alive") and pid > 0:
         try:
             if sys.platform == "win32":
-                import subprocess
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, **_NO_WINDOW)
             else:
                 os.kill(pid, 15)
         except Exception:
@@ -2345,11 +2509,10 @@ def run_local_mcp(action: str):
     if script is None:
         return None
     cmd = [_local_mcp_python(), "-X", "utf8", script, action]
-    kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
     with tempfile.TemporaryFile() as out:
         try:
             done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                  timeout=LOCAL_MCP_TIMEOUT_S, **kwargs)
+                                  timeout=LOCAL_MCP_TIMEOUT_S, **_NO_WINDOW)
         except (OSError, subprocess.SubprocessError) as e:
             return {"ok": False, "error": f"helper did not finish ({type(e).__name__})"}
         out.seek(0)
@@ -2368,6 +2531,29 @@ def run_local_mcp(action: str):
         result["error"] = (f"helper reported failure (exit {done.returncode})" if lines
                            else f"helper printed no status line (exit {done.returncode})")
     return result
+
+
+def local_mcp_healthy() -> bool:
+    """Whether the local MCP on this PC answers for itself, by the question the console asks as well
+    (probeMCP in console/backend.go). Anything else, an address on another machine too, is left to
+    the helper, which knows more ways to find out."""
+    import http.client
+    from urllib.parse import urlsplit
+
+    try:
+        url = urlsplit(_setting("accessMcpURL") or "http://127.0.0.1:3426")
+        if url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost", "::1"):
+            return False
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=2)
+        try:
+            conn.request("GET", "/health")
+            answer = conn.getresponse()
+            body = json.loads(answer.read(4096)) if answer.status == 200 else {}
+        finally:
+            conn.close()
+        return body.get("ok") is True and body.get("server") == "local_mcp"
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return False
 
 
 def ensure_local_mcp() -> dict:
@@ -2452,18 +2638,13 @@ def cmd_model(*args) -> dict:
                 "error": "本机的 colab-gpu-llm-service 版本太旧，还不能添加模型。在它的目录里运行 git pull 更新。"}
     env = {**os.environ, "PYTHONUTF8": "1"}
     if not env.get("HF_TOKEN"):
-        try:
-            with open(os.path.join(_colab_yoga_config_dir(), "settings.json"), "r", encoding="utf-8") as f:
-                token = json.load(f).get("hfToken")
-        except Exception:
-            token = None
+        token = _setting("hfToken")
         if isinstance(token, str) and token.strip():
             env["HF_TOKEN"] = token.strip()
-    kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
     try:
         done = subprocess.run([_local_mcp_python(), "-X", "utf8", script, *args], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=ADD_MODEL_TIMEOUT_S,
-                              env=env, **kwargs)
+                              env=env, **_NO_WINDOW)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "等太久了没有结果，检查网络后再试一次。"}
     except OSError as e:
@@ -2488,6 +2669,8 @@ def cmd_push_runners() -> dict:
     """Put this PC's model list on the running instance, whose copy dates from the wake. The
     server reads it at every load, so nothing is restarted. "state": sent, or idle without an
     instance."""
+    import hashlib
+
     path = resolve_runners_path()
     if not os.path.isfile(path):
         return {"ok": False, "error": "本机还没有模型清单。"}
@@ -2504,7 +2687,7 @@ def cmd_push_runners() -> dict:
         proxy = by_endpoint[session.endpoint].runtime_proxy_info
         session.token, session.url, session.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
         state.store.add(session)
-        ContentsClient(session).upload(path, "content/colab_kernel_runners.json")
+        _contents(session).upload(path, "content/colab_kernel_runners.json")
     except AuthUnavailableError:
         return {"ok": False, "error": "现在连不上 Google 账号。"}
     except Exception as e:
@@ -2541,6 +2724,13 @@ def main(argv=None):
         "--grab",
         action="store_true",
         help="While Colab has no machine of this type, ask again every few seconds until it has",
+    )
+    p_wake.add_argument(
+        "--load",
+        metavar="SLUG",
+        default="",
+        help="Model (its slug in the runners file) a new instance loads by itself once the server is up; "
+             "ignored for an instance that was already there",
     )
     p_wake.add_argument(
         "--stdin-cancel",
@@ -2583,7 +2773,7 @@ def main(argv=None):
     elif args.cmd == "wake":
         # Only wake reports failure through its exit code; the JSON commands always exit 0
         # and carry ok/error in their output, which is what the console parses.
-        kw = {"server_py_path": args.server_py, "app_py_path": args.app_py}
+        kw = {"server_py_path": args.server_py, "app_py_path": args.app_py, "load": args.load.strip()}
         if args.grab:
             kw["grab"] = _cancel_from_stdin() if args.stdin_cancel else threading.Event()
             sys.stdout = _Unheard(sys.stdout, kw["grab"])

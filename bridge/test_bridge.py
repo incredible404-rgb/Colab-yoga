@@ -654,7 +654,10 @@ class KeeperLoopTests(unittest.TestCase):
             return [{"text": "EC_KEEPER:" + json.dumps(payload)}]
 
         patch(cb, "_colab_yoga_config_dir", lambda: str(self.tmp))
-        patch(cb, "keeper_state_path", lambda: str(self.tmp / "keeper.json"))
+        # Made once: a new Path for each call can have Python's table of interned strings rebuilt in
+        # the middle of the test, a megabyte that no beat holds.
+        keeper_json, runners_json = str(self.tmp / "keeper.json"), str(self.tmp / "colab_kernel_runners.json")
+        patch(cb, "keeper_state_path", lambda: keeper_json)
         patch(cb, "_has_valid_token", lambda: True)
         patch(cb, "_safe_sync_sessions", lambda with_status=False: ({"easycolab": sess}, [assign], True))
         patch(cb, "_track_a_covers", lambda endpoint: False)
@@ -662,7 +665,7 @@ class KeeperLoopTests(unittest.TestCase):
         patch(cb, "_tfe_keep_alive", lambda endpoint: None)
         patch(cb, "state", types.SimpleNamespace(store=types.SimpleNamespace(add=lambda s: None)))
         patch(cb, "local_mcp_script_path", lambda: None)
-        patch(cb, "resolve_runners_path", lambda: str(self.tmp / "colab_kernel_runners.json"))
+        patch(cb, "resolve_runners_path", lambda: runners_json)
         patch(cb.time, "time", lambda: self.now)
         patch(cb.time, "sleep", sleep)
 
@@ -827,6 +830,7 @@ class LocalMcpTests(unittest.TestCase):
         self._patch(cb, "ledger_poll", lambda endpoint="": None)
         self._patch(cb, "save_server_token", lambda token: None)
         self._patch(cb, "ensure_keeper", lambda: "running")
+        self._patch(cb, "local_mcp_healthy", lambda: False)  # never ask the real one on this PC
         self._patch(cb, "local_mcp_script_path", lambda: self.script)
         self.tunnel = True
         self._patch(cb, "local_mcp_tunnel_configured", lambda: self.tunnel)
@@ -1525,6 +1529,13 @@ class AuthStatusLedgerTests(unittest.TestCase):
         self.assertTrue(json.loads(out.getvalue())["ok"])
         led = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual((led["balance"], led["active"], led["session"]["start_balance"]), (80.0, 1, 80.0))
+
+    def test_a_ledger_whose_time_alone_is_broken_heals(self) -> None:
+        self._status()
+        led = json.loads(self.path.read_text(encoding="utf-8"))
+        self.path.write_text(json.dumps({**led, "checked_ts": "soon"}), encoding="utf-8")
+        self._status()
+        self.assertIsInstance(json.loads(self.path.read_text(encoding="utf-8"))["checked_ts"], float)
 
     def test_a_fresh_keeper_reading_is_left_alone_while_billing(self) -> None:
         cb.ledger_record(81.0, 1, 10.05, "vm1")
