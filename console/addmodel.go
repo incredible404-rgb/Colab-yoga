@@ -317,9 +317,7 @@ func (a *App) syncList() {
 // pushList runs off the main thread.
 func (a *App) pushList() {
 	var sha string
-	got := make(chan struct{})
-	a.apply(func() { sha = a.catalogSHA; close(got) })
-	<-got
+	a.onMain(func() { sha = a.catalogSHA })
 	m, err := a.bridge.RunJSON(pushTimeout, "push_runners")
 	a.apply(func() { a.finishPush(sha, m, err) })
 }

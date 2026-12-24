@@ -134,13 +134,13 @@ func (a *App) creditsBlock() {
 		open := ui.NewSignal(false)
 		ui.Row().Style(s.Gap(12), s.PaddingTop(16), s.Align(s.Center), hairline, themeMotion).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(4)).Children(func() {
-				words(a.follow(func() string { text, _ := a.creditText(); return text }), 13, a.follow(func() s.Color {
+				words(a.timed(func() string { text, _ := a.creditText(); return text }), 13, a.follow(func() s.Color {
 					if lots := a.creditLots(); len(lots) > 0 && daysTo(lots[0].Expires, a.now()) <= creditsSoon {
 						return pal.Warning
 					}
 					return pal.Text2
 				}), s.FontFeatures("tnum"), s.Pretty(true), colorMotion)
-				words(a.follow(func() string { _, text := a.creditText(); return text }), 12, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
+				words(a.timed(func() string { _, text := a.creditText(); return text }), 12, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
 			})
 			all := a.button("每一批", button{look: is(ghost), do: func() { open.Set(!open.Peek()) }}, s.Padding(4, 12), s.FontSize(12), s.NoShrink(true))
 			ui.Popover(all, open, func(ui.Element) { a.creditsPanel() })

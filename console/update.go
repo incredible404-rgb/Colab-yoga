@@ -99,16 +99,18 @@ func (a *App) checkUpdate() {
 	ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
 	defer cancel()
 	tag, err := latestTag(ctx)
-	a.apply(func() {
+	a.applyIf(func() bool {
 		a.updateAt = a.now()
 		if err != nil {
-			return
+			return false
 		}
+		previous := a.updateTag
 		a.updateTag = ""
 		if newerThan(tag, a.version) {
 			a.updateTag = tag
 		}
 		_ = a.set.Set(map[string]any{"updateCheckedAt": a.updateAt.Unix(), "updateLatest": tag})
+		return previous != a.updateTag
 	})
 }
 

@@ -130,6 +130,67 @@ func TestTrayOnlyPollsSlowlyAndNeverProbes(t *testing.T) {
 	}
 }
 
+func TestIdleChecksLeaveBindingsAlone(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	clock := a.now()
+	a.now = func() time.Time { return clock }
+	a.ledger = Ledger{CheckedAt: clock, Balance: a.acct.Balance}
+	tt := show(t, a, 1440, 900)
+	tt.Advance(2 * time.Second)
+	before := tt.Stats().Bindings
+	for tick := 1; tick <= 32; tick++ {
+		clock = clock.Add(2500 * time.Millisecond)
+		led := a.ledger
+		led.CheckedAt = clock
+		if a.step(tick, led) || a.clockChanged() {
+			t.Fatalf("idle tick %d requested a redraw", tick)
+		}
+	}
+	if n := tt.Stats().Bindings - before; n != 0 {
+		t.Errorf("idle checks ran %d bindings", n)
+	}
+	led := a.ledger
+	led.Balance = 123
+	if !a.step(33, led) {
+		t.Fatal("a corrected balance with the same timestamp did not request a redraw")
+	}
+	tt.Frame()
+	if !hasTextPart(tt, "123.00 CU") {
+		t.Fatal("corrected balance did not reach the window")
+	}
+}
+
+func TestSecondHandFollowsOnlyMountedClocks(t *testing.T) {
+	a := fakeApp(t)
+	clock := a.now()
+	a.now = func() time.Time { return clock }
+	tt := show(t, a, 1440, 900)
+	tt.Advance(2 * time.Second)
+	clock = clock.Add(time.Second)
+	if !a.clockChanged() {
+		t.Fatal("uptime did not advance")
+	}
+	tt.Frame()
+	if a.clockChanged() {
+		t.Fatal("the clock already shows this second")
+	}
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	clock = clock.Add(time.Second)
+	if a.clockChanged() {
+		t.Fatal("dashboard clocks are still running on the connection page")
+	}
+	a.status.IdleRemaining = 301
+	tt.Frame()
+	clock = clock.Add(time.Second)
+	if !a.clockChanged() {
+		t.Fatal("urgent countdown in the top bar stopped on the connection page")
+	}
+}
+
 func TestPaths(t *testing.T) {
 	local := t.TempDir()
 	winP := pathsForOS("windows", local, filepath.Join(local, "Programs", "Colab-yoga"))

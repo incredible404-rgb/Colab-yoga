@@ -88,7 +88,7 @@ func (a *App) topBar() {
 			s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60)).
 			Tooltip(a.follow(func() string { _, _, tip := a.runtimeLine(pal); return tip })).ContentTransition(morph)
 		ui.Show(a.follow(func() bool { return a.waking }), func() {
-			words(a.follow(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true))
+			words(a.timed(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true))
 		})
 		a.wakeSlot()
 		a.loadSlot()
@@ -441,7 +441,7 @@ func (a *App) keepButton() {
 		}
 		return -1
 	}
-	a.button(a.follow(func() string {
+	a.button(a.timed(func() string {
 		if rem := left(); rem >= 0 {
 			return fmt.Sprintf("续时 %d:%02d", rem/60, rem%60)
 		}
@@ -1127,7 +1127,7 @@ func (a *App) pageHeader(name string, sub func() string) {
 	h.Children(func() {
 		title(name, 34, s.Balance(true))
 		ui.Show(a.follow(func() bool { return sub() != "" }), func() {
-			words(a.follow(sub), 14, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
+			words(a.timed(sub), 14, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
 		})
 	})
 }
@@ -1506,7 +1506,7 @@ func (a *App) metric(label string, size float32, read func() reading) ui.Element
 // clock is a metric that changes every second. Its digits do not roll: movement that never
 // ends says nothing, and kept the window drawing for as long as a server was connected.
 func (a *App) clock(label string, size float32, read func() reading) ui.Element {
-	return a.figure(label, size, read, false)
+	return a.figure(label, size, a.timed(read), false)
 }
 
 func (a *App) figure(label string, size float32, read func() reading, roll bool) ui.Element {

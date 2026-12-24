@@ -264,7 +264,7 @@ func (a *App) keepCard() {
 				}
 				return pal.Success
 			}, 7)
-			words(a.follow(func() string {
+			words(a.timed(func() string {
 				if a.machine() == "" {
 					return "下一台：" + a.keepText()
 				}
@@ -364,7 +364,7 @@ func (a *App) keepHoldPanel() {
 			a.setKeep(keepChoice{Mode: keepHold, Cap: v})
 		}}, smallButton)
 	})
-	words(a.follow(func() string {
+	words(a.timed(func() string {
 		v, ok := line()
 		if !ok || v == 0 {
 			return "不设提醒线也会提醒：1 小时没人用时说一声，之后越隔越久。"

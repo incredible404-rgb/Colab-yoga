@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -30,8 +31,9 @@ type Account struct {
 const histLen = 48
 
 // App holds the console's state. The view reads it on the main thread; background
-// work changes it only through apply. The window comes and goes (closing it destroys it
-// to give its memory back; the tray brings it back) while App and its loop keep running.
+// work reads it through onMain and writes it through apply or applyIf.
+// Closing the window destroys it to give its memory back. The tray brings it
+// back while App and its loop keep running.
 //
 // The view runs once per window and what it made follows signals. The state here is plain
 // Go values with one signal, rev, that says some of it changed: bindings read it through
@@ -39,6 +41,8 @@ const histLen = 48
 // of a field, whether a question is open) is a signal of its own.
 type App struct {
 	rev      *ui.Signal[int]
+	clocks   map[int]func() bool
+	clockID  int
 	live     bool         // running under mygo (false in tests)
 	win      *mygo.Window // nil while only the tray icon shows
 	tray     *mygo.Tray
@@ -104,6 +108,7 @@ type App struct {
 	left              bool // the console was told to quit (tests read it)
 	hist              [3][]float64
 	histAt            time.Time // when the last samples came, for the charts to slide them in
+	plotVisible       [3]bool
 	logs              []string
 	serverLog         []string
 	logsOpen          bool
@@ -147,7 +152,6 @@ type App struct {
 	clip              string   // last text copied (tests read it)
 	opened            []string // URLs and folders handed to the shell (tests read it)
 	inflight          sync.Map
-	tick              int
 	now               func() time.Time
 	disableBackground bool        // tests
 	serial            sync.Locker // tests with background work: held by each apply, as the main thread is
@@ -160,7 +164,7 @@ type App struct {
 
 func newApp(p Paths) *App {
 	a := &App{paths: p, set: &Settings{path: p.Settings}, server: newServer(p.Token), bridge: &Bridge{p: p},
-		page: "dashboard", now: time.Now, rev: ui.NewSignal(0), navWidth: ui.NewSignal(float32(280)),
+		page: "dashboard", now: time.Now, rev: ui.NewSignal(0), clocks: make(map[int]func() bool), navWidth: ui.NewSignal(float32(280)),
 		tsURL: ui.NewSignal(""), mcpURL: ui.NewSignal(""), mcpRoot: ui.NewSignal(""),
 		urlDraft: ui.NewSignal(""), authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
@@ -208,20 +212,30 @@ func (a *App) setVersion(v string) {
 	a.loadUpdate(a.set.Load())
 }
 
-// apply runs fn on the main thread and has the window, if one shows, follow what it
-// changed (directly in tests, which have no main loop and say themselves what changed).
-func (a *App) apply(fn func()) {
-	if !a.live {
-		if a.serial != nil {
-			a.serial.Lock()
-			defer a.serial.Unlock()
-		}
-		fn()
+// onMain is synchronous. Reading the state doesn't invalidate any bindings.
+func (a *App) onMain(fn func()) {
+	if a.live {
+		mygo.RunOnMain(fn)
 		return
 	}
-	mygo.RunOnMain(func() {
-		fn()
-		a.redraw()
+	if a.serial != nil {
+		a.serial.Lock()
+		defer a.serial.Unlock()
+	}
+	fn()
+}
+
+// apply is for changes that always affect the view. Background checks use
+// applyIf and report whether anything the window shows actually changed.
+func (a *App) apply(fn func()) {
+	a.applyIf(func() bool { fn(); return true })
+}
+
+func (a *App) applyIf(fn func() bool) {
+	a.onMain(func() {
+		if fn() {
+			a.redraw()
+		}
 	})
 }
 
@@ -293,89 +307,94 @@ func (a *App) say(msg string, undo func()) {
 // ─── Background loop ──────────────────────────────────────────────────────────
 
 func (a *App) run() {
-	var url string
-	done := make(chan struct{})
-	a.apply(func() {
-		url = a.serverURL
-		close(done)
+	a.onMain(func() {
+		if url := a.serverURL; url != "" {
+			a.once("status", func() { a.pollStatus(url) })
+		}
+		a.once("keeper", a.ensureKeeper)
+		a.once("acct", a.refreshAccount)
+		a.once("access", a.accessJob())
 	})
-	<-done
-	if url != "" {
-		a.once("status", func() { a.pollStatus(url) })
-	}
-	a.once("keeper", a.ensureKeeper)
-	a.once("acct", a.refreshAccount)
-	a.once("access", a.refreshAccess)
 	go a.secondHand()
 	t := time.NewTicker(2500 * time.Millisecond)
-	for range t.C {
-		a.apply(func() { a.tick++ })
-		a.step()
-		due := make(chan bool, 1)
-		a.apply(func() { due <- a.updateDue() })
-		if <-due {
-			a.once("update", a.checkUpdate)
-		}
+	for tick := 1; ; tick++ {
+		<-t.C
+		ledger := readLedger(a.paths.Ledger)
+		a.applyIf(func() bool { return a.step(tick, ledger) })
 	}
 }
 
-// step runs every 2.5 s. With the window closed (tray only) it polls the server every
-// 30 s, which still feeds the idle-release warning, and stops the access probes.
-func (a *App) step() {
-	var url string
-	var tick int
-	var connected, hidden bool
-	var active int
-	var loggedIn bool
-	var ledgerAt time.Time
-	done := make(chan struct{})
-	a.apply(func() {
-		url, tick, connected, active, loggedIn = a.serverURL, a.tick, a.connected, a.acct.Active, a.acct.LoggedIn
-		ledgerAt = a.ledger.CheckedAt
-		hidden = a.live && a.win == nil
-		close(done)
-	})
-	<-done
-	if led := readLedger(a.paths.Ledger); !led.CheckedAt.Equal(ledgerAt) {
-		a.apply(func() {
-			a.ledger = led
-			a.updateTray()
-		})
-	}
-	due := schedule(tick, hidden, connected, active)
-	if url != "" && due.status {
+// One visit to the main thread per tick. File reads and the jobs started
+// by once run outside it. Only a new bill or starting recovery changes the UI.
+func (a *App) step(tick int, ledger Ledger) bool {
+	due := schedule(tick, a.live && a.win == nil, a.connected, a.acct.Active)
+	if url := a.serverURL; url != "" && due.status {
 		a.once("status", func() { a.pollStatus(url) })
 	}
 	if due.account {
 		a.once("acct", a.refreshAccount)
 	}
 	if due.access {
-		a.once("access", a.refreshAccess)
+		a.once("access", a.accessJob())
 	}
 	if tick%12 == 0 {
 		a.once("keeper", a.ensureKeeper)
 	}
-	if loggedIn && active > 0 {
-		a.apply(func() {
-			lost := a.serverURL == "" || (!a.connected && a.failures >= 4)
-			if lost && !a.userClearedURL && !a.waking && time.Since(a.lastDiscover) > 2*time.Minute {
-				a.discover(false)
-			}
-		})
+	if a.updateDue() {
+		a.once("update", a.checkUpdate)
 	}
+	changed := a.acceptLedger(ledger)
+	lost := a.serverURL == "" || (!a.connected && a.failures >= 4)
+	if lost && a.acct.LoggedIn && a.acct.Active > 0 && !a.userClearedURL && !a.waking && !a.discovering &&
+		time.Since(a.lastDiscover) > 2*time.Minute {
+		a.discover(false)
+		return true
+	}
+	return changed
 }
 
-// secondHand redraws a shown window once a second while it has a clock to run: connected,
-// the idle countdown and the uptime between polls (applyStatus re-anchors them on every
-// poll); waking, the time the wake has taken. Nothing is drawn while only the tray icon shows.
+func (a *App) acceptLedger(ledger Ledger) bool {
+	// A newer check alone can make a reading current again, or give
+	// its balance precedence over the last account poll.
+	now := a.now()
+	old, balance, live := a.ledger, a.balance(), a.ledgerLive(now)
+	a.ledger = ledger
+	old.CheckedAt = ledger.CheckedAt
+	if balance == a.balance() && live == a.ledgerLive(now) && reflect.DeepEqual(old, ledger) {
+		return false
+	}
+	a.updateTray()
+	return true
+}
+
+// timed follows a value that also depends on the clock. Compare what the
+// binding actually showed, including rounding, and stop checking when its
+// page or panel goes away. The read must be pure and usable outside a binding.
+func (a *App) timed[T comparable](read func() T) func() T {
+	a.clockID++
+	id := a.clockID
+	var shown T
+	a.clocks[id] = func() bool { return ui.Untrack(read) != shown }
+	ui.OnCleanup(func() { delete(a.clocks, id) })
+	return a.follow(func() T {
+		shown = read()
+		return shown
+	})
+}
+
+func (a *App) clockChanged() bool {
+	for _, changed := range a.clocks {
+		if changed() {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) secondHand() {
 	t := time.NewTicker(time.Second)
 	for range t.C {
-		mygo.RunOnMain(func() {
-			if a.connected && a.status != nil || a.waking {
-				a.redraw()
-			}
-		})
+		a.applyIf(a.clockChanged)
 	}
 }
 
@@ -401,11 +420,12 @@ func schedule(tick int, hidden, connected bool, active int) due {
 
 func (a *App) pollStatus(url string) {
 	st, err := a.server.Status(url, "")
-	a.apply(func() {
+	a.applyIf(func() bool {
 		if url != a.serverURL {
-			return
+			return false
 		}
 		if err != nil {
+			discovering := a.discovering
 			if errors.Is(err, errUnauthorized) && !a.tokenStale {
 				a.noteAuth(err)
 			}
@@ -413,14 +433,22 @@ func (a *App) pollStatus(url string) {
 			if a.failures >= 5 && a.connected {
 				a.connected = false
 				a.logf("云端服务连不上了（%s），等待自动找回…", shortErr(err))
+				return true
 			}
-			return
+			return discovering != a.discovering || !a.connected && a.page == "connection"
 		}
+		prev, switching, wakeErr, sampled := a.status, a.switching, a.wakeErr, a.histAt
+		alert, warned := a.logsAlert, a.idleWarned
 		was := a.connected
 		a.applyStatus(st)
 		if !was {
 			a.logf("已连接云端 %s", st.GPUName)
+			return true
 		}
+		// Even identical reports advance the history and re-anchor the clocks.
+		return switching != a.switching || wakeErr != a.wakeErr || alert != a.logsAlert || !warned && a.idleWarned ||
+			sampled != a.histAt && slices.Contains(a.plotVisible[:], true) ||
+			!reflect.DeepEqual(prev, st) || a.clockChanged()
 	})
 }
 
@@ -492,16 +520,16 @@ func (a *App) notify(title, body string) {
 
 func (a *App) refreshAccount() {
 	m, err := a.bridge.RunJSON(75*time.Second, "auth_status")
-	a.apply(func() {
+	a.applyIf(func() bool {
 		if err != nil {
 			a.logf("查询 Colab 账号失败：%s", shortErr(err))
-			return
+			return true
 		}
-		a.applyAccountResult(m)
+		return a.applyAccountResult(m)
 	})
 }
 
-func (a *App) applyAccountResult(m map[string]any) {
+func (a *App) applyAccountResult(m map[string]any) bool {
 	acct, perr := parseAccount(m)
 	if perr != "" {
 		if reauth, _ := m["reauth_required"].(bool); reauth {
@@ -509,10 +537,16 @@ func (a *App) applyAccountResult(m map[string]any) {
 			a.updateTray()
 		}
 		a.logf("查询 Colab 账号失败：%s", perr)
-		return
+		return true
 	}
-	a.acct, a.acctAt = acct, a.now()
+	now := a.now()
+	old, balance, live := a.acct, a.balance(), a.ledgerLive(now)
+	a.acct, a.acctAt = acct, now
+	if balance == a.balance() && live == a.ledgerLive(now) && reflect.DeepEqual(old, acct) {
+		return false
+	}
 	a.updateTray()
+	return true
 }
 
 // name is this build by its version and the interface it has, as the tray shows it.
@@ -665,24 +699,39 @@ func parseAccount(m map[string]any) (Account, string) {
 	return acct, ""
 }
 
-func (a *App) refreshAccess() {
-	var ts, mcp string
-	var epoch uint64
-	done := make(chan struct{})
-	a.apply(func() { ts, mcp, epoch = a.tsURL.Peek(), a.mcpURL.Peek(), a.accessEpoch; close(done) })
-	<-done
-	acc := probeAccess(ts, mcp)
-	a.apply(func() { a.applyAccess(epoch, acc) })
+// Capture the addresses and release epoch with the rest of the tick.
+func (a *App) accessJob() func() {
+	ts, mcp, epoch := a.tsURL.Peek(), a.mcpURL.Peek(), a.accessEpoch
+	return func() {
+		acc := probeAccess(ts, mcp)
+		a.applyIf(func() bool { return a.applyAccess(epoch, acc) })
+	}
 }
 
-func (a *App) applyAccess(epoch uint64, acc Access) {
+// A manual MCP start or release needs its own fresh probe, even if a
+// scheduled one is still running. RunOnMain drops calls after quit.
+func (a *App) refreshAccess() {
+	var probe func()
+	a.onMain(func() { probe = a.accessJob() })
+	if probe != nil {
+		probe()
+	}
+}
+
+func (a *App) applyAccess(epoch uint64, acc Access) bool {
 	// A probe begun before release describes an instance that no longer exists.
 	if epoch != a.accessEpoch {
-		return
+		return false
 	}
+	old, sig := a.access, a.catalogSig
 	a.access = acc
 	a.reloadCatalog() // a runners file exported while the console runs shows up here
 	a.syncList()
+	// Only the first probe changes "checking" to a result.
+	if !old.At.IsZero() && !acc.At.IsZero() {
+		old.At = acc.At
+	}
+	return sig != a.catalogSig || !reflect.DeepEqual(old, acc)
 }
 
 // startMCP starts the local MCP by hand, from its card. The bridge's mcp_start runs in the
@@ -718,8 +767,8 @@ func (a *App) finishMCPStart(res mcpStart) {
 func (a *App) ensureKeeper() {
 	k, keep, reminders := readKeeper(a.paths.Keeper), readKeep(a.paths.Keep), readReminders(a.paths.Reminders)
 	var spawn, old bool
-	done := make(chan struct{})
-	a.apply(func() {
+	a.applyIf(func() bool {
+		alive, machine, kept, seen := a.keeper.Alive, a.machine(), a.kept(), a.remindSeen
 		a.keeper = k
 		if !a.keepBusy {
 			a.keep = keep
@@ -731,9 +780,8 @@ func (a *App) ensureKeeper() {
 		if spawn {
 			a.lastKeeperSpawn = time.Now()
 		}
-		close(done)
+		return alive != k.Alive || machine != a.machine() || kept != a.kept() || seen != a.remindSeen
 	})
-	<-done
 	if !spawn {
 		return
 	}
@@ -999,7 +1047,7 @@ func (a *App) startWake(grab *grabRun) {
 	} else {
 		a.logf("开始抢 Colab %s：没有空闲机器就一直申请…", gpu)
 		args, limit = append(args, "--grab", "--stdin-cancel"), grabLimit
-		started = func(in io.WriteCloser) { a.apply(func() { grab.bridgeStarted(in) }) }
+		started = func(in io.WriteCloser) { a.onMain(func() { grab.bridgeStarted(in) }) }
 	}
 	a.updateTray()
 	if a.disableBackground {
@@ -1054,9 +1102,7 @@ func (a *App) startWake(grab *grabRun) {
 		// Connect before the wake is called done, so the window goes from the wake's last
 		// stage to the connected server without showing "no instance" in between.
 		var url string
-		read := make(chan struct{})
-		a.apply(func() { url = a.serverURL; close(read) })
-		<-read
+		a.onMain(func() { url = a.serverURL })
 		if err == nil && url != "" {
 			a.pollStatus(url)
 		}
@@ -1656,7 +1702,7 @@ func (a *App) saveAccessURLs() {
 	ts := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(a.tsURL.Peek()), "/"), "/v1")
 	a.tsURL.Set(ts)
 	_ = a.set.Set(map[string]any{"accessTailscaleURL": ts, "accessMcpURL": a.mcpURL.Peek(), "accessMcpRoot": a.mcpRoot.Peek()})
-	a.once("access", a.refreshAccess)
+	a.once("access", a.accessJob())
 }
 
 // ─── Derived values for the view ──────────────────────────────────────────────

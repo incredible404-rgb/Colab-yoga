@@ -135,7 +135,7 @@ func (a *App) billCard() ui.Element {
 			return "未计费", pal.Muted
 		})
 	}, func() {
-		a.metric("账户余额", 38, a.balanceReading)
+		a.metric("账户余额", 38, a.timed(a.balanceReading))
 		ui.Row().Style(s.Wrap(true), s.GapX(36), s.GapY(14), s.Align(s.Start)).Children(func() {
 			a.metric("扣费速率", 20, a.rateReading)
 			a.clock("本次运行", 20, func() reading {
@@ -144,7 +144,7 @@ func (a *App) billCard() ui.Element {
 				}
 				return reading{value: hms(a.uptimeAt(a.now())), col: pal.Text, tip: "从这台 GPU 分配给你（开始计费）算起"}
 			})
-			a.metric("本次已花", 20, a.spentReading)
+			a.metric("本次已花", 20, a.timed(a.spentReading))
 		})
 		a.creditsBlock()
 		a.idleBlock()
@@ -228,7 +228,7 @@ func (a *App) idleBlock() {
 		return math.Ceil(200*max(0, f)) / 200
 	}
 	ui.Column().Style(s.Gap(10), s.PaddingTop(16), hairline, themeMotion).Children(func() {
-		words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true))
+		words(a.timed(text), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true))
 		ui.Show(a.follow(func() bool { _, f := a.keepLine(); return f >= 0 }), func() {
 			a.gauge(frac, func() s.Color {
 				switch held := a.kept().Mode == keepHold; {
@@ -316,7 +316,7 @@ func (a *App) modelHeadline() headline {
 func (a *App) modelCard() ui.Element {
 	return card(1, "当前模型", "云端 :8081 正在为网页、Magpie 和 MCP 服务的模型", func() { a.pill(a.modelState) }, func() {
 		// One headline that morphs letter by letter as the state changes (Magic Move).
-		h := ui.NewMemo(a.follow(a.modelHeadline))
+		h := ui.NewMemo(a.timed(a.modelHeadline))
 		ui.Row().Style(s.Gap(12), s.Align(s.End)).Children(func() {
 			// A model's name morphs into the next model's. A state's line only crossfades,
 			// which is over well within the second a finished job has to come to rest.
@@ -639,14 +639,20 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 			}), 12, pal.Text, digits, s.NoWrap(true)).ContentTransition(numeric)
 		})
 		plot := ui.Box().Style(s.Height(64), s.Width(s.Fill))
-		a.redrawOn(plot, func() time.Time { return a.histAt })
+		ui.OnCleanup(func() { a.plotVisible[n] = false })
+		ui.Watch(a.follow(func() time.Time { return a.histAt }), func(time.Time, time.Time) {
+			if a.plotVisible[n] {
+				plot.Repaint()
+			}
+		})
 		line, axis := steady(plot, color), steady(plot, pal.BorderStrong)
 		plot.Draw(func(pt *ui.Painter, r ui.Rect) {
 			// The ripple is outside the path clip. Visible also tells MyGo to
 			// repaint on scroll, picking up the slide at the current frame time.
 			const ripple = 12
 			bounds := ui.Rect{X: r.X - ripple, Y: r.Y - ripple, W: r.W + 2*ripple + 1, H: r.H + 2*ripple}
-			if bounds.Intersect(pt.Visible()).Empty() {
+			a.plotVisible[n] = !bounds.Intersect(pt.Visible()).Empty()
+			if !a.plotVisible[n] {
 				return
 			}
 			samples, col := a.hist[n], line()

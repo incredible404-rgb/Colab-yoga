@@ -16,19 +16,19 @@ const (
 // replacement during a local upgrade so frame 1 already shows the live GPU, balance and
 // 2-minute hardware sparklines. It carries no tokens, keys, runner scripts or raw logs.
 type hotswapState struct {
-	SavedAt   time.Time    `json:"saved_at"`
+	SavedAt    time.Time    `json:"saved_at"`
 	Page       string       `json:"page,omitempty"`
 	LogsOpen   bool         `json:"logs_open,omitempty"`
 	HiddenOpen bool         `json:"hidden_open,omitempty"`
 	ServerURL  string       `json:"server_url,omitempty"`
-	Connected bool         `json:"connected,omitempty"`
-	Status    *Status      `json:"status,omitempty"`
-	StatusAt  time.Time    `json:"status_at,omitempty"`
-	Acct      Account      `json:"acct,omitempty"`
-	AcctAt    time.Time    `json:"acct_at,omitempty"`
-	Access    Access       `json:"access,omitempty"`
-	Hist      [3][]float64 `json:"hist,omitempty"`
-	HistAt    time.Time    `json:"hist_at,omitempty"`
+	Connected  bool         `json:"connected,omitempty"`
+	Status     *Status      `json:"status,omitempty"`
+	StatusAt   time.Time    `json:"status_at,omitempty"`
+	Acct       Account      `json:"acct,omitempty"`
+	AcctAt     time.Time    `json:"acct_at,omitempty"`
+	Access     Access       `json:"access,omitempty"`
+	Hist       [3][]float64 `json:"hist,omitempty"`
+	HistAt     time.Time    `json:"hist_at,omitempty"`
 }
 
 // writeHotswap saves a fresh display snapshot atomically right before the console quits
@@ -38,18 +38,18 @@ func (a *App) writeHotswap() {
 		return
 	}
 	snap := hotswapState{
-		SavedAt:   a.now(),
+		SavedAt:    a.now(),
 		Page:       a.page,
 		LogsOpen:   a.logsOpen,
 		HiddenOpen: a.hiddenOpen,
 		ServerURL:  a.serverURL,
-		Connected: a.connected,
-		StatusAt:  a.statusAt,
-		Acct:      a.acct,
-		AcctAt:    a.acctAt,
-		Access:    a.access,
-		Hist:      a.hist,
-		HistAt:    a.histAt,
+		Connected:  a.connected,
+		StatusAt:   a.statusAt,
+		Acct:       a.acct,
+		AcctAt:     a.acctAt,
+		Access:     a.access,
+		Hist:       a.hist,
+		HistAt:     a.histAt,
 	}
 	if a.status != nil {
 		cp := *a.status
