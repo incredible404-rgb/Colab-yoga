@@ -321,6 +321,10 @@ func (a *App) say(msg string, undo func()) {
 
 const statusInterval = 2500 * time.Millisecond
 
+// A load is polled every second. The charts keep their own pace, which is what they say they show;
+// samples as fast as that would also have them slide without a rest.
+const sampleEvery = 2 * time.Second
+
 func (a *App) run() {
 	a.onMain(func() {
 		a.requestStatus()
@@ -493,11 +497,13 @@ func (a *App) applyStatus(st *Status) {
 	a.statusAt = a.now()
 	a.wakeErr = ""
 	a.syncList()
+	since := a.statusAt.Sub(a.histAt)
+	early := since >= 0 && since < sampleEvery
 	push := func(i int, used, total float64) {
-		if total <= 0 {
+		if total <= 0 || early {
 			return
 		}
-		a.histAt = a.now()
+		a.histAt = a.statusAt
 		a.hist[i] = append(a.hist[i], used/total)
 		if len(a.hist[i]) > histLen {
 			a.hist[i] = a.hist[i][len(a.hist[i])-histLen:]

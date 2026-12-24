@@ -607,9 +607,10 @@ _BRIDGE_TEST_PRIORITY = (
     "test_generic_repo.py",
 )
 
-# These simulate days of the keeper and would hold up everything else: each of their tests runs
-# in one of so many processes.
+# These take longest and would hold up everything else: each of their tests runs in one of so many
+# processes.
 _BRIDGE_TEST_PARTS = {"test_keep.py": 3, "test_bridge.py": 2}
+_SERVER_TEST_PARTS = 4
 
 _TEST_PART_CODE = r"""
 import importlib.util, sys, unittest
@@ -925,9 +926,15 @@ def run_all_checks(
             if spy is None:
                 detail = setup_out + "no Python with fastapi (see server/requirements-dev.txt)\n"
                 return "server/test_server.py", False, time.perf_counter() - st0, detail
-            _, passed, test_dt, test_out = _run_py_test("server/test_server.py", [spy, "-X", "utf8", str(server_test)])
-            stage_ms["server_tests"] = test_dt * 1000.0
-            return "server/test_server.py", passed, time.perf_counter() - st0, setup_out + test_out
+            tt0 = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(_SERVER_TEST_PARTS) as parts:
+                ran = list(parts.map(
+                    lambda part: _run_py_test("server/test_server.py", [
+                        spy, "-X", "utf8", "-c", _TEST_PART_CODE, str(server_test), str(part), str(_SERVER_TEST_PARTS)]),
+                    range(_SERVER_TEST_PARTS)))
+            stage_ms["server_tests"] = (time.perf_counter() - tt0) * 1000.0
+            test_out = "".join(out for _, passed, _, out in ran if not passed)
+            return "server/test_server.py", all(r[1] for r in ran), time.perf_counter() - st0, setup_out + test_out
 
         check_futs[pool.submit(_server_job)] = "server/test_server.py"
 

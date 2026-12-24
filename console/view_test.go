@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,8 @@ func fakeApp(t *testing.T) *App {
 			SlotsTotal: 1, NCtx: 262144, LastActiveAge: 190, MCP: &MCPBridge{Listening: true, Owner: "proc", Reachable: &yes}},
 		Console: []string{"[01:13:04] Running on public URL", "[01:13:05] [MCP 桥] 已在 127.0.0.1:3426 常驻"},
 	})
-	for i := 0; i < 40; i++ {
-		a.applyStatus(a.status)
+	for i := range a.hist {
+		a.hist[i] = slices.Repeat(a.hist[i], 41) // under two minutes of samples, on a clock that stands still
 	}
 	up := true
 	a.access = Access{At: time.Now(), Llama: LlamaProbe{OK: true, Alias: "Gemma-4-31B-it-ARA-Heretic-Q8_0", NCtx: 262144, SlotsTotal: 1},
