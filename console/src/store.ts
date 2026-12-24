@@ -163,14 +163,16 @@ function cleanHfLink(raw: string): string {
   return trimmed.replace(/[?#].*$/, "");
 }
 
-/** What the 2.5 s tick asks for. Shown: status every tick, account every 40 s while connected,
- * access probes every 10 s while a runtime exists. Tray only: status every 30 s (enough for the
- * 5-minute idle warning), account every 80 s, no probes. */
-export function schedule(tick: number, hidden: boolean, connected: boolean, active: number) {
-  if (hidden) return { status: tick % 12 === 0, account: tick % 32 === 0, access: false };
+/** What the 2.5 s tick asks for. Shown: status every tick, account every 40 s while connected
+ * (or every 10 min as a safety refresh when keeper is actively updating ledger.json), access
+ * probes every 10 s while a runtime exists. Tray only: status every 30 s (enough for the 5-minute
+ * idle warning), account every 80 s (or 10 min when keeper is fresh), no probes. */
+export function schedule(tick: number, hidden: boolean, connected: boolean, active: number, keeperFresh = false) {
+  const accountEvery = keeperFresh ? 240 : hidden ? 32 : connected ? 16 : 32;
+  if (hidden) return { status: tick % 12 === 0, account: tick % accountEvery === 0, access: false };
   return {
     status: true,
-    account: tick % (connected ? 16 : 32) === 0,
+    account: tick % accountEvery === 0,
     access: (tick % 4 === 0 && (connected || active > 0)) || tick % 24 === 0,
   };
 }
@@ -1609,7 +1611,8 @@ export async function createConsole(host: Host) {
     tick++;
     void once("读取账本", readLedger);
     void once("读取往次", readHistoryFile);
-    const due = schedule(tick, !shown(), connected(), account().active);
+    const keeperFresh = keeperAlive() && billingLive() && account().known && account().loggedIn && account().active > 0;
+    const due = schedule(tick, !shown(), connected(), account().active, keeperFresh);
     if (due.status && serverURL()) void pollStatus(serverURL());
     if (due.account) void refreshAccount();
     if (due.access) void refreshAccess();

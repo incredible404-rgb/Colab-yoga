@@ -187,6 +187,10 @@ describe("account and schedule", () => {
     expect(schedule(1, false, true, 1)).toEqual({ status: true, account: false, access: false });
     expect(schedule(4, false, false, 1).access).toBe(true);
     expect(schedule(4, false, false, 0).access).toBe(false);
+    // When keeper actively updates ledger.json, auth_status drops from 90/hr (every 16 ticks) to 6/hr (every 240 ticks).
+    const hourNoKeeper = Array.from({ length: 1440 }, (_, i) => schedule(i + 1, false, true, 1, false)).filter((d) => d.account).length;
+    const hourWithKeeper = Array.from({ length: 1440 }, (_, i) => schedule(i + 1, false, true, 1, true)).filter((d) => d.account).length;
+    expect([hourNoKeeper, hourWithKeeper]).toEqual([90, 6]);
   });
 });
 
