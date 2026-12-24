@@ -39,6 +39,7 @@ export interface GrabTry {
 
 export type WakeEvent =
   | { kind: "grab"; at: GrabTry }
+  | { kind: "machine"; endpoint: string; accel: string }
   | { kind: "url"; url: string }
   | { kind: "error"; reason: string }
   /** `shown` is the line for the card; null for what is for the log alone (a warning, a traceback). */
@@ -47,6 +48,14 @@ export type WakeEvent =
 export function readWakeLine(line: string): WakeEvent {
   if (line.startsWith("WAKE_URL:")) return { kind: "url", url: line.slice(9).trim() };
   if (line.startsWith("WAKE_ERROR:")) return { kind: "error", reason: line.slice(11).trim() };
+  if (line.startsWith("WAKE_MACHINE:")) {
+    try {
+      const m = parseObject(line.slice(13));
+      return { kind: "machine", endpoint: str(m, "endpoint").trim(), accel: str(m, "accel").trim() };
+    } catch {
+      return { kind: "log", line, shown: null };
+    }
+  }
   if (line.startsWith("WAKE_GRAB:")) {
     const m = parseObject(line.slice(10));
     return { kind: "grab", at: { attempt: num(m, "attempt"), waited: num(m, "waited_s"), next: num(m, "next_s"), reason: str(m, "reason") } };

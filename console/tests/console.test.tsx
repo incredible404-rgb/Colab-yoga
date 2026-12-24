@@ -124,7 +124,7 @@ describe("what cannot be used now", () => {
   });
   test("an empty library says how to fill it", async () => {
     const app = await start("noRunners");
-    expect(app.texts().some((t) => t.includes("没有找到模型清单"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("还没有模型"))).toBe(true);
   });
 });
 

@@ -54,10 +54,23 @@ function answer(r: Reply): unknown {
   }
 }
 
+/** True when /health says a model is loaded (or omits `loaded`, as llama.cpp does). Strata
+ * returns HTTP 200 with `{"loaded": false}` when idle. */
+export function llamaHealthUp(health: Reply): boolean {
+  if ("error" in health || health.status !== 200) return false;
+  const body = answer(health);
+  if (body === null) return false;
+  if (isRecord(body) && body.loaded === false) return false;
+  return true;
+}
+
 /** /health decides; the model and the slots only fill in what it runs. */
 export function readLlama(health: Reply, models: Reply, slots: Reply): LlamaProbe {
   if ("error" in health) return llamaDown(health.error);
   if (health.status !== 200) return llamaDown(`HTTP ${health.status}`);
+  const h = answer(health);
+  if (h === null) return llamaDown("无效的 /health 响应");
+  if (isRecord(h) && h.loaded === false) return llamaDown("模型未加载");
   const list = answer(models);
   const data = isRecord(list) && Array.isArray(list.data) ? list.data : [];
   const first: Json = isRecord(data[0]) ? data[0] : {};

@@ -4,7 +4,7 @@ import { hms, maskEmail, regionOf, shortGPU, thousands } from "../src/core/forma
 import { shortError } from "../src/core/host";
 import { parseObject } from "../src/core/json";
 import { ledgerLive, measuredRate, parseLedger, pendingCU, spent } from "../src/core/ledger";
-import { fqdnIn, modelSummary, parseRunners } from "../src/core/models";
+import { fqdnIn, modelSummary, parseRunners, sha256Hex16 } from "../src/core/models";
 import { packageDir, pathsFor } from "../src/core/paths";
 import { parseStatus } from "../src/core/status";
 import { newerThan, tagIn, versionNumbers } from "../src/core/update";
@@ -28,14 +28,25 @@ describe("paths", () => {
 describe("models", () => {
   test("an entry's own name, tags and size, in the file's order", () => {
     const c = parseRunners(JSON.stringify({
-      b: { slug: "b", alias: "b-q4", name: "Model B", tags: ["x", "y", "z"], files: [{ size: 30e9 }, { size: 20e9 }], code: 'SERVICE_FQDN = "a.b.ts.net"' },
+      b: { slug: "b", alias: "b-q4", engine: "strata", base: "Org/Model-Base", added: true, name: "Model B", tags: ["x", "y", "z"], files: [{ size: 30e9 }, { size: 20e9 }], code: 'SERVICE_FQDN = "a.b.ts.net"' },
       bare: { alias: "bare-q8" },
+      b2: { slug: "b2", alias: "b2-q4", base: "org/model-base", name: "Model B2" },
       broken: "not an entry",
       nothing: {},
     }));
-    expect(c.models.map((m) => [m.id, m.name, m.sizeGB])).toEqual([["b", "Model B", 50], ["bare", "bare-q8", 0], ["nothing", "nothing", 0]]);
+    // Versions of the same base stand next to each other where the first of them appeared.
+    expect(c.models.map((m) => [m.id, m.name, m.sizeGB, m.engine, m.added])).toEqual([
+      ["b", "Model B", 50, "strata", true],
+      ["b2", "Model B2", 0, "", false],
+      ["bare", "bare-q8", 0, "", false],
+      ["nothing", "nothing", 0, "", false],
+    ]);
     expect(modelSummary(c.models[0]!)).toBe("x · y · 50 GB");
     expect(c.tailnetURL).toBe("http://a.b.ts.net:443");
+    expect(c.sha).toHaveLength(16);
+    expect(sha256Hex16("")).toBe("e3b0c44298fc1c14");
+    expect(sha256Hex16("abc")).toBe("ba7816bf8f01cfea");
+    expect(sha256Hex16("模型")).toBe("c98e118e0a43f078");
   });
   test("a file that is not an object is an error, not an empty library", () => {
     expect(() => parseRunners("[]")).toThrow();
@@ -88,6 +99,8 @@ describe("wake lines", () => {
     expect(readWakeLine("WAKE_ERROR: 没有配额")).toEqual({ kind: "error", reason: "没有配额" });
     expect(readWakeLine('WAKE_GRAB: {"attempt":3,"waited_s":12.5,"next_s":4,"reason":"没有空机"}')).toEqual(
       { kind: "grab", at: { attempt: 3, waited: 12.5, next: 4, reason: "没有空机" } });
+    expect(readWakeLine('WAKE_MACHINE: {"endpoint":"gpu-g4-1","accel":"G4"}')).toEqual(
+      { kind: "machine", endpoint: "gpu-g4-1", accel: "G4" });
     expect(readWakeLine("Traceback (most recent call last):")).toEqual({ kind: "log", line: "Traceback (most recent call last):", shown: null });
   });
 });
@@ -109,9 +122,13 @@ describe("status", () => {
 
 describe("access", () => {
   const ok = (body: unknown) => ({ status: 200, body: JSON.stringify(body) });
-  test("llama-server is up when /health answers, whatever the rest says", () => {
+  test("llama-server and Strata health: loaded:false is offline", () => {
     expect(readLlama(ok({}), ok({ data: [{ id: "a", meta: { n_ctx: 4096 } }] }), ok([{ is_processing: true }, {}]))).toEqual(
       { ok: true, alias: "a", ctx: 4096, slotsTotal: 2, slotsBusy: 1, error: "" });
+    expect(readLlama(ok({ loaded: false }), ok({ data: [{ id: "a" }] }), ok([]))).toEqual(
+      { ok: false, alias: "", ctx: 0, slotsTotal: 0, slotsBusy: 0, error: "模型未加载" });
+    expect(readLlama(ok({ loaded: true }), ok({ data: [{ id: "Huihui-Q5-Strata", meta: { n_ctx: 262144 } }] }), ok([{ is_processing: false }]))).toEqual(
+      { ok: true, alias: "Huihui-Q5-Strata", ctx: 262144, slotsTotal: 1, slotsBusy: 0, error: "" });
     expect(readLlama(ok({}), { error: "超时" }, { status: 501, body: "" }).ok).toBe(true);
     expect(readLlama({ status: 503, body: "" }, ok({}), ok([])).error).toBe("HTTP 503");
   });

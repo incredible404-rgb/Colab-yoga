@@ -5,6 +5,8 @@ import { flag, type Json, num, record, str, strings, tristate } from "./json";
 
 /** The fields of /api/status the console reads, by the name they have there. */
 interface StatusFields {
+  server_version: string;
+  runners_sha: string;
   gpu_name: string;
   vram_used_gb: number;
   vram_total_gb: number;
@@ -71,6 +73,8 @@ function llmServer(m: Json): LlmServer {
 export function parseStatus(m: Json): Status {
   const llm = record(m, "llm_server");
   return {
+    server_version: str(m, "server_version"),
+    runners_sha: str(m, "runners_sha"),
     gpu_name: str(m, "gpu_name"),
     vram_used_gb: num(m, "vram_used_gb"),
     vram_total_gb: num(m, "vram_total_gb"),

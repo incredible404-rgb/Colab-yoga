@@ -4,7 +4,7 @@
 // goes with the tray.
 
 import { batch, computed, signal } from "nsh";
-import { type Access, llamaDown, noAccess, readLlama, readMcp } from "./core/access";
+import { type Access, llamaDown, llamaHealthUp, noAccess, readLlama, readMcp } from "./core/access";
 import { clockSeconds, clamp01 } from "./core/format";
 import { type Host, shortError } from "./core/host";
 import { flag, isRecord, type Json, num, parseObject, str } from "./core/json";
@@ -515,7 +515,7 @@ export async function createConsole(host: Host) {
     const llama = async () => {
       if (!ts) return llamaDown("未配置");
       const [health] = await host.getDirect([`${ts}/health`]);
-      const up = "status" in health! && health.status === 200;
+      const up = llamaHealthUp(health!);
       const [models, slots] = up ? await host.getDirect([`${ts}/v1/models`, `${ts}/slots`]) : [health!, health!];
       return readLlama(health!, models!, slots!);
     };
@@ -626,6 +626,14 @@ export async function createConsole(host: Host) {
           log("云端服务已就绪");
         } else if (e.kind === "error") {
           reason = e.reason;
+        } else if (e.kind === "machine") {
+          if (e.endpoint || e.accel) {
+            account.update((a) => ({
+              ...a,
+              endpoint: e.endpoint || a.endpoint,
+              accel: e.accel || a.accel,
+            }));
+          }
         } else if (e.kind === "grab") {
           tries = e.at.attempt + 1;
           if (e.at.attempt % 20 === 1) log(`第 ${e.at.attempt} 次没分到：${e.at.reason}`);
