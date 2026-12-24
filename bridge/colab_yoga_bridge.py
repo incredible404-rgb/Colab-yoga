@@ -35,12 +35,9 @@ from functools import partial
 # The bundled Windows Python searches only what its ._pth lists, not the folder of the script it runs.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import credit_lots
+import json_file
 import keep_policy
-import requests
-from google.auth.exceptions import RefreshError, TransportError
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
+from lazy_import import Lazy as _Lazy
 
 
 def _ensure_utf8_stdio():
@@ -56,50 +53,56 @@ def _ensure_utf8_stdio():
 
 _ensure_utf8_stdio()
 
-import keyring
-from keyring.errors import KeyringError, PasswordDeleteError
-
-from colab_cli import auth as _cli_auth
-from colab_cli.auth import PUBLIC_SCOPES, REMOTE_REDIRECT_URI
-from colab_cli.common import state
-from colab_cli.client import (
-    Accelerator,
-    Variant,
-    Shape,
-    resolve_assign_shape,
-    PostAssignmentResponse,
-    Assignment,
-    ColabRequestError,
-    TooManyAssignmentsError,
-)
-from colab_cli.state import SessionState
-
-
-class _Lazy:
-    """Stands in for a class from a module only wake/stop_all/discover/keeper need, so the
-    other commands (auth_status runs in a fresh process every 40-80 s) skip importing it:
-    colab_cli.runtime pulls in the Jupyter kernel client and rich, about 80 ms. Calling it or
-    reading an attribute loads the real class; replacing the module attribute (tests) works."""
-
-    def __init__(self, module: str, name: str):
-        self._module, self._name, self._real = module, name, None
-
-    def _load(self):
-        if self._real is None:
-            import importlib
-
-            self._real = getattr(importlib.import_module(self._module), self._name)
-        return self._real
-
-    def __call__(self, *args, **kwargs):
-        return self._load()(*args, **kwargs)
-
-    def __getattr__(self, attr):
-        return getattr(self._load(), attr)
-
-
+# Every command is a process of its own, and most need little of this: each is imported on first use.
+requests = _Lazy("requests")
+keyring = _Lazy("keyring")
+keyring_errors = _Lazy("keyring.errors")
+google_errors = _Lazy("google.auth.exceptions")
+Request = _Lazy("google.auth.transport.requests", "Request")
+AuthorizedSession = _Lazy("google.auth.transport.requests", "AuthorizedSession")
+Credentials = _Lazy("google.oauth2.credentials", "Credentials")
+InstalledAppFlow = _Lazy("google_auth_oauthlib.flow", "InstalledAppFlow")
+_cli_auth = _Lazy("colab_cli.auth")
+state = _Lazy("colab_cli.common", "state")
+SessionState = _Lazy("colab_cli.state", "SessionState")
+StateStore = _Lazy("colab_cli.state", "StateStore")
+Client = _Lazy("colab_cli.client", "Client")
+Prod = _Lazy("colab_cli.client", "Prod")
+Accelerator = _Lazy("colab_cli.client", "Accelerator")
+Variant = _Lazy("colab_cli.client", "Variant")
+Shape = _Lazy("colab_cli.client", "Shape")
+resolve_assign_shape = _Lazy("colab_cli.client", "resolve_assign_shape")
+PostAssignmentResponse = _Lazy("colab_cli.client", "PostAssignmentResponse")
+Assignment = _Lazy("colab_cli.client", "Assignment")
+ColabRequestError = _Lazy("colab_cli.client", "ColabRequestError")
+TooManyAssignmentsError = _Lazy("colab_cli.client", "TooManyAssignmentsError")
 ColabRuntime = _Lazy("colab_cli.runtime", "ColabRuntime")
 ContentsClient = _Lazy("colab_cli.contents", "ContentsClient")
+
+_NO_WINDOW = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
+
+
+_HTTP = None
+HTTP_TIMEOUT_S = 60
+
+
+def _http():
+    """This process's requests.Session: the TLS connection to the Colab proxy is used again instead
+    of negotiated for every request. A request that names no timeout gets one."""
+    global _HTTP
+    if _HTTP is None:
+        _HTTP = requests.Session()
+        _HTTP.request = partial(_HTTP.request, timeout=HTTP_TIMEOUT_S)
+    return _HTTP
+
+
+def _contents(sess):
+    """colab-cli's client for the VM's files, on this process's connections: by itself it opens one
+    for each request and waits for the answer without end."""
+    client = ContentsClient(sess)
+    if "colab_cli.contents" in sys.modules:
+        sys.modules["colab_cli.contents"].requests = _http()
+    return client
 
 
 def _load_client_config() -> dict:
@@ -113,6 +116,16 @@ def _load_client_config() -> dict:
     return json.loads(res.read_text(encoding="utf-8"))
 
 
+class _FromColabCli:
+    """A class attribute whose value is colab_cli.auth's, read when it is asked for."""
+
+    def __init__(self, name: str):
+        self._name = name
+
+    def __get__(self, _obj, _owner):
+        return getattr(_cli_auth, self._name)
+
+
 class TokenStore:
     """The Google OAuth token, shared with the colab CLI and colab-gpu-llm-service: the CLI's
     own OS keyring entry (Windows Credential Manager, macOS Keychain) since colab-cli 0.7.6.
@@ -122,9 +135,9 @@ class TokenStore:
     Raises KeyringError (every backend failure, whatever type the backend used) or OSError
     when the store cannot be read, ValueError when nothing saved can be parsed."""
 
-    service = _cli_auth.KEYRING_SERVICE_NAME
-    username = _cli_auth.KEYRING_USERNAME
-    legacy_path = _cli_auth.LEGACY_TOKEN_PATH
+    service = _FromColabCli("KEYRING_SERVICE_NAME")
+    username = _FromColabCli("KEYRING_USERNAME")
+    legacy_path = _FromColabCli("LEGACY_TOKEN_PATH")
 
     @staticmethod
     def _call(func, *args):
@@ -132,10 +145,10 @@ class TokenStore:
         # over SSH) as win32ctypes' pywintypes.error, which is neither KeyringError nor OSError.
         try:
             return func(*args)
-        except KeyringError:
+        except keyring_errors.KeyringError:
             raise
         except Exception as err:
-            raise KeyringError("%s: %s" % (type(err).__name__, err)) from err
+            raise keyring_errors.KeyringError("%s: %s" % (type(err).__name__, err)) from err
 
     def read(self):
         raw = self._call(keyring.get_password, self.service, self.username)
@@ -156,7 +169,7 @@ class TokenStore:
         json.loads(raw)  # a corrupt file stays where it is (ValueError: offer rebinding)
         try:
             self._call(keyring.set_password, self.service, self.username, raw)
-        except KeyringError:
+        except keyring_errors.KeyringError:
             return raw
         self._remove_legacy()
         return raw
@@ -168,7 +181,7 @@ class TokenStore:
     def delete(self) -> None:
         try:
             self._call(keyring.delete_password, self.service, self.username)
-        except PasswordDeleteError:
+        except keyring_errors.PasswordDeleteError:
             # The macOS backend raises this for any Keychain failure, not only "not found".
             if self._call(keyring.get_password, self.service, self.username) is not None:
                 raise
@@ -192,7 +205,7 @@ def _load_saved_creds():
     raw = TOKEN_STORE.read()
     if not raw:
         return None
-    return Credentials.from_authorized_user_info(json.loads(raw), PUBLIC_SCOPES)
+    return Credentials.from_authorized_user_info(json.loads(raw), _cli_auth.PUBLIC_SCOPES)
 
 
 _CHECKED_CREDS = None  # what _has_valid_token just validated or refreshed, for the same process to reuse
@@ -216,6 +229,15 @@ def _auth_unavailable(err: AuthUnavailableError) -> None:
     print(json.dumps(result))
 
 
+def _signed_in(creds) -> bool:
+    """These credentials are good: the rest of this process works with them, colab-cli's client too,
+    which would read the keyring a second time for its own."""
+    global _CHECKED_CREDS
+    _CHECKED_CREDS = creds
+    state._client = Client(Prod(), AuthorizedSession(creds))
+    return True
+
+
 def _has_valid_token() -> bool:
     global _CHECKED_CREDS
     _CHECKED_CREDS = None
@@ -223,13 +245,12 @@ def _has_valid_token() -> bool:
         creds = _load_saved_creds()
     except ValueError as err:
         raise AuthUnavailableError("本地 Google 凭据格式无效，请重新绑定账号", reauth_required=True) from err
-    except (KeyringError, OSError) as err:
+    except (keyring_errors.KeyringError, OSError) as err:
         raise AuthUnavailableError("无法读取本地 Google 凭据，请稍后重试；现有登录状态保留") from err
     if creds is None:
         return False
     if creds.valid:
-        _CHECKED_CREDS = creds
-        return True
+        return _signed_in(creds)
     if not (creds and creds.expired and creds.refresh_token):
         return False
     request = partial(Request(), timeout=AUTH_REFRESH_TIMEOUT_S)
@@ -237,11 +258,11 @@ def _has_valid_token() -> bool:
         try:
             creds.refresh(request)
             break
-        except (TransportError, requests.RequestException, RefreshError) as err:
+        except (google_errors.TransportError, requests.RequestException, google_errors.RefreshError) as err:
             details = next((arg for arg in err.args if isinstance(arg, dict)), {})
-            if isinstance(err, RefreshError) and details.get("error") == "invalid_grant":
+            if isinstance(err, google_errors.RefreshError) and details.get("error") == "invalid_grant":
                 return False
-            retryable = (isinstance(err, (TransportError, requests.RequestException))
+            retryable = (isinstance(err, (google_errors.TransportError, requests.RequestException))
                          or bool(getattr(err, "retryable", False))
                          or details.get("error") in ("server_error", "temporarily_unavailable"))
             if retryable and attempt + 1 < AUTH_REFRESH_ATTEMPTS:
@@ -253,10 +274,9 @@ def _has_valid_token() -> bool:
             raise AuthUnavailableError(message, retryable=retryable, reauth_required=reauth_required) from err
     try:
         TOKEN_STORE.write(creds.to_json())
-    except (KeyringError, OSError) as err:
+    except (keyring_errors.KeyringError, OSError) as err:
         raise AuthUnavailableError("无法保存 Google 凭据到系统凭据库；现有登录状态保留") from err
-    _CHECKED_CREDS = creds
-    return True
+    return _signed_in(creds)
 
 
 PKCE_VERIFIER_PATH = os.path.expanduser("~/.config/colab-cli/pkce_verifier.txt")
@@ -264,16 +284,13 @@ ACCOUNT_PROFILE_CACHE_PATH = os.path.expanduser("~/.config/colab-cli/account_pro
 
 
 def _clear_local_session_store():
-    """Clear cached Colab session records when switching or logging out."""
+    """Drop the named sessions on signing out."""
     try:
-        existing = state.store.list()
-        if isinstance(existing, dict):
-            for name in list(existing.keys()):
-                state.store.remove(name)
+        store = StateStore()
+        for name in store.list():
+            store.remove(name)
     except Exception:
         pass
-    state._client = None
-    state._sessions = None
 
 
 def _get_account_email() -> str:
@@ -297,7 +314,7 @@ def _get_account_email() -> str:
             except Exception:
                 pass
         if creds and creds.token:
-            r = requests.get(
+            r = _http().get(
                 "https://www.googleapis.com/oauth2/v2/userinfo",
                 headers={"Authorization": f"Bearer {creds.token}"},
                 timeout=5,
@@ -316,8 +333,8 @@ def _get_account_email() -> str:
 
 def cmd_auth_url():
     client_config = _load_client_config()
-    flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
-    flow.redirect_uri = REMOTE_REDIRECT_URI
+    flow = InstalledAppFlow.from_client_config(client_config, _cli_auth.PUBLIC_SCOPES)
+    flow.redirect_uri = _cli_auth.REMOTE_REDIRECT_URI
     auth_url, _ = flow.authorization_url(prompt="select_account consent", token_usage="remote")
     os.makedirs(os.path.dirname(PKCE_VERIFIER_PATH), exist_ok=True)
     if getattr(flow, "code_verifier", None):
@@ -372,8 +389,8 @@ def cmd_auth_code(code: str):
     global _CHECKED_CREDS
     try:
         client_config = _load_client_config()
-        flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
-        flow.redirect_uri = REMOTE_REDIRECT_URI
+        flow = InstalledAppFlow.from_client_config(client_config, _cli_auth.PUBLIC_SCOPES)
+        flow.redirect_uri = _cli_auth.REMOTE_REDIRECT_URI
         if os.path.exists(PKCE_VERIFIER_PATH):
             with open(PKCE_VERIFIER_PATH, "r", encoding="utf-8") as f:
                 flow.code_verifier = f.read().strip()
@@ -403,7 +420,7 @@ def cmd_auth_code(code: str):
 def cmd_auth_logout():
     try:
         TOKEN_STORE.delete()
-    except (KeyringError, OSError) as e:
+    except (keyring_errors.KeyringError, OSError) as e:
         # Still signed in: keep the named sessions colab-gpu-llm-service may be using.
         print(json.dumps({"ok": False, "error": "无法从系统凭据库删除 Google 凭据，仍保持登录：%s" % type(e).__name__}))
         return
@@ -563,7 +580,7 @@ def cmd_stop_all():
                         ka_pid = int(json.load(kf).get("pid") or 0)
                     if ka_pid > 0:
                         if sys.platform == "win32":
-                            subprocess.run(["taskkill", "/F", "/PID", str(ka_pid)], capture_output=True)
+                            subprocess.run(["taskkill", "/F", "/PID", str(ka_pid)], capture_output=True, **_NO_WINDOW)
                         else:
                             os.kill(ka_pid, 9)
                 except Exception:
@@ -609,7 +626,7 @@ def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
 
     while time.time() < deadline:
         try:
-            r = requests.get(probe_url, headers=headers, params=params, timeout=8)
+            r = _http().get(probe_url, headers=headers, params=params, timeout=8)
             if r.status_code == 200:
                 return True
             if r.status_code in (404, 410):
@@ -622,19 +639,13 @@ def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
     return False
 
 
-GPU_ACCEL_MAP = {
-    "h100": Accelerator.H100,
-    "g4": Accelerator.G4,
-    "a100": Accelerator.A100,
-    "l4": Accelerator.L4,
-    "t4": Accelerator.T4,
-}
-
-SINGLE_SHAPE_GPUS = frozenset({Accelerator.G4, Accelerator.H100, Accelerator.L4})
+GPU_TYPES = ("H100", "G4", "A100", "L4", "T4")
+SINGLE_SHAPE_GPUS = ("G4", "H100", "L4")
 
 
 def _resolve_gpu_accel(gpu_type: str) -> Accelerator:
-    return GPU_ACCEL_MAP.get((gpu_type or "g4").strip().lower(), Accelerator.G4)
+    name = (gpu_type or "").strip().upper()
+    return Accelerator(name if name in GPU_TYPES else "G4")
 
 
 def _new_uuid():
@@ -675,7 +686,7 @@ def _grab_refusal(err: Exception):
         if status in (500, 502, 503, 504):
             return "Colab 暂时没有空闲机器", None
         return None
-    if isinstance(err, (requests.exceptions.RequestException, TransportError)):
+    if isinstance(err, (requests.exceptions.RequestException, google_errors.TransportError)):
         return "网络不通", None
     return None
 
@@ -685,8 +696,9 @@ def _assign(accel: Accelerator, shape):
     for once more in the standard one."""
     try:
         return state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=shape), shape
-    except ColabRequestError as req_err:
-        if shape is None or getattr(getattr(req_err, "response", None), "status_code", None) != 400:
+    except Exception as err:
+        if (shape is None or not isinstance(err, ColabRequestError)
+                or getattr(getattr(err, "response", None), "status_code", None) != 400):
             raise
         return state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=None), None
 
@@ -798,7 +810,7 @@ def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Ev
     """A new instance, recorded under session_name. With grab, asks until there is one or the
     event is set."""
     accel = _resolve_gpu_accel(gpu_type)
-    shape = None if accel in SINGLE_SHAPE_GPUS else resolve_assign_shape(accel, high_mem=True)
+    shape = None if accel.value in SINGLE_SHAPE_GPUS else resolve_assign_shape(accel, high_mem=True)
     gpu_desc = "G4 (RTX PRO 6000 · 96GB)" if accel == Accelerator.G4 else accel.value
     print(f"WAKE_LOG: 🚀 正在向 Google Colab 申请分配 {gpu_desc} 实例...", flush=True)
     ledger_poll()  # the balance right before billing starts: this session's exact starting point
@@ -1157,7 +1169,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             _keep_alive()
 
         print("WAKE_LOG: 正在上传 Colab-yoga 服务端代码 (colab_yoga_server.py)...", flush=True)
-        contents = ContentsClient(target_session)
+        contents = _contents(target_session)
         for up_attempt in range(4):
             try:
                 contents.upload(server_py_path, "content/colab_yoga_server.py")
@@ -1446,11 +1458,7 @@ def server_token_path() -> str:
 def save_server_token(token: str) -> None:
     """The server's control token, for this PC's console and for agents that POST to its
     API. Lives in the per-user config dir, never in the repo or a package."""
-    path = server_token_path()
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"token": token, "saved": time.time()}, f)
-    os.replace(tmp, path)
+    json_file.replace(server_token_path(), {"token": token, "saved": time.time()})
 
 
 def load_server_token() -> str:
@@ -1521,11 +1529,7 @@ def keeper_status() -> dict:
 
 
 def _keeper_save(st: dict) -> None:
-    path = keeper_state_path()
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(st, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    json_file.replace(keeper_state_path(), st)
 
 
 # ─── Official ledger (what the account was actually charged) ──────────────────
@@ -1555,12 +1559,8 @@ def ledger_load() -> dict:
 
 
 def _ledger_save(led: dict) -> None:
-    path = ledger_state_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(led, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    os.makedirs(os.path.dirname(ledger_state_path()), exist_ok=True)
+    json_file.replace(ledger_state_path(), led)
 
 
 def _is_num(v) -> bool:
@@ -1703,18 +1703,6 @@ def _track_a_covers(endpoint: str | None) -> bool:
         except Exception:
             continue
     return False
-
-
-_HTTP = None
-
-
-def _http():
-    """One requests.Session for the keeper's every-30-s kernel lookups, so the TLS connection
-    to the Colab proxy is reused between beats instead of re-negotiated each time."""
-    global _HTTP
-    if _HTTP is None:
-        _HTTP = requests.Session()
-    return _HTTP
 
 
 def _exec_on_session(s, code: str, timeout: int = 40) -> list:
@@ -1991,7 +1979,7 @@ def _guard_wanted() -> bool:
 
 def _schtasks(*args) -> bool:
     try:
-        return subprocess.run(["schtasks", *args], capture_output=True, creationflags=0x08000000, timeout=30).returncode == 0
+        return subprocess.run(["schtasks", *args], capture_output=True, timeout=30, **_NO_WINDOW).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -2253,8 +2241,7 @@ def stop_keeper() -> None:
     if st.get("alive") and pid > 0:
         try:
             if sys.platform == "win32":
-                import subprocess
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, **_NO_WINDOW)
             else:
                 os.kill(pid, 15)
         except Exception:
@@ -2345,11 +2332,10 @@ def run_local_mcp(action: str):
     if script is None:
         return None
     cmd = [_local_mcp_python(), "-X", "utf8", script, action]
-    kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
     with tempfile.TemporaryFile() as out:
         try:
             done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                  timeout=LOCAL_MCP_TIMEOUT_S, **kwargs)
+                                  timeout=LOCAL_MCP_TIMEOUT_S, **_NO_WINDOW)
         except (OSError, subprocess.SubprocessError) as e:
             return {"ok": False, "error": f"helper did not finish ({type(e).__name__})"}
         out.seek(0)
@@ -2459,11 +2445,10 @@ def cmd_model(*args) -> dict:
             token = None
         if isinstance(token, str) and token.strip():
             env["HF_TOKEN"] = token.strip()
-    kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
     try:
         done = subprocess.run([_local_mcp_python(), "-X", "utf8", script, *args], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=ADD_MODEL_TIMEOUT_S,
-                              env=env, **kwargs)
+                              env=env, **_NO_WINDOW)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "等太久了没有结果，检查网络后再试一次。"}
     except OSError as e:
@@ -2504,7 +2489,7 @@ def cmd_push_runners() -> dict:
         proxy = by_endpoint[session.endpoint].runtime_proxy_info
         session.token, session.url, session.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
         state.store.add(session)
-        ContentsClient(session).upload(path, "content/colab_kernel_runners.json")
+        _contents(session).upload(path, "content/colab_kernel_runners.json")
     except AuthUnavailableError:
         return {"ok": False, "error": "现在连不上 Google 账号。"}
     except Exception as e:
