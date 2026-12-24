@@ -479,7 +479,7 @@ def measure(args):
             ttl(1e9)
             at_1_4_16("/api/status cached", get_status, 480, note="telemetry and probe from the cache")
             ttl(0)
-            out.append(result("/api/status uncached", load(v.port, get_status, 1, 300)[0], note="probe, NVML stub, RAM, disk every time"))
+            out.append(result("/api/status uncached", load(v.port, get_status, 1, 300)[0], note="NVML stub, RAM, disk every time; the probe too, from 1.4.0 on in the background"))
             v.do("m._NVML._off = True")
             out.append(result("/api/status uncached, nvidia-smi", load(v.port, get_status, 1, 300)[0], note="without the fork: stub"))
             v.do("m._NVML._off = False")
@@ -524,13 +524,15 @@ def measure(args):
             console = json.dumps(json.loads(status)["console_lines"], ensure_ascii=False, separators=(",", ":")).encode()
             out += [result("/health body", [len(health)], "B"), result("/api/status body", [len(status)], "B", "60 console lines"),
                     result("  of it console_lines", [len(console)], "B"),
-                    result("  gzip -5 would make it", [len(gzip.compress(status, 5))], "B", "not what the server sends")]
+                    result("  gzip -5 would make it", [len(gzip.compress(status, 5))], "B", "not what the server sends unasked")]
+            zipped = v.http.ask(get_status.replace(b"\r\n\r\n", b"\r\nAccept-Encoding: gzip\r\n\r\n"))
+            out.append(result("/api/status body, gzip accepted", [len(zipped)], "B"))
 
             # ── :8081 not answering
             fake_ask(up, "/_set?mode=down")
             out.append(result("/api/status, :8081 loading (503)", [burst(1) for _ in range(30)]))
             fake_ask(up, "/_set?mode=hang")
-            out.append(result("/api/status, :8081 hangs", [burst(1) for _ in range(5)], note="the probe's own timeout"))
+            out.append(result("/api/status, :8081 hangs", [burst(1) for _ in range(5)], note="1.4.0 on: the last answer, without waiting"))
             waits = []
             for _ in range(5):
                 t = threading.Thread(target=burst, args=(40,))
