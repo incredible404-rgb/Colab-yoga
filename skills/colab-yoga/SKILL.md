@@ -50,7 +50,7 @@ Every current model needs a G4 (about 96 GB of VRAM); T4 and L4 are for testing 
 
 A wake takes minutes; run it in the background and watch for the `WAKE_URL:` prefix. By the time that line shows, `wake` has also started a detached keeper if none was alive, so the runtime stays up without the console.
 
-With the server URL, `GET /health` returns only minimal liveness and idle fields. `GET /api/status` returns GPU, VRAM, model, idle timer, load progress and logs. Full status and every POST need `Authorization: Bearer <token>`; the token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`, written by `wake` and refreshed by `discover_url`. The console attaches it automatically. A 401 means that file is missing or stale: run `discover_url`, then retry once. Never print or log the token. Methods, bodies, answers and the status fields are in [references/api.md](references/api.md) in this skill folder; read it before calling anything but `status` and `touch`.
+With the server URL, `GET /health` returns only minimal liveness and idle fields. `GET /api/status` returns GPU, VRAM, model, idle timer, load progress and logs. Every call takes the pass that `gateway` gives and, for full status and every POST, the server's token as `X-Colab-Yoga-Token` (how: references/api.md); the token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`, written by `wake` and refreshed by `discover_url`. The console attaches it automatically. A 401 means that file is missing or stale: run `discover_url`, then retry once. Never print or log the token. Methods, bodies, answers and the status fields are in [references/api.md](references/api.md) in this skill folder; read it before calling anything but `status` and `touch`.
 
 ## Liveness
 

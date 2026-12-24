@@ -9,7 +9,6 @@ it passes here, under /llm/, unread and unlogged: one port and one token for eve
 import asyncio
 import ctypes
 import gzip
-import inspect
 import hashlib
 import json
 import os
@@ -41,6 +40,7 @@ SERVER_MARK = "X-Colab-Yoga"  # on every answer: tells it from one of the proxy 
 RUNNERS_FILE = "/content/colab_kernel_runners.json"
 APP_LOG = "/var/colab/app.log"
 URL_MARKER = "COLAB_YOGA_URL="
+RUNTIME_ADDRESS = "https://runtime.colab"  # stands for this runtime in that line: colab_yoga_bridge.py, _address
 
 BOOT_TIME = time.time()
 LAST_ACTIVE_TIME = time.time()
@@ -1895,7 +1895,7 @@ _LLM_CLIENT = None
 def _llm_client():
     global _LLM_CLIENT
     if _LLM_CLIENT is None:
-        import httpx  # comes with gradio; loaded by the first request, not by the start
+        import httpx  # loaded by the first request, not by the start
 
         # A long prompt is read for minutes before the first token: only connecting has a limit.
         _LLM_CLIENT = httpx.AsyncClient(base_url="http://127.0.0.1:8081", trust_env=False,
@@ -1954,7 +1954,7 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def require_token(request, call_next):
-        # The public tunnel also connects from loopback. Only the minimal keeper health
+        # Colab's proxy lets in who holds a pass for this runtime. Only the minimal keeper health
         # response is public; full status includes runner logs and task messages.
         if not (request.method == "GET" and request.url.path == "/health"):
             # Colab's port proxy drops Authorization, so the console says it in a header of ours too.
@@ -2032,41 +2032,18 @@ def create_app() -> FastAPI:
 
 
 # ==============================================================================
-# Public tunnel + entry point
+# Entry point
 # ==============================================================================
-def _publish_tunnel() -> None:
-    """Open a public HTTPS URL for 127.0.0.1:7860 and log it as COLAB_YOGA_URL=<url>.
-
-    Uses gradio's share tunnel (frp client, https://*.gradio.live) through
-    gradio.networking.setup_tunnel, without building any gradio UI. The previous app.py
-    already used gradio.live from Colab, so reachability is proven; gradio is a single pip
-    package that fetches the small frpc binary itself, and the link needs no account.
-    cloudflared quick tunnels would add a binary download from GitHub and promise no
-    uptime. gradio writes its TLS certificate to ./.gradio, so the cwd must be writable
-    (vm_boot.py starts the server in /content). Retries until it works: the console
-    cannot reach this server without it."""
-    from gradio import networking
-
-    wanted = {
-        "local_host": "127.0.0.1",
-        "local_port": SERVER_PORT,
-        "share_token": secrets.token_urlsafe(32),
-        "share_server_address": None,
-        "share_server_tls_certificate": None,
-    }
-    accepted = inspect.signature(networking.setup_tunnel).parameters  # differs across gradio versions
-    kwargs = {k: v for k, v in wanted.items() if k in accepted}
-    attempt = 0
+def _say_ready() -> None:
+    """Log COLAB_YOGA_URL=<RUNTIME_ADDRESS> once the port answers. The PC reaches it through the port
+    proxy Colab has for every runtime, so there is no tunnel to open; the bridge knows the address."""
     while True:
-        attempt += 1
         try:
-            url = str(networking.setup_tunnel(**kwargs)).strip()
-            break
-        except Exception as e:
-            print(f"COLAB_YOGA_TUNNEL_ERROR 第 {attempt} 次: {e}", flush=True)
-            time.sleep(min(15, 2 ** (attempt - 1)))
-    url = "https://" + re.sub(r"^https?://", "", url)
-    print(f"{URL_MARKER}{url}", flush=True)
+            with _local_opener().open(f"http://127.0.0.1:{SERVER_PORT}/health", timeout=2):
+                break
+        except OSError:
+            time.sleep(0.05)
+    print(f"{URL_MARKER}{RUNTIME_ADDRESS}", flush=True)
 
 
 def main() -> None:
@@ -2077,7 +2054,7 @@ def main() -> None:
     print(f"Colab-yoga server {SERVER_VERSION} 启动中 (port {SERVER_PORT})，控制接口需要 Bearer 令牌", flush=True)
     # llama-server and the MCP forwarder are deliberately left to run on their own.
     threading.Thread(target=_idle_watchdog_loop, daemon=True).start()
-    threading.Thread(target=_publish_tunnel, daemon=True).start()
+    threading.Thread(target=_say_ready, daemon=True).start()
     load_what_the_wake_asked_for()
     import uvicorn
     uvicorn.run(create_app(), host="0.0.0.0", port=SERVER_PORT, log_level="warning")

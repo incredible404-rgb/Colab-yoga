@@ -2520,24 +2520,22 @@ class McpBridgeStartTest(LiveLlmTestCase):
         self.until(lambda: done)
 
 
-class TunnelRetryTest(unittest.TestCase):
-    def test_backs_off_from_one_second_to_fifteen(self):
-        answers = iter([OSError("no")] * 6 + ["http://abc.gradio.live"])
+class ReadyLineTest(unittest.TestCase):
+    def test_it_is_said_once_the_port_answers(self):
+        answers = iter([ConnectionRefusedError(), TimeoutError(), contextlib.nullcontext()])
 
-        def setup_tunnel(local_host, local_port, share_token):
+        def opened(url, timeout):
+            self.assertEqual(url, "http://127.0.0.1:7860/health")
             answer = next(answers)
             if isinstance(answer, Exception):
                 raise answer
             return answer
-
-        gradio = types.ModuleType("gradio")
-        gradio.networking = types.SimpleNamespace(setup_tunnel=setup_tunnel)
-        slept, out = [], io.StringIO()
-        with mock.patch.dict(sys.modules, {"gradio": gradio}), mock.patch.object(srv.time, "sleep", slept.append), \
-                contextlib.redirect_stdout(out):
-            srv._publish_tunnel()
-        self.assertEqual(slept, [1, 2, 4, 8, 15, 15])
-        self.assertTrue(out.getvalue().endswith("COLAB_YOGA_URL=https://abc.gradio.live\n"))
+        out = io.StringIO()
+        with mock.patch.object(srv, "_local_opener", lambda: types.SimpleNamespace(open=opened)), \
+                mock.patch.object(srv.time, "sleep"), contextlib.redirect_stdout(out):
+            srv._say_ready()
+        self.assertEqual(out.getvalue(), "COLAB_YOGA_URL=https://runtime.colab\n")
+        self.assertIsNone(next(answers, None))
 
 
 class GzipStatusTest(BoundStatusTestCase):

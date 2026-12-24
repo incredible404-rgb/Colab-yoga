@@ -174,6 +174,41 @@ func (a *App) openLocalAddress() {
 // localURL is the address on this PC of whatever machine serves.
 func (a *App) localURL() string { return fmt.Sprintf("http://127.0.0.1:%d", gatewayPort) }
 
+// isRuntime: the address is one of Colab's own for a machine.
+func isRuntime(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && strings.HasSuffix(u.Hostname(), ".colab.dev")
+}
+
+// controlVia sends the console's own requests to the server the same way. A server from before
+// 1.5 has a tunnel of its own, by whose address it is asked directly.
+type controlVia struct{ g *gateway }
+
+func (c controlVia) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !isRuntime(r.URL.String()) {
+		return c.g.proxy.Transport.RoundTrip(r)
+	}
+	up, err := c.g.way(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	out := r.Clone(r.Context())
+	out.URL.Scheme, out.URL.Host, out.Host = up.url.Scheme, up.url.Host, ""
+	out.Header.Set(tokenHeader, c.g.token())
+	out.Header.Set("X-Colab-Runtime-Proxy-Token", up.pass)
+	resp, err := c.g.proxy.Transport.RoundTrip(out)
+	if err != nil {
+		c.g.forget()
+		return nil, err
+	}
+	if resp.Header.Get(serverMark) == "" { // the proxy's own word: nothing is behind it
+		resp.Body.Close()
+		c.g.forget()
+		return nil, errLostServer
+	}
+	return resp, nil
+}
+
 type wayKey struct{}
 
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {

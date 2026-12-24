@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -323,5 +324,74 @@ func TestGatewayJudgesWhereARequestComesFrom(t *testing.T) {
 		if r := must(http.DefaultClient.Do(req)); r.StatusCode != tc.want {
 			t.Errorf("%+v: %d", tc, r.StatusCode)
 		}
+	}
+}
+
+// The console's own requests take the same way; those to an older server's tunnel are left as they are.
+func TestControlRequestsTakeTheSameWay(t *testing.T) {
+	var got *http.Request
+	mark, code := "1.5.0", 200
+	g, _, finds := startGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		if mark != "" {
+			w.Header().Set(serverMark, mark)
+		}
+		w.WriteHeader(code)
+		fmt.Fprint(w, `{"gpu_name":"T4"}`)
+	})
+	token := filepath.Join(t.TempDir(), "token.json")
+	os.WriteFile(token, []byte(`{"token":"server-token"}`), 0o600)
+	s := newServer(token)
+	s.http.Transport = controlVia{g}
+	const machine = "https://7860-gpu-t4-b.us-west1.prod.r.colab.dev"
+
+	if st, err := s.Status(machine, ""); err != nil || st.GPUName != "T4" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if got.URL.Path != "/api/status" || got.Header.Get(tokenHeader) != "server-token" || got.Header.Get("X-Colab-Runtime-Proxy-Token") != "pass" {
+		t.Errorf("%s %v", got.URL, got.Header)
+	}
+	code = 401
+	if _, err := s.Status(machine, ""); !errors.Is(err, errUnauthorized) {
+		t.Errorf("another token: %v", err)
+	}
+	mark, code = "", 404 // the machine is gone, and Colab's proxy says so
+	if _, err := s.Status(machine, ""); !errors.Is(err, errLostServer) {
+		t.Errorf("a machine that is gone: %v", err)
+	}
+	before := *finds
+	mark, code = "1.5.0", 200
+	if _, err := s.Status(machine, ""); err != nil || *finds != before+1 {
+		t.Errorf("the way is not asked for again: %v", err)
+	}
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer server-token" || r.Header.Get("X-Colab-Runtime-Proxy-Token") != "" {
+			t.Errorf("an older server: %v", r.Header)
+		}
+		fmt.Fprint(w, `{}`)
+	}))
+	defer old.Close()
+	if _, err := s.Status(old.URL, ""); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestErrorsAreReadable(t *testing.T) {
+	err := error(&url.Error{Op: "Get", URL: "https://7860-gpu.colab.dev/api/status", Err: errLostServer})
+	if got := shortErr(err); got != errLostServer.Error() {
+		t.Error(got)
+	}
+	if got := shortErr(errors.New(strings.Repeat("长", 80))); got != strings.Repeat("长", 60) {
+		t.Error(got)
+	}
+}
+
+func TestAMachineThatIsGoneIsNotAskedAfter(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	a.disableBackground = false
+	a.serverURL = "https://7860-gpu-t4-b.us-west1.prod.r.colab.dev"
+	if a.requestStatus() != nil {
+		t.Error("asked")
 	}
 }

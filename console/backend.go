@@ -850,6 +850,9 @@ func probeLlama(base string) LlamaProbe {
 }
 
 func shortErr(err error) string {
+	if u, ok := err.(*url.Error); ok {
+		err = u.Err // the address says nothing to the reader
+	}
 	if load, ok := err.(*loadFailure); ok {
 		return load.Error()
 	}
@@ -864,8 +867,8 @@ func shortErr(err error) string {
 	case errors.Is(err, errUnauthorized):
 		return "控制令牌无效，正在从云端重新取"
 	}
-	if len(s) > 60 {
-		s = s[:60]
+	if r := []rune(s); len(r) > 60 {
+		s = string(r[:60])
 	}
 	return s
 }

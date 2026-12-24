@@ -15,7 +15,9 @@ type statusRequest struct {
 }
 
 func (a *App) requestStatus() <-chan struct{} {
-	if a.serverURL == "" || a.disableBackground {
+	// Asking after a machine that is gone would start the bridge every few seconds for nothing.
+	gone := a.acct.Known && a.acct.Active == 0 && !a.connected && !a.waking && isRuntime(a.serverURL)
+	if a.serverURL == "" || gone || a.disableBackground {
 		return nil
 	}
 	if p := a.statusJob; p != nil && p.url == a.serverURL {

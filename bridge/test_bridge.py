@@ -335,7 +335,7 @@ class WakeReuseTests(unittest.TestCase):
             self.cb.cmd_wake("G4", server_py_path=server_py)
 
         out = out_buf.getvalue()
-        self.assertIn("WAKE_URL: https://yoga-test.gradio.live", out)
+        self.assertIn("WAKE_URL:https://yoga-test.gradio.live", out)
         # Verify server upload
         self.assertTrue(any(r == "content/colab_yoga_server.py" for _, r in uploaded))
         # Verify runners upload
@@ -373,6 +373,19 @@ class KeeperTests(unittest.TestCase):
             self.assertFalse(self.cb.keeper_status()["alive"])
         finally:
             self.cb.keeper_state_path = orig
+
+
+class AddressTests(unittest.TestCase):
+    def test_a_server_behind_colabs_proxy_and_one_with_a_tunnel(self) -> None:
+        sess = types.SimpleNamespace(url="https://8080-gpu-g4-s-asso1c0-3i88-b.asia-southeast1.prod.r.colab.dev")
+        self.assertEqual(cb._address(sess, "https://runtime.colab"),
+                         "https://7860-gpu-g4-s-asso1c0-3i88-b.asia-southeast1.prod.r.colab.dev")
+        self.assertEqual(cb._address(sess, "https://x.gradio.live"), "https://x.gradio.live")
+        self.assertIsNone(cb._address(sess, None))
+
+    def test_the_server_says_what_the_bridge_reads(self) -> None:
+        source = Path(cb.__file__).resolve().parent.parent / "server" / "colab_yoga_server.py"
+        self.assertIn(f'RUNTIME_ADDRESS = "{cb.RUNTIME_ADDRESS}"', source.read_text(encoding="utf-8"))
 
 
 class UrlParsingTests(unittest.TestCase):

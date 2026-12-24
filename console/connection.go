@@ -123,25 +123,7 @@ func (a *App) runtimeCard() {
 }
 
 func (a *App) serverCard() {
-	card(3, "服务地址", "云端服务端的公网地址；丢了会自动从云端找回", nil, func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
-			ui.TextInput(a.urlDraft).Placeholder("https://xxxx.gradio.live（留空点「找回」）").
-				OnSubmit(a.on(func() { a.setServerURL(a.urlDraft.Peek(), true) })).
-				Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(120)).Label("服务地址")
-			a.button("连接", button{do: func() {
-				if url := a.urlDraft.Peek(); strings.TrimSpace(url) == "" {
-					a.discover(true)
-				} else {
-					a.setServerURL(url, true)
-				}
-			}})
-			a.button("从云端找回", button{off: func() string {
-				if a.discovering {
-					return "正在从云端找回…"
-				}
-				return ""
-			}, do: func() { a.discover(true) }})
-		})
+	card(3, "云端服务", "装在那台机器上，负责加载模型和计时释放。连接断了会自动找回。", nil, func() {
 		state := func() (s.Color, string) {
 			switch {
 			case a.connected:
@@ -149,13 +131,22 @@ func (a *App) serverCard() {
 			case a.discovering:
 				return pal.Warning, "正在从云端找回…"
 			case a.serverURL == "":
-				return pal.Muted, "没有地址"
+				return pal.Muted, "没有实例"
 			}
 			return pal.Danger, fmt.Sprintf("连不上（已失败 %d 次）", a.failures)
 		}
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			a.statusDot(func() s.Color { col, _ := state(); return col }, 7, func() bool { return a.discovering })
-			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2).ContentTransition(crossfade)
+			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2, s.Grow(1)).ContentTransition(crossfade)
+			a.button("重新找回", button{off: func() string {
+				switch {
+				case a.discovering:
+					return "正在从云端找回…"
+				case a.acct.Active == 0 && !a.connected:
+					return "没有实例"
+				}
+				return ""
+			}, do: func() { a.discover(true) }}, s.Padding(4, 12), s.FontSize(12))
 		})
 		a.serverVersionRow()
 	})

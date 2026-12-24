@@ -16,13 +16,12 @@ LOG = "/content/colab_yoga_server.log"
 WAIT_SECONDS = 180
 
 # module -> pip package. Colab preinstalls most of these; only the missing ones are installed.
-# gradio is here for its share tunnel (frpc), not for any UI.
 DEPENDENCIES = {
     "fastapi": "fastapi",
     "uvicorn": "uvicorn",
     "pydantic": "pydantic",
     "requests": "requests",
-    "gradio": "gradio",
+    "httpx": "httpx",
 }
 
 
@@ -79,7 +78,7 @@ def main():
         return
 
     # Only one server may run (one idle watchdog). Never touch llama-server or the MCP
-    # forwarder: they must outlive a redeploy. frpc is the old server's gradio tunnel,
+    # forwarder: they must outlive a redeploy. frpc is the tunnel of a server from before 1.5,
     # orphaned when its python is killed.
     # A pre-rename EasyColab app.py (same :7860, its own watchdog) counts as an older server.
     killed = [subprocess.run(["pkill", "-f", "python.*/content/colab_yoga_server.py"]).returncode == 0,

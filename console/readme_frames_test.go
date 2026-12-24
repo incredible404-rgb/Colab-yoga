@@ -125,7 +125,6 @@ func demoApp(t *testing.T, connected, withCredits bool) *App {
 	a.tsURL.Set("https://chat.example.com")
 	a.mcpRoot.Set("~/workspace/demo")
 	a.serverURL = "https://demo.example.com"
-	a.urlDraft.Set(a.serverURL)
 	a.lastModel = "opal-32b-q8"
 	a.acct = Account{
 		Known:    true,

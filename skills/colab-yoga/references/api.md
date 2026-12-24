@@ -2,13 +2,13 @@
 
 This file is the single reference for the API (the repo's `docs/architecture.md` points here). It ships inside the skill folder and in the release zip under `skills\colab-yoga\references\`, so an agent can read it without the repo.
 
-The server runs on the Colab VM and is reached through its public tunnel URL. Get the URL from the `WAKE_URL:` line of `wake`, or from `discover_url` (`url`). All bodies and answers are JSON.
+The server runs on the Colab VM and is reached through Colab's own port proxy. `<py> <bridge> gateway` answers with its `url`, a `pass` for the proxy and how many seconds it holds (`expires_in`, about an hour). Both the pass and the token below are secrets: never print, log or paste them. All bodies and answers are JSON. While the console runs, its MCP server does all of this without either.
 
 ## Authentication
 
-Every call except `GET /health` needs `Authorization: Bearer <token>`. Without it, or with a wrong token, the answer is `401 {"detail": "unauthorized"}`. Full status includes console logs and task messages and is private.
+Every call needs `X-Colab-Runtime-Proxy-Token: <pass>` for the proxy, which answers `404` without it. Every call except `GET /health` also needs the server's token as `X-Colab-Yoga-Token: <token>` (the proxy drops `Authorization`; inside the VM `Authorization: Bearer <token>` works as well). Without it, or with a wrong token, the answer is `401 {"detail": "unauthorized"}`. Full status includes console logs and task messages and is private.
 
-The token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`, written by `wake` and refreshed by `discover_url`. A 401 with the token you have usually means the server was redeployed from elsewhere: run `discover_url`, re-read the file, retry once. Never print, log or paste the token. A loopback source is not exempt: the public tunnel's forwarder connects from 127.0.0.1.
+The token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`, written by `wake` and refreshed by `discover_url`. A 401 with the token you have usually means the server was redeployed from elsewhere: run `discover_url`, re-read the file, retry once. Never print, log or paste the token. A loopback source is not exempt.
 
 ## Endpoints
 
@@ -57,10 +57,9 @@ The GPU/RAM/disk telemetry and the `:8081` probe are cached for about 2 s, so po
 ## Example (PowerShell)
 
 ```powershell
-$base = "<WAKE_URL value>"
+$way  = & "<app>\runtime\python.exe" -s -X utf8 "<app>\bridge\colab_yoga_bridge.py" gateway | ConvertFrom-Json
 $tok  = (Get-Content "$env:LOCALAPPDATA\Colab-yoga\server_token.json" -Raw | ConvertFrom-Json).token
-Invoke-RestMethod "$base/health"                                     # minimal public health
-Invoke-RestMethod "$base/api/status" -Headers @{Authorization = "Bearer $tok"}
-Invoke-RestMethod "$base/api/touch" -Method Post -Body '{}' -ContentType 'application/json' `
-  -Headers @{Authorization = "Bearer $tok"}                           # needs the token
+$h    = @{'X-Colab-Runtime-Proxy-Token' = $way.pass; 'X-Colab-Yoga-Token' = $tok}
+Invoke-RestMethod "$($way.url)/api/status" -Headers $h
+Invoke-RestMethod "$($way.url)/api/touch" -Method Post -Body '{}' -ContentType 'application/json' -Headers $h
 ```

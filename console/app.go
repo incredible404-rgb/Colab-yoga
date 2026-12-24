@@ -151,7 +151,6 @@ type App struct {
 	idleWarned        bool
 	lastDiscover      time.Time
 	lastKeeperSpawn   time.Time
-	urlDraft          *ui.Signal[string]
 	askRelease        *ui.Signal[bool]
 	askSwitch         *ui.Signal[bool]
 	askUnload         *ui.Signal[bool]
@@ -182,7 +181,7 @@ func newApp(p Paths) *App {
 	a := &App{paths: p, set: &Settings{path: p.Settings}, server: newServer(p.Token), bridge: &Bridge{p: p},
 		page: "dashboard", now: time.Now, rev: ui.NewSignal(0), clocks: make(map[int]func() bool), navWidth: ui.NewSignal(float32(280)),
 		tsURL: ui.NewSignal(""), mcpRoot: ui.NewSignal(""), agentMay: ui.NewSignal(false), agents: agentShelf{open: ui.NewSignal(false)},
-		urlDraft: ui.NewSignal(""), authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
+		authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
 		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel(),
 		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false)}
@@ -195,6 +194,7 @@ func newApp(p Paths) *App {
 	may, _ := m["agentsMayWakeAndRelease"].(bool)
 	a.agentMay.Set(may)
 	a.gate = newGateway(a.bridge.findUpstream, a.server.token, func() { a.apply(func() { a.noteAuth(errUnauthorized) }) })
+	a.server.http.Transport = controlVia{a.gate}
 	a.gpu = str(m, "wakeGPUChoiceV2", "G4")
 	a.idleMin = int(num(m, "idleTimeoutMinutes", 30))
 	if !slices.Contains(idleChoices, a.idleMin) {
@@ -215,7 +215,6 @@ func newApp(p Paths) *App {
 	a.pinnedModels = readStringSet(m, "pinnedModels")
 	a.groupOrder = readGroupOrder(m, "groupOrder")
 	a.modelOrder = readStringList(m, "modelOrder")
-	a.urlDraft.Set(a.serverURL)
 	a.keeper = readKeeper(p.Keeper)
 	a.ledger = readLedger(p.Ledger)
 	a.acceptHistory(a.historyFile.check(p.History))
@@ -835,7 +834,6 @@ func (a *App) setServerURL(u string, byUser bool) {
 	a.serverURL, a.failures = u, 0
 	a.gate.forget()
 	a.statusJob = nil
-	a.urlDraft.Set(u)
 	if u == "" {
 		a.connected = false
 	}

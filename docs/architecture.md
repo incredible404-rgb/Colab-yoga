@@ -116,9 +116,11 @@ Google's proxy hands on a stream 4 KiB at a time. After each event the server th
 event stream comment of that size, which pushes it out at once, and the console takes the comments
 out. Every answer of the server carries `X-Colab-Yoga: <version>`; one without it is the proxy's
 own, meaning the machine is gone. Measured on 2026-12-24 with a T4: 73 ms a round trip, 5 ms
-between tokens at 208 a second, 320 s without a byte and a 10-minute stream uncut. The gradio
-tunnel that carries the control calls ends a stream after 60 s of silence, so conversations never
-use it.
+between tokens at 208 a second, 320 s without a byte and a 10-minute stream uncut. (The gradio
+share tunnel used before ended a stream after 60 s of silence.)
+
+The console's own calls (`/api/…`) take the same way (`controlVia`). A server from before 1.5 names
+a tunnel of its own, and is asked there directly until it is redeployed.
 
 The address answers only to its own name (against DNS rebinding) and refuses pages of other sites
 by their `Origin`; pages this PC serves and apps' own schemes are let in with CORS headers.
@@ -164,8 +166,9 @@ run with the current user permissions; cwd is not a sandbox and Pi session polic
 
 ### Control token
 
-The server is reachable from the internet through its gradio.live tunnel, so its control calls
-need `Authorization: Bearer <token>`. `wake` makes a random token (`secrets.token_urlsafe(32)`),
+Colab's port proxy lets in whoever holds a pass for the runtime, which any program signed in to the
+account can get, so the control calls also need the server's own token, as `X-Colab-Yoga-Token:
+<token>` or `Authorization: Bearer <token>` (the proxy drops the latter). `wake` makes a random token (`secrets.token_urlsafe(32)`),
 uploads it to `/content/colab_yoga_token.new` through the Contents API (not through code sent to the
 kernel, whose history is kept), has the boot code move it to `/content/colab_yoga_token` right before
 the server starts, and back out when the older server turns out to run on, and stores it in
@@ -175,8 +178,8 @@ same place it reads the URL) and stores it locally without printing it. The toke
 in the log, in the status, or in the `COLAB_YOGA_URL` line, and the console and bridge send it
 on every full-status and control call. Only `GET /health` is public: it returns liveness,
 idle countdown, download/load flags and whether an LLM is online, without logs, model names,
-telemetry or task messages. There is no exemption for requests from 127.0.0.1: the
-tunnel's forwarder connects from there, so a loopback source proves nothing (the keeper only
+telemetry or task messages. There is no exemption for requests from 127.0.0.1:
+whatever runs on the VM comes from there (the keeper only
 reads `/health` inside the VM). A server from before the token ignores the header, so a
 console that sends one keeps working against it. The token stops the URL alone from being
 enough; it is not a defence against the tunnel operator, who relays the traffic.
@@ -201,9 +204,10 @@ enough; it is not a defence against the tunnel operator, who relays the traffic.
   has to download, and deletes the least recently used first; their copies on the RAM disk always go.
   Files a cancelled download left unfinished are deleted before the boot script can take them for
   whole.
-- The server listens on `0.0.0.0:7860` and, once its public tunnel is up, prints one line
-  `COLAB_YOGA_URL=https://…` to its log. Wake, discover and the keeper find the URL by that line.
-- A failed `wake` (upload, boot, tunnel) gives back an instance that this very call
+- The server listens on `0.0.0.0:7860` (Colab's proxy comes from outside the VM) and, once that
+  answers, logs one line `COLAB_YOGA_URL=https://runtime.colab`. Wake, discover and the keeper find
+  it by that line, and the bridge puts the runtime's own address in place of it (`_address`).
+- A failed `wake` (upload, boot) gives back an instance that this very call
   allocated, then prints `WAKE_ERROR:` and exits 1; a reused instance is left running. A
   successful one exits 0 after `WAKE_URL:`. The console takes the outcome from those two
   line prefixes and does not notify twice for the exit code.

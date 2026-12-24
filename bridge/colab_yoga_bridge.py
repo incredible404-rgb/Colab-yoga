@@ -1046,6 +1046,17 @@ def _keep_alive() -> None:
         print("WAKE_LOG: 已启动后台保活（独立进程，关掉这个命令也不会中断）", flush=True)
 
 
+SERVER_PORT = 7860  # the server's on the VM
+RUNTIME_ADDRESS = "https://runtime.colab"
+
+
+def _address(sess, url):
+    """The address of sess's server, for what its log calls url. A server says RUNTIME_ADDRESS: it is
+    behind Colab's own proxy, at the host its Jupyter has with another port. One from before 1.5 names
+    a tunnel."""
+    return re.sub(r"^https://\d+-", f"https://{SERVER_PORT}-", sess.url) if url == RUNTIME_ADDRESS else url
+
+
 def _on_wake_url(token: str, line: str = "") -> None:
     """The server is up. Before the URL line reaches the console or an agent: store the
     token it needs for POST calls, and make sure a keeper is keeping the runtime alive (the
@@ -1307,7 +1318,8 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                             continue
                         if line.startswith("WAKE_URL:"):
                             got_url = True
-                            _on_wake_url(api_token, line)
+                            url = line[len("WAKE_URL:"):].strip()
+                            _on_wake_url(api_token, "WAKE_URL:" + _address(target_session, url))
                             continue
                         print(line, flush=True)
                 elif out.get("output_type") == "error":
@@ -1447,7 +1459,7 @@ def cmd_discover_url():
                 token_saved = True
             except Exception:
                 pass
-        found.update(ok=True, active_assignments=len(assignments), accelerator=s.accelerator,
+        found.update(ok=True, url=_address(s, found.get("url")), active_assignments=len(assignments), accelerator=s.accelerator,
                      token_saved=token_saved)
         print(json.dumps(found))
     except Exception as e:
@@ -2066,7 +2078,7 @@ def _revive_server(sess) -> str:
     for out in _exec_on_session(sess, code, timeout=300):
         for line in str(out.get("text") or "").splitlines():
             if line.startswith("WAKE_URL:"):
-                return line[len("WAKE_URL:"):].strip()
+                return _address(sess, line[len("WAKE_URL:"):].strip())
     return ""
 
 
@@ -2304,7 +2316,7 @@ def cmd_keeper():
                 if time.time() - revived_at > 3600:
                     revives = 0
                 vm_said = vm
-                st.update(server_url=vm.get("url"), idle_remaining=vm.get("idle_remaining"),
+                st.update(server_url=_address(sess, vm.get("url")), idle_remaining=vm.get("idle_remaining"),
                           llm_online=vm.get("llm_online"))
             try:  # again: a beat can take a while, and a choice made meanwhile is the one to follow
                 choice, unreadable = keep_file.of(sess.endpoint), ""
@@ -2859,9 +2871,6 @@ def cmd_push_runners() -> dict:
     except Exception as e:
         return {"ok": False, "error": f"上传中断（{type(e).__name__}）。"}
     return {"ok": True, "state": "sent", "runners_sha": sha}
-
-
-SERVER_PORT = 7860  # the server's on the VM
 
 
 def cmd_gateway() -> dict:
