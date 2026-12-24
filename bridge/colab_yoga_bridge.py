@@ -549,7 +549,53 @@ def cmd_auth_status():
         }))
 
 
+def _release(endpoint: str) -> bool:
+    """Give a machine back; whether Colab confirmed it."""
+    try:
+        state.client.unassign(endpoint)
+    except Exception:
+        return False
+    _note(books.claim, "released", time.time(), endpoint, released=True)
+    return True
+
+
+def _release_all(endpoints: list) -> int:
+    """Give these machines back at the same time, so that one that hangs does not hold up another,
+    and those that failed once more. Returns how many went."""
+    left = list(dict.fromkeys(endpoints))
+    total = len(left)
+    for pause in (0, 1.0):
+        if left:
+            time.sleep(pause)
+            done = _run_together(*(partial(_release, e) for e in left))
+            left = [e for e, (ok, gone) in zip(left, done) if not (ok and gone)]
+    return total - len(left)
+
+
+def _stop_cli_keepers() -> None:
+    """End the keep-alive daemons of colab-gpu-llm-service."""
+    import glob
+
+    for ka_file in glob.glob(os.path.join(os.path.expanduser("~/.config/colab-cli"), "keepalive-*.json")):
+        try:
+            with open(ka_file, "r", encoding="utf-8") as kf:
+                ka_pid = int(json.load(kf).get("pid") or 0)
+            if ka_pid > 0:
+                if sys.platform == "win32":
+                    subprocess.run(["taskkill", "/F", "/PID", str(ka_pid)], capture_output=True, **_NO_WINDOW)
+                else:
+                    os.kill(ka_pid, 9)
+        except Exception:
+            pass
+        try:
+            os.remove(ka_file)
+        except OSError:
+            pass
+
+
 def cmd_stop_all():
+    # Before the first request: whoever sees the machine gone from here on finds out why.
+    _note(books.claim, "released", time.time(), wait=0.5)
     try:
         logged_in = _has_valid_token()
     except AuthUnavailableError as err:
@@ -561,56 +607,21 @@ def cmd_stop_all():
 
     try:
         local_sessions, assignments = state.sync_sessions()
-        stopped_count = 0
-        for s in list(local_sessions.values()):
-            try:
-                rt = ColabRuntime(s.url, s.token, kernel_id=s.kernel_id)
-                rt.stop(shutdown_kernel=True)
-            except Exception:
-                pass
-            try:
-                state.client.unassign(s.endpoint)
-                stopped_count += 1
-            except Exception:
-                pass
+        sessions = list(local_sessions.values())
+        stopped_count = _release_all([s.endpoint for s in sessions] + [a.endpoint for a in assignments])
+        for s in sessions:
             state.store.remove(s.name)
-
-        for a in assignments:
-            try:
-                state.client.unassign(a.endpoint)
-                stopped_count += 1
-            except Exception:
-                pass
 
         stop_keeper()
         guard_remove()
         clear_server_token()
+        _stop_cli_keepers()
 
-        try:
-            import glob
-            import subprocess
-            cli_dir = os.path.expanduser("~/.config/colab-cli")
-            for ka_file in glob.glob(os.path.join(cli_dir, "keepalive-*.json")):
-                try:
-                    with open(ka_file, "r", encoding="utf-8") as kf:
-                        ka_pid = int(json.load(kf).get("pid") or 0)
-                    if ka_pid > 0:
-                        if sys.platform == "win32":
-                            subprocess.run(["taskkill", "/F", "/PID", str(ka_pid)], capture_output=True, **_NO_WINDOW)
-                        else:
-                            os.kill(ka_pid, 9)
-                except Exception:
-                    pass
-                try:
-                    os.remove(ka_file)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-        stop_local_mcp_if_unused()
+        asked = time.time()
         info = state.client.get_consumption_user_info()
-        ledger_record(info.paid_compute_units_balance, info.assignments_count, info.consumption_rate_hourly)
+        ledger_record(info.paid_compute_units_balance, info.assignments_count, info.consumption_rate_hourly, now=asked)
+        if int(info.assignments_count) <= 0:  # another manager may still have one
+            stop_local_mcp()
         print(json.dumps({
             "ok": True,
             "stopped_count": stopped_count,
