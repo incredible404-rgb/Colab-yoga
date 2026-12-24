@@ -146,6 +146,7 @@ func (a *App) billCard() ui.Element {
 			})
 			a.metric("本次已花", 20, a.timed(a.spentReading))
 		})
+		a.usageBlock()
 		a.creditsBlock()
 		a.idleBlock()
 		ui.Row().Style(s.Gap(8)).Children(func() {

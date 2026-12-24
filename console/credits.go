@@ -119,6 +119,9 @@ func (a *App) creditText() (first, pace string) {
 		return first, ""
 	}
 	pace = fmt.Sprintf("想在到期前全部用完，平均每天要用 %.0f CU", math.Ceil(perDay))
+	if len(a.history.sessions) > 0 && !a.history.since.After(now.Add(-historyWeek)) {
+		pace += fmt.Sprintf("（近 7 天平均 %.0f CU）", a.week(now).spent/7)
+	}
 	if burn, _, _ := a.burnRate(now); burn > 0 {
 		if hours := perDay / burn; hours <= 24 {
 			pace += fmt.Sprintf("，按当前速率 %.1f 小时", hours)

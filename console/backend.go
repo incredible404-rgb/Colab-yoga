@@ -40,6 +40,7 @@ type Paths struct {
 	Keep      string // how long each machine is kept (keep.go)
 	Reminders string // what the keeper has to say
 	Ledger    string // the official balance as the keeper samples it (colab_yoga_bridge.py ledger_observe)
+	History   string // past sessions, written only by the bridge
 	Token     string // the server's control token, written by the bridge (wake, discover_url)
 	Hotswap   string // one-shot non-secret UI state passed across a console hot-swap
 	// Runner scripts with real keys, exported by colab-gpu-llm-service's colab_kernel.py.
@@ -128,6 +129,7 @@ func pathsForOS(goos, local, appDir string) Paths {
 		Keep:      filepath.Join(cfg, "keep.json"),
 		Reminders: filepath.Join(cfg, "reminders.json"),
 		Ledger:    filepath.Join(cfg, "ledger.json"),
+		History:   filepath.Join(cfg, "history.json"),
 		Token:     filepath.Join(cfg, "server_token.json"),
 		Hotswap:   filepath.Join(cfg, "hotswap.json"),
 		Runners:   runnersCandidates(local, appDir, cfg),
@@ -302,28 +304,29 @@ type LLMServer struct {
 }
 
 type Status struct {
-	ServerVersion  string     `json:"server_version"`
-	RunnersSHA     string     `json:"runners_sha"`
-	GPUName        string     `json:"gpu_name"`
-	VRAMUsed       float64    `json:"vram_used_gb"`
-	VRAMTotal      float64    `json:"vram_total_gb"`
-	RAMUsed        float64    `json:"ram_used_gb"`
-	RAMTotal       float64    `json:"ram_total_gb"`
-	DiskUsed       float64    `json:"disk_used_gb"`
-	DiskTotal      float64    `json:"disk_total_gb"`
-	Uptime         float64    `json:"uptime_seconds"`
-	SessionCU      float64    `json:"session_cu_used"`
-	Burn           float64    `json:"cu_burn_rate_per_hour"`
-	IdleTimeoutMin float64    `json:"idle_timeout_minutes"`
-	IdleRemaining  float64    `json:"idle_remaining_seconds"`
-	LoadedIDs      []string   `json:"loaded_model_ids"`
-	IsDownloading  bool       `json:"is_downloading"`
-	IsLoading      bool       `json:"is_loading_vram"`
-	TaskProgress   float64    `json:"task_progress"`
-	TaskMessage    string     `json:"task_message"`
-	Console        []string   `json:"console_lines"`
-	LLM            *LLMServer `json:"llm_server"`
-	ContextLength  float64    `json:"context_length"`
+	Use            *usageSeconds `json:"use,omitempty"`
+	ServerVersion  string        `json:"server_version"`
+	RunnersSHA     string        `json:"runners_sha"`
+	GPUName        string        `json:"gpu_name"`
+	VRAMUsed       float64       `json:"vram_used_gb"`
+	VRAMTotal      float64       `json:"vram_total_gb"`
+	RAMUsed        float64       `json:"ram_used_gb"`
+	RAMTotal       float64       `json:"ram_total_gb"`
+	DiskUsed       float64       `json:"disk_used_gb"`
+	DiskTotal      float64       `json:"disk_total_gb"`
+	Uptime         float64       `json:"uptime_seconds"`
+	SessionCU      float64       `json:"session_cu_used"`
+	Burn           float64       `json:"cu_burn_rate_per_hour"`
+	IdleTimeoutMin float64       `json:"idle_timeout_minutes"`
+	IdleRemaining  float64       `json:"idle_remaining_seconds"`
+	LoadedIDs      []string      `json:"loaded_model_ids"`
+	IsDownloading  bool          `json:"is_downloading"`
+	IsLoading      bool          `json:"is_loading_vram"`
+	TaskProgress   float64       `json:"task_progress"`
+	TaskMessage    string        `json:"task_message"`
+	Console        []string      `json:"console_lines"`
+	LLM            *LLMServer    `json:"llm_server"`
+	ContextLength  float64       `json:"context_length"`
 }
 
 // errUnauthorized is a 401 from the server: the control token is missing or belongs to an

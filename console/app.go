@@ -91,6 +91,8 @@ type App struct {
 	acct              Account
 	acctAt            time.Time
 	ledger            Ledger
+	history           usageHistory
+	historyFile       historyReader
 	access            Access
 	accessEpoch       uint64
 	keeper            Keeper
@@ -205,6 +207,7 @@ func newApp(p Paths) *App {
 	a.urlDraft.Set(a.serverURL)
 	a.keeper = readKeeper(p.Keeper)
 	a.ledger = readLedger(p.Ledger)
+	a.acceptHistory(a.historyFile.check(p.History))
 	a.loadHotswap()
 	return a
 }
@@ -323,7 +326,11 @@ func (a *App) run() {
 	for tick := 1; ; tick++ {
 		<-t.C
 		ledger := readLedger(a.paths.Ledger)
-		a.applyIf(func() bool { return a.step(tick, ledger) })
+		history := a.historyFile.check(a.paths.History)
+		a.applyIf(func() bool {
+			changed := a.acceptHistory(history)
+			return a.step(tick, ledger) || changed
+		})
 	}
 }
 
