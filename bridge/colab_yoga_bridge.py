@@ -626,7 +626,8 @@ def cmd_stop_all():
             "paid_balance": round(float(info.paid_compute_units_balance), 2),
             "burn_rate_hourly": round(float(info.consumption_rate_hourly), 2),
             "active_assignments": int(info.assignments_count),
-            "message": f"🛑 已彻底释放全部云端实例！当前计费速率: {info.consumption_rate_hourly:.2f} CU/小时",
+            "message": (f"⚠️ 还有 {int(info.assignments_count)} 台云端实例没有释放，仍在计费！" if int(info.assignments_count) > 0
+                        else "🛑 已彻底释放全部云端实例！") + f"当前计费速率: {info.consumption_rate_hourly:.2f} CU/小时",
         }))
     except Exception as e:
         print(json.dumps({"ok": False, "error": str(e)}))
