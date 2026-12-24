@@ -126,9 +126,10 @@ run with the current user permissions; cwd is not a sandbox and Pi session polic
 
 The server is reachable from the internet through its gradio.live tunnel, so its control calls
 need `Authorization: Bearer <token>`. `wake` makes a random token (`secrets.token_urlsafe(32)`),
-uploads it to `/content/colab_yoga_token` through the Contents API (not through code sent to the
-kernel, whose history is kept) and stores it in `%LOCALAPPDATA%\Colab-yoga\server_token.json`
-before it prints `WAKE_URL:`. The server reads `COLAB_YOGA_TOKEN`, else that file; with neither
+uploads it to `/content/colab_yoga_token.new` through the Contents API (not through code sent to the
+kernel, whose history is kept), has the boot code move it to `/content/colab_yoga_token` right before
+the server starts, and back out when the older server turns out to run on, and stores it in
+`%LOCALAPPDATA%\Colab-yoga\server_token.json` before it prints `WAKE_URL:`. The server reads `COLAB_YOGA_TOKEN`, else that file; with neither
 it makes one and writes the file itself. `discover_url` reads the file back from the VM (the
 same place it reads the URL) and stores it locally without printing it. The token never appears
 in the log, in the status, or in the `COLAB_YOGA_URL` line, and the console and bridge send it
