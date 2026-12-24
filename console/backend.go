@@ -333,6 +333,24 @@ type Status struct {
 // earlier deployment. discover_url fetches the current one from the VM.
 var errUnauthorized = errors.New("HTTP 401")
 
+// A rejected load can explain what is still stopping. Keep this user-facing
+// text separate from transport errors and retain the token-recovery signal.
+type loadFailure struct {
+	code    int
+	message string
+}
+
+func (e *loadFailure) Error() string {
+	if e.message != "" {
+		return e.message
+	}
+	return fmt.Sprintf("HTTP %d", e.code)
+}
+
+func (e *loadFailure) Is(target error) bool {
+	return e.code == http.StatusUnauthorized && target == errUnauthorized
+}
+
 // Server talks to the Colab-yoga server's HTTP API. Full status and control calls
 // need the Bearer token the bridge stored in tokenPath (wake, discover_url).
 type Server struct {
@@ -369,6 +387,16 @@ func (s *Server) do(req *http.Request) (*Status, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/api/load_model") {
+		failure := &loadFailure{code: resp.StatusCode}
+		var problem struct {
+			Message string `json:"message"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&problem) == nil {
+			failure.message = strings.TrimSpace(problem.Message)
+		}
+		return nil, failure
+	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, errUnauthorized
 	}
@@ -821,6 +849,9 @@ func probeLlama(base string) LlamaProbe {
 }
 
 func shortErr(err error) string {
+	if load, ok := err.(*loadFailure); ok {
+		return load.Error()
+	}
 	s := err.Error()
 	switch {
 	case strings.Contains(s, "connection reset"), strings.Contains(s, "forcibly closed"):
