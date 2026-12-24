@@ -231,10 +231,10 @@ func (a *App) recentSessions() []pastSession {
 
 func (a *App) historyPanel() {
 	size := ui.Current().Size()
-	ui.Column().Style(s.Width(360), s.Padding(16), s.Gap(12)).Children(func() {
-		title("往次用量", 18)
-		words(a.timed(a.weekText), 13, pal.Text2, s.Pretty(true), s.FontFeatures("tnum"))
-		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(500, size.Get().Height-190) }), s.Width(s.Fill)).Children(func() {
+	ui.Column().Style(s.Width(360), s.Padding(16, 0), s.Gap(12)).Children(func() {
+		title("往次用量", 18, s.Margin(0, 16))
+		words(a.timed(a.weekText), 13, pal.Text2, s.Pretty(true), s.FontFeatures("tnum"), s.Margin(0, 16))
+		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(500, size.Get().Height-190) }), s.Width(s.Fill), s.Padding(0, 16)).Children(func() {
 			ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 				ui.For(a.follow(a.recentSessions), func(p pastSession) time.Time { return p.start }, func(p pastSession) {
 					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -251,6 +251,6 @@ func (a *App) historyPanel() {
 				})
 			})
 		})
-		words("从装上 1.0 起记录，只存在这台电脑。", 12, pal.Text3, s.Pretty(true))
+		words("从装上 1.0 起记录，只存在这台电脑。", 12, pal.Text3, s.Pretty(true), s.Margin(0, 16))
 	})
 }

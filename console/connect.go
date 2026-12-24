@@ -228,7 +228,7 @@ func (a *App) openCodeConfig() string {
 func (a *App) agentsDialog() {
 	small := s.Of(s.Padding(4, 12), s.FontSize(12))
 	row := func(name, note string, buttons func()) {
-		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(9, 0), hairline, themeMotion).Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(7, 0), hairline, themeMotion).Children(func() {
 			ui.Column().Style(s.Gap(2), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
 				words(name, 13, pal.Text, s.FontWeight(600), s.NoWrap(true))
 				if note != "" {
@@ -251,7 +251,7 @@ func (a *App) agentsDialog() {
 		})
 	}
 	ui.Dialog(a.agents.open, func(panel ui.Element) {
-		panel.Style(s.Width(600), s.Padding(22), s.Gap(20))
+		panel.Style(s.Width(600), s.Padding(22, 0), s.Gap(20)) // the sides are its children's: the scrollbar runs in that of the list
 		links := a.agentLinks()
 		has := func(id string) func() bool {
 			return a.follow(func() bool { return slices.Contains(a.agents.found, id) })
@@ -286,12 +286,12 @@ func (a *App) agentsDialog() {
 				return "运行 " + strings.ToLower(strings.Fields(l.agent)[0]) + " " + strings.Join(args, " ")
 			}, do: func() { a.linkAgent(l, !linked()) }}, small)
 		}
-		ui.Column().Style(s.Gap(6)).Children(func() {
+		ui.Column().Style(s.Gap(6), s.Padding(0, 22)).Children(func() {
 			title("接到你的 agent", 22)
 			words("在这台电脑上用。Colab-yoga 要开着，收在托盘里也行。", 13, pal.Text2, s.Pretty(true))
 		})
 		size := ui.Current().Size()
-		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(640, size.Get().Height-240) }), s.Width(s.Fill), s.Gap(20)).Children(func() {
+		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(720, size.Get().Height-240) }), s.Width(s.Fill), s.Padding(0, 22), s.Gap(20)).Children(func() {
 			section("用云端的模型", "地址和模型名固定，换机器、换模型都不用改。", func() {
 				ui.Show(has("claude"), func() {
 					row("Claude Code", "先加载模型，再粘贴到新终端运行。那个终端里的 Claude Code 会改用 Colab 上的模型，关掉就恢复。", func() {
@@ -322,9 +322,9 @@ func (a *App) agentsDialog() {
 			})
 		})
 		ui.Show(a.follow(func() bool { return a.agents.err != "" }), func() {
-			words(a.follow(func() string { return a.agents.err }), 12, pal.Danger, s.Pretty(true))
+			words(a.follow(func() string { return a.agents.err }), 12, pal.Danger, s.Pretty(true), s.Margin(0, 22))
 		})
-		ui.Row().Style(s.Justify(s.End), s.Padding(14, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border)).Children(func() {
+		ui.Row().Style(s.Justify(s.End), s.Margin(0, 22), s.Padding(14, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border)).Children(func() {
 			a.button("完成", button{look: is(ink), do: func() { a.agents.open.Set(false) }})
 		})
 	})

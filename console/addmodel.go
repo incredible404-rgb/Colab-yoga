@@ -453,7 +453,7 @@ func (a *App) variantList() {
 				s.Grow(1), s.Shrink(1), s.MinWidth(40))
 			words("按 G4 的 96 GB 显存算", 12, pal.Text3, s.NoWrap(true))
 		})
-		ui.ScrollView().Style(s.MaxHeight(260), s.Padding(4), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
+		ui.ScrollView().Style(s.MaxHeight(260), s.Padding(4, 14, 4, 4), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 			ui.For(a.follow(func() []variant { return add.variants }), func(v variant) string { return v.ID }, a.variantRow)
 		})
 	})
@@ -499,7 +499,7 @@ func (a *App) working() string {
 // libraryList is the models as the rail groups them, each with its way off the list, and
 // below them the removed ones that can be put back.
 func (a *App) libraryList() {
-	ui.ScrollView().Style(s.MaxHeight(300), s.Padding(4, 12), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
+	ui.ScrollView().Style(s.MaxHeight(300), s.Padding(4, 14, 4, 12), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
 			words("清单是空的。", 13, pal.Text3, s.Margin(8, 0))
 		})
