@@ -32,15 +32,15 @@ func TestHotswapRoundTripIsOneShotAndDropsLogsAndSecrets(t *testing.T) {
 	if b.page != "connection" || !b.logsOpen || !b.connected || b.status == nil || b.status.GPUName != a.status.GPUName {
 		t.Fatalf("hydrated state mismatch: page=%q logs=%v connected=%v status=%+v", b.page, b.logsOpen, b.connected, b.status)
 	}
-	if !b.acct.Known || b.acct.Balance != a.acct.Balance || len(b.hist[0]) != len(a.hist[0]) {
-		t.Errorf("hydrated account/hist mismatch: acct=%+v hist=%d", b.acct, len(b.hist[0]))
+	if !b.acct.Known || b.acct.Balance != a.acct.Balance {
+		t.Errorf("hydrated account mismatch: %+v", b.acct)
 	}
 
 	// A subsequent cold launch has no snapshot left and starts clean.
 	c := newApp(a.paths)
-	if c.connected || c.acct.Known || c.page != "dashboard" || len(c.hist[0]) != 0 {
-		t.Errorf("cold launch after one-shot must start clean: connected=%v known=%v page=%q hist=%d",
-			c.connected, c.acct.Known, c.page, len(c.hist[0]))
+	if c.connected || c.acct.Known || c.page != "dashboard" {
+		t.Errorf("cold launch after one-shot must start clean: connected=%v known=%v page=%q",
+			c.connected, c.acct.Known, c.page)
 	}
 }
 

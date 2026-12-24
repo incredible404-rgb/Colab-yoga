@@ -222,21 +222,6 @@ func demoApp(t *testing.T, connected, withCredits bool) *App {
 		},
 	}
 	a.applyStatus(st)
-	// Populate natural sparkline curves ending at the current readings.
-	a.hist[0], a.hist[1], a.hist[2] = nil, nil, nil
-	for i := range 40 {
-		f := float64(i) / 39
-		vram := 49.0 + 3.4*f + 1.8*math.Sin(float64(i)*0.35)
-		ram := 62.5 + 5.4*f + 2.1*math.Cos(float64(i)*0.28)
-		disk := 47.2 + 0.9*f
-		if i == 39 {
-			vram, ram, disk = st.VRAMUsed, st.RAMUsed, st.DiskUsed
-		}
-		a.hist[0] = append(a.hist[0], vram/st.VRAMTotal)
-		a.hist[1] = append(a.hist[1], ram/st.RAMTotal)
-		a.hist[2] = append(a.hist[2], disk/st.DiskTotal)
-	}
-	a.histAt = now.Add(-3 * time.Second)
 	up := true
 	a.access = Access{
 		At:     now,
@@ -292,7 +277,6 @@ func newRecorder(t *testing.T, a *App, w, h int, scale float32, fps int, dir str
 	// Re-anchor timestamps to r.clock so Tester's pt.Now() and a.now() match exactly.
 	if a.connected && a.status != nil {
 		a.statusAt = r.clock
-		a.histAt = r.clock.Add(-3 * time.Second)
 	}
 	if a.ledger.Session != nil {
 		a.ledger.CheckedAt = r.clock.Add(-10 * time.Second)

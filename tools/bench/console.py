@@ -8,6 +8,7 @@ less than 30 minutes idle, 31 means new input. Repeat the same command to
 resume from FILE.partial. No global mouse/keyboard events are generated.
 --focus runs only the idle phases of a window that has the keyboard, loses it to
 another window, is minimized and is closed to the tray, on the private desktop.
+--vary has the readings differ in every report, which the default fixture holds still.
 Use --rounding-edge to reproduce the original 3220 s fixture. Prefer the
 default for idle: its static uptime never repeatedly crosses a billing digit.
 """
@@ -212,6 +213,12 @@ def build(src, home, env):
        "-ldflags", flags, "-o", str(home / "YogaBench.exe"), ".", cwd=src, env=env)
 
 
+def vary(status, n):
+    """Another reading of each resource, as a machine at work gives."""
+    return json.dumps(json.loads(status) | dict(vram_used_gb=17 + n * 7 % 50 / 10, ram_used_gb=8 + n * 3 % 40 / 10,
+                                                disk_used_gb=60 + n % 90 / 10)).encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -226,6 +233,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/status" and self.headers.get("Authorization") != "Bearer fixture":
             return self.send_error(401)
+        if self.path == "/api/status" and self.server.vary:
+            self.server.vary += 1
+            self.server.responses[self.path] = vary(self.server.responses[self.path], self.server.vary)
         body = self.server.responses.get(self.path)
         if body is None:
             return self.send_error(404)
@@ -462,6 +472,7 @@ def measure(args):
     with tempfile.TemporaryDirectory(prefix="yoga-console-") as folder, separate_desktop() as (desk, name), \
             ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         home = Path(folder)
+        server.vary = int(args.vary)
         server.uptime = 3220 if args.rounding_edge else 3230
         env = dict(isolated_env(home), BENCH_PORT=str(server.server_port))
         src = instrument(home, env)
@@ -473,8 +484,7 @@ def measure(args):
             if args.foreground:
                 return foreground(home, env, server, args.out, guard)
             if args.focus:
-                return [r for mode in ("online.focus", "loading.focus")
-                        for r in segment(home, env, server, name, mode, 60)]
+                return segment(home, env, server, name, "online.focus", 60)
             out = []
             for mode, n in [("cold", 11), ("interaction", 10), ("poll", 11),
                             ("offline", 60), ("online", 60), ("loading", 60)]:
@@ -491,6 +501,7 @@ def arguments(ap):
                     help="replay a static uptime that rolls the estimated bill every 2.5 s")
     ap.add_argument("--focus", action="store_true",
                     help="only a visible idle window in front, behind another one, minimized and in the tray")
+    ap.add_argument("--vary", action="store_true", help="every report reads another VRAM, memory and disk use")
     ap.add_argument("--foreground", action="store_true",
                     help="only active desktop gestures and visible idle; 30 min idle required, input aborts")
 

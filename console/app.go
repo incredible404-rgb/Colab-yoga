@@ -113,10 +113,6 @@ type App struct {
 	askQuit           *ui.Signal[bool]
 	leaveAfterRelease bool // chosen on the way out
 	left              bool // the console was told to quit (tests read it)
-	hist              [3][]float64
-	histAt            time.Time // when the last samples came, for the charts to slide them in
-	histSettled       time.Time // the histAt whose samples the charts draw in their place, with no slide
-	plotVisible       [3]bool
 	logs              []string
 	serverLog         []string
 	logsOpen          bool
@@ -322,10 +318,6 @@ func (a *App) say(msg string, undo func()) {
 
 const statusInterval = 2500 * time.Millisecond
 
-// A load is polled every second. The charts keep their own pace, which is what they say they show;
-// samples as fast as that would also have them slide without a rest.
-const sampleEvery = 2 * time.Second
-
 func (a *App) run() {
 	a.onMain(func() {
 		a.requestStatus()
@@ -458,7 +450,7 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			}
 			return discovering != a.discovering || !a.connected && a.page == "connection"
 		}
-		prev, switching, wakeErr, sampled := a.status, a.switching, a.wakeErr, a.histAt
+		prev, switching, wakeErr := a.status, a.switching, a.wakeErr
 		alert, warned := a.logsAlert, a.idleWarned
 		was := a.connected
 		a.applyStatus(st)
@@ -466,14 +458,14 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			a.logf("已连接云端 %s", st.GPUName)
 			return true
 		}
-		// Even identical reports advance the history and re-anchor the clocks.
+		// Even identical reports re-anchor the clocks.
 		return switching != a.switching || wakeErr != a.wakeErr || alert != a.logsAlert || !warned && a.idleWarned ||
-			a.reportNeedsFrame(prev, sampled)
+			a.reportNeedsFrame(prev)
 	})
 }
 
-func (a *App) reportNeedsFrame(prev *Status, sampled time.Time) bool {
-	if prev == nil || sampled != a.histAt && slices.Contains(a.plotVisible[:], true) {
+func (a *App) reportNeedsFrame(prev *Status) bool {
+	if prev == nil {
 		return true
 	}
 	// Poll and second hand have different phases. Re-anchor immediately,
@@ -498,21 +490,6 @@ func (a *App) applyStatus(st *Status) {
 	a.statusAt = a.now()
 	a.wakeErr = ""
 	a.syncList()
-	since := a.statusAt.Sub(a.histAt)
-	early := since >= 0 && since < sampleEvery
-	push := func(i int, used, total float64) {
-		if total <= 0 || early {
-			return
-		}
-		a.histAt = a.statusAt
-		a.hist[i] = append(a.hist[i], used/total)
-		if len(a.hist[i]) > histLen {
-			a.hist[i] = a.hist[i][len(a.hist[i])-histLen:]
-		}
-	}
-	push(0, st.VRAMUsed, st.VRAMTotal)
-	push(1, st.RAMUsed, st.RAMTotal)
-	push(2, st.DiskUsed, st.DiskTotal)
 	if len(st.Console) > 0 {
 		a.serverLog = st.Console
 	}
@@ -1026,7 +1003,6 @@ func (a *App) finishRelease(m map[string]any, err error) {
 	a.setServerURL("", false)
 	a.switching, a.switchAt, a.asking = "", time.Time{}, false
 	a.status, a.connected = nil, false
-	a.hist = [3][]float64{}
 	a.acct.Burn = 0
 	a.accessEpoch++
 	a.access = Access{}

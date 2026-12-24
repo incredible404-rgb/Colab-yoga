@@ -16,7 +16,7 @@ type Palette struct {
 	Ink, InkHover, InkText                s.Color // primary buttons: ink on ivory, ivory on slate
 	Success, Warning, Danger, Info, Muted s.Color
 	Off                                   s.Color // the label of a control that cannot be used now
-	ChartVRAM, ChartRAM, ChartDisk        s.Color
+	Gauge                                 s.Color
 }
 
 // Fonts installed on this machine; DirectWrite falls back along each list, CJK included.
@@ -35,8 +35,8 @@ var darkPalette = Palette{
 	Ink: s.Hex("#FAF9F5"), InkHover: s.Hex("#E8E6DC"), InkText: s.Hex("#141413"),
 	Success: s.Hex("#9CB27A"), Warning: s.Hex("#D9A55B"), Danger: s.Hex("#E07A6A"),
 	Info: s.Hex("#90C3F6"), Muted: s.Hex("#73726C"),
-	Off:       s.Hex("#73726C"),
-	ChartVRAM: s.Hex("#D97757"), ChartRAM: s.Hex("#6A9BCC"), ChartDisk: s.Hex("#9CB27A"),
+	Off:   s.Hex("#73726C"),
+	Gauge: s.Hex("#6A9BCC"),
 }
 
 var lightPalette = Palette{
@@ -48,8 +48,8 @@ var lightPalette = Palette{
 	Ink: s.Hex("#141413"), InkHover: s.Hex("#30302E"), InkText: s.Hex("#FAF9F5"),
 	Success: s.Hex("#788C5D"), Warning: s.Hex("#B5822E"), Danger: s.Hex("#BF4D43"),
 	Info: s.Hex("#6A9BCC"), Muted: s.Hex("#B0AEA5"),
-	Off:       s.Hex("#8F8D85"), // Muted is too faint for a label on ivory
-	ChartVRAM: s.Hex("#D97757"), ChartRAM: s.Hex("#6A9BCC"), ChartDisk: s.Hex("#788C5D"),
+	Off:   s.Hex("#8F8D85"), // Muted is too faint for a label on ivory
+	Gauge: s.Hex("#6A9BCC"),
 }
 
 // pal is what the view draws with: each color shows its light or its dark side, as the
@@ -67,8 +67,8 @@ func pairPalettes(l, d Palette) Palette {
 		Ink: m(l.Ink, d.Ink), InkHover: m(l.InkHover, d.InkHover), InkText: m(l.InkText, d.InkText),
 		Success: m(l.Success, d.Success), Warning: m(l.Warning, d.Warning), Danger: m(l.Danger, d.Danger),
 		Info: m(l.Info, d.Info), Muted: m(l.Muted, d.Muted),
-		Off:       m(l.Off, d.Off),
-		ChartVRAM: m(l.ChartVRAM, d.ChartVRAM), ChartRAM: m(l.ChartRAM, d.ChartRAM), ChartDisk: m(l.ChartDisk, d.ChartDisk),
+		Off:   m(l.Off, d.Off),
+		Gauge: m(l.Gauge, d.Gauge),
 	}
 }
 

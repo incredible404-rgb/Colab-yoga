@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"image/png"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -42,9 +42,6 @@ func fakeApp(t *testing.T) *App {
 			SlotsTotal: 1, NCtx: 262144, LastActiveAge: 190, MCP: &MCPBridge{Listening: true, Owner: "proc", Reachable: &yes}},
 		Console: []string{"[01:13:04] Running on public URL", "[01:13:05] [MCP 桥] 已在 127.0.0.1:3426 常驻"},
 	})
-	for i := range a.hist {
-		a.hist[i] = slices.Repeat(a.hist[i], 41) // under two minutes of samples, on a clock that stands still
-	}
 	up := true
 	a.access = Access{At: time.Now(), Llama: LlamaProbe{OK: true, Alias: "Gemma-4-31B-it-ARA-Heretic-Q8_0", NCtx: 262144, SlotsTotal: 1},
 		Magpie: MagpieProbe{ProviderID: "qwen-colab", ProviderName: "Colab Qwen", Off: true, GatewayUp: &up, Listed: true},
@@ -569,8 +566,7 @@ func TestSnapshots(t *testing.T) {
 	}
 }
 
-// TestIdleWindowIsStill guards the console's cost at rest: once the page has arrived and
-// the charts have slid in their last sample, a connected but idle window asks for no
+// TestIdleWindowIsStill guards the console's cost at rest: once the page has arrived, a connected but idle window asks for no
 // frames. Only a job in flight (here a wake) keeps the status light pulsing. The clock is
 // held still: the idle countdown and the uptime move once a second by design (secondHand),
 // and that tick must settle too.
@@ -639,7 +635,7 @@ func TestEveryStateComesToRest(t *testing.T) {
 			tt := show(t, a, width, 800)
 			for _, st := range states {
 				fresh := fakeApp(t)
-				a.status, a.connected, a.acct, a.access, a.keeper, a.hist = fresh.status, true, fresh.acct, fresh.access, fresh.keeper, fresh.hist
+				a.status, a.connected, a.acct, a.access, a.keeper = fresh.status, true, fresh.acct, fresh.access, fresh.keeper
 				a.grab, a.serverURL, a.switching, a.waking, a.wakeErr, a.mcpStartErr, a.page = nil, fresh.serverURL, "", false, "", "", page
 				st.setup(a)
 				tt.Frame()
@@ -713,144 +709,30 @@ func TestLessMotionIsStill(t *testing.T) {
 	}
 }
 
-func TestSparkMotion(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		width, height   int
-		reduce, visible bool
-	}{
-		{"shown", 1440, 1040, false, true},
-		{"below fold", 1024, 640, false, false},
-		{"reduced", 1440, 1040, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := fakeApp(t)
-			tt := show(t, a, tc.width, tc.height)
-			tt.SetReduceMotion(tc.reduce)
-			tt.Advance(2 * time.Second)
-			if label, ok := tt.Find("GPU 显存"); !ok || (label.Y < float32(tc.height)) != tc.visible {
-				t.Fatalf("unexpected chart position: %+v (found %t)", label, ok)
-			}
-			a.hist[0][len(a.hist[0])-1] = 0.1
-			a.histAt = a.now().Add(2 * time.Second)
-			tt.Frame()
-			if got := tt.FrameRequested(); got != (tc.visible && !tc.reduce) {
-				t.Errorf("requested another frame: %t", got)
-			}
-			if tc.reduce {
-				first := tt.Image()
-				tt.Advance(time.Second)
-				if !bytes.Equal(first.Pix, tt.Image().Pix) {
-					t.Error("the new sample should be at its final position immediately")
-				}
-			}
-		})
+// The hardware card is three figures that change in place: a reading costs a frame, not an
+// animation.
+func TestHardwareReadingsDoNotAnimate(t *testing.T) {
+	a := fakeApp(t)
+	tt := show(t, a, 1440, 1040)
+	tt.Advance(3 * time.Second)
+	a.status.RAMUsed, a.status.DiskUsed = 71.2, 50.3
+	tt.Frame()
+	if tt.FrameRequested() || tt.moving() {
+		t.Error("a new reading must not keep the window drawing")
+	}
+	for _, want := range []string{"52.4 / 96 GB", "71.2 / 177 GB", "50.3 / 236 GB"} {
+		if !slices.Contains(tt.Texts(), want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
 	}
 }
 
-// Behind another window the charts take each new sample in one frame, at rest, and show the
-// same as the window comes back; in front they slide as ever.
-func TestSparkRestsBehindOtherWindows(t *testing.T) {
-	var a *App
-	var tt *window
-	var clock time.Time // the Tester's
-	advance := func(d time.Duration) {
-		tt.Advance(d)
-		clock = clock.Add(d)
+func TestFullnessColors(t *testing.T) {
+	for share, want := range map[float64]s.Color{0: pal.Success, 0.84: pal.Success, 0.85: pal.Warning, 0.94: pal.Warning, 0.95: pal.Danger, 1: pal.Danger} {
+		if got := fullness(share); got != want {
+			t.Errorf("%.2f used: %+v", share, got)
+		}
 	}
-	open := func(t *testing.T) {
-		a = fakeApp(t)
-		tt, clock = show(t, a, 1440, 1040), a.now()
-		advance(2 * time.Second)
-	}
-	sample := func(v float64) {
-		advance(statusInterval)
-		for i := range a.hist {
-			a.hist[i] = append(a.hist[i][1:], v)
-		}
-		a.histAt = clock
-		tt.Frame()
-	}
-	// still reports whether the window rests on what it shows now.
-	still := func() bool {
-		first := tt.Image()
-		if tt.FrameRequested() {
-			return false
-		}
-		advance(200 * time.Millisecond)
-		return !tt.FrameRequested() && bytes.Equal(first.Pix, tt.Image().Pix)
-	}
-
-	t.Run("new samples", func(t *testing.T) {
-		open(t)
-		tt.SetWindowActive(false)
-		old := tt.Image()
-		sample(0.1)
-		if bytes.Equal(old.Pix, tt.Image().Pix) {
-			t.Error("the chart must still show a new sample")
-		}
-		if !still() {
-			t.Error("the new sample must be in its place at once")
-		}
-		frames := tt.Stats().Frames
-		sample(0.9)
-		advance(sparkSlide)
-		if n := tt.Stats().Frames - frames; n > 2 { // the sample's, and the time that passed
-			t.Errorf("%d frames for one sample", n)
-		}
-		behind := tt.Image()
-		tt.SetWindowActive(true)
-		if !still() || !bytes.Equal(behind.Pix, tt.Image().Pix) {
-			t.Error("coming back must neither move nor replay the charts")
-		}
-		sample(0.5)
-		if !tt.FrameRequested() {
-			t.Error("a sample that comes in front must slide")
-		}
-	})
-	t.Run("left mid-slide", func(t *testing.T) {
-		open(t)
-		sample(0.1)
-		advance(sparkSlide / 3)
-		if !tt.FrameRequested() {
-			t.Fatal("not sliding")
-		}
-		tt.SetWindowActive(false)
-		advance(20 * time.Millisecond)
-		if !still() {
-			t.Error("the slide must end on its last frame")
-		}
-		tt.SetWindowActive(true)
-		if !still() {
-			t.Error("the slide must not go on as the window comes back")
-		}
-	})
-	t.Run("minimized", func(t *testing.T) {
-		open(t)
-		tt.SetWindowActive(false)
-		tt.SetWindowHidden(true)
-		old := tt.Image()
-		sample(0.1)
-		tt.SetWindowHidden(false)
-		tt.SetWindowActive(true)
-		tt.Frame()
-		if bytes.Equal(old.Pix, tt.Image().Pix) || !still() {
-			t.Error("restored, the window must show the latest sample at rest")
-		}
-	})
-	t.Run("opened behind", func(t *testing.T) {
-		a := fakeApp(t)
-		a.histAt = a.now().Add(2 * time.Second)
-		a.page = "connection"
-		tt := show(t, a, 1440, 1040)
-		tt.SetWindowActive(false)
-		tt.Advance(2 * time.Second)
-		a.page = "dashboard"
-		tt.Frame()
-		if a.histSettled != a.histAt {
-			t.Error("a page made behind must not slide")
-		}
-	})
 }
 
 func TestColorsBlendBetweenTheThemes(t *testing.T) {
