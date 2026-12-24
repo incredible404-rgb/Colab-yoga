@@ -67,9 +67,9 @@ describe("history.json", () => {
     });
     expect(lastSessionLine(book)).toBe("上次 12-23 21:17，运行 2 小时 23 分，用了 23.94 CU。闲置到点，自动释放。");
     expect(lastSessionLine({ ...book, sessions: book.sessions.slice(0, 1) }))
-      .toBe("上次 12-23 20:17，运行 59 分钟，用了 ≥ 1.00 CU。没记到结束原因。");
+      .toBe("上次 12-23 20:17，运行 59 分，用了 ≥ 1.00 CU。没记到结束原因。");
     expect(formatMonthDayTime(new Date(2026, 0, 2, 3, 4).getTime())).toBe("01-02 03:04");
-    expect([59, 2700, 3600].map(formatDurationZh)).toEqual(["不到 1 分钟", "45 分钟", "1 小时"]);
+    expect([59, 2760, 3600].map(formatDurationZh)).toEqual(["不到 1 分", "46 分", "1 小时"]);
     expect(["idle_release", "until_release", "released", "no_assignment", ""].map(whyText)).toEqual([
       "闲置到点，自动释放", "到了定好的时间，自动释放", "手动释放", "被 Colab 收回，或在别处释放", "没记到结束原因",
     ]);

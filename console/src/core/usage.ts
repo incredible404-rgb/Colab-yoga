@@ -99,8 +99,8 @@ export function parseHistoryBook(text: string): { book: HistoryBook; error: stri
 
 export function formatDurationZh(sec: number): string {
   const minutes = Math.floor(sec / 60);
-  if (minutes < 1) return "不到 1 分钟";
-  if (minutes < 60) return `${minutes} 分钟`;
+  if (minutes < 1) return "不到 1 分";
+  if (minutes < 60) return `${minutes} 分`;
   const hours = Math.floor(minutes / 60);
   return minutes % 60 ? `${hours} 小时 ${minutes % 60} 分` : `${hours} 小时`;
 }
