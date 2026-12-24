@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"image/png"
 	"os"
@@ -647,6 +648,41 @@ func TestLessMotionIsStill(t *testing.T) {
 	tt.Advance(fadeTheme.Duration / 3)
 	if c, d, l := tt.Image().RGBAAt(700, 895), darkPalette.Bg, lightPalette.Bg; c.R == d.R || c.R == l.R {
 		t.Errorf("the theme must fade, not jump: #%02X%02X%02X", c.R, c.G, c.B)
+	}
+}
+
+func TestSparkMotion(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		width, height   int
+		reduce, visible bool
+	}{
+		{"shown", 1440, 1040, false, true},
+		{"below fold", 1024, 640, false, false},
+		{"reduced", 1440, 1040, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fakeApp(t)
+			tt := show(t, a, tc.width, tc.height)
+			tt.SetReduceMotion(tc.reduce)
+			tt.Advance(2 * time.Second)
+			if label, ok := tt.Find("GPU 显存"); !ok || (label.Y < float32(tc.height)) != tc.visible {
+				t.Fatalf("unexpected chart position: %+v (found %t)", label, ok)
+			}
+			a.hist[0][len(a.hist[0])-1] = 0.1
+			a.histAt = a.now().Add(2 * time.Second)
+			tt.Frame()
+			if got := tt.FrameRequested(); got != (tc.visible && !tc.reduce) {
+				t.Errorf("requested another frame: %t", got)
+			}
+			if tc.reduce {
+				first := tt.Image()
+				tt.Advance(time.Second)
+				if !bytes.Equal(first.Pix, tt.Image().Pix) {
+					t.Error("the new sample should be at its final position immediately")
+				}
+			}
+		})
 	}
 }
 

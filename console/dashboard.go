@@ -642,6 +642,13 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 		a.redrawOn(plot, func() time.Time { return a.histAt })
 		line, axis := steady(plot, color), steady(plot, pal.BorderStrong)
 		plot.Draw(func(pt *ui.Painter, r ui.Rect) {
+			// The ripple is outside the path clip. Visible also tells MyGo to
+			// repaint on scroll, picking up the slide at the current frame time.
+			const ripple = 12
+			bounds := ui.Rect{X: r.X - ripple, Y: r.Y - ripple, W: r.W + 2*ripple + 1, H: r.H + 2*ripple}
+			if bounds.Intersect(pt.Visible()).Empty() {
+				return
+			}
 			samples, col := a.hist[n], line()
 			pt.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1, axis())
 			if len(samples) < 2 {
@@ -652,7 +659,7 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 			// newest point. Computed from the clock, repainted without running a binding,
 			// and only for the first 900 ms after a sample: still in between.
 			k := float32(1)
-			if dt := pt.Now().Sub(a.histAt); dt >= 0 && dt < sparkSlide {
+			if dt := pt.Now().Sub(a.histAt); !pt.ReduceMotion() && dt >= 0 && dt < sparkSlide {
 				k = float32(dt) / float32(sparkSlide)
 				pt.AnimationFrame()
 			}
@@ -675,9 +682,9 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 			if hx > r.X+r.W+1 {
 				return
 			}
-			if k < 1 && !pt.ReduceMotion() {
+			if k < 1 {
 				e := ui.EaseOut(k)
-				rr := 3 + 9*e
+				rr := 3 + (ripple-3)*e
 				pt.Fill(ui.Rect{X: hx - rr, Y: hy - rr, W: 2 * rr, H: 2 * rr}, col.Alpha(0.35*(1-e)), rr)
 			}
 			pt.Fill(ui.Rect{X: hx - 3, Y: hy - 3, W: 6, H: 6}, col, 3)
