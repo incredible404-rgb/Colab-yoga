@@ -1,7 +1,6 @@
 // Command makeicon draws the console's app icon with MyGo's own painter and writes
 // resources/icon.png (1024×1024), which `mygo build` turns into the exe's icon resource:
-// Colab's two interlocking loops redrawn in Anthropic's palette, a clay "C" and a slate
-// "O" on an ivory tile.
+// two interlocking loops in the colors of the window, a blue "C" and a light "O" on black.
 //
 //	go run ./cmd/makeicon            # writes resources/icon.png
 //	go run ./cmd/makeicon -preview d # also writes d/icon-{16,24,32,48,256}.png
@@ -21,34 +20,37 @@ import (
 )
 
 var (
-	ivory = s.Hex("#F0EEE6")
-	edge  = s.Hex("#E3DACC")
-	clay  = s.Hex("#D97757")
-	slate = s.Hex("#262624")
+	tile  = s.Hex("#000000")
+	edge  = s.Hex("#2E2E2E")
+	blue  = s.Hex("#4C7DFF")
+	light = s.Hex("#EDEDED")
 )
 
 // draw paints the icon into r, scaled from a 1024 design grid.
 func draw(p *ui.Painter, r ui.Rect) {
 	at := func(v float32) float32 { return v * r.W / 1024 }
 	inset := at(56)
-	tile := ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - 2*inset, H: r.H - 2*inset}
-	radius := tile.W * 0.235
+	box := ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - 2*inset, H: r.H - 2*inset}
+	radius := box.W * 0.235
 	// Tile with a hairline edge so it holds on light and dark taskbars alike.
-	p.Fill(tile, ivory, radius)
-	p.Border(tile, edge, at(10), radius)
+	p.Fill(box, tile, radius)
+	p.Border(box, edge, at(10), radius)
 
 	cy := r.Y + r.H/2
-	ring := at(186)  // radius of each loop
-	width := at(106) // stroke width
+	ring := at(186) // radius of each loop
+	width := at(98) // stroke width
+	gap := at(22)   // of the tile, beside the loop that passes over
 	cxC := r.X + r.W/2 - at(124)
 	cxO := r.X + r.W/2 + at(124)
 
 	// The "O" first, then the "C" open toward it (over the O at the lower crossing),
 	// then the O's upper crossing over the C again, so the loops read as linked.
 	// Angles in degrees, 0 to the right, growing clockwise (y points down).
-	p.StrokePath(arc(cxO, cy, ring, 0, 360).Cap(ui.RoundCap), width, slate)
-	p.StrokePath(arc(cxC, cy, ring, 50, 310).Cap(ui.RoundCap), width, clay)
-	p.StrokePath(arc(cxO, cy, ring, 206, 252).Cap(ui.ButtCap), width, slate)
+	p.StrokePath(arc(cxO, cy, ring, 0, 360).Cap(ui.RoundCap), width, light)
+	p.StrokePath(arc(cxC, cy, ring, 50, 90).Cap(ui.RoundCap), width+2*gap, tile)
+	p.StrokePath(arc(cxC, cy, ring, 50, 310).Cap(ui.RoundCap), width, blue)
+	p.StrokePath(arc(cxO, cy, ring, 208, 250).Cap(ui.ButtCap), width+2*gap, tile)
+	p.StrokePath(arc(cxO, cy, ring, 200, 258).Cap(ui.ButtCap), width, light)
 }
 
 // arc is a polyline along a circle from a0 to a1 degrees.
@@ -85,7 +87,7 @@ func renderSocial() *image.RGBA {
 	view := func() {
 		c := ui.Current()
 		t := *ui.LightTheme()
-		t.Background = s.Hex("#1F1E1D")
+		t.Background = s.Hex("#0B0B0B")
 		c.SetTheme(&t)
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 			const side = 520
