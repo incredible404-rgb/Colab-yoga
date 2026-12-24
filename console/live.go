@@ -241,7 +241,8 @@ func (a *App) signInPage() {
 
 func (a *App) signInStart() {
 	title("登录 Google 账号", 34)
-	words("用来申请 Colab GPU 和查官方账本的余额。只需要做一次，之后会一直保持登录。", 14, pal.Text2)
+	words("用来申请 Colab 的 GPU 和查余额。只需要做一次，之后会一直保持登录。", 14, pal.Text2)
+	words("跑大模型要用付费的 Colab 算力：Colab Pro、Pro+，或单独购买。还没有的话，登录后再买也行。", 13, pal.Text3, s.Pretty(true))
 	a.button(a.follow(func() string {
 		if a.authBusy {
 			return "正在打开授权页…"

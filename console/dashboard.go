@@ -291,7 +291,10 @@ type headline struct {
 
 func (a *App) modelHeadline() headline {
 	id, alias, online := a.servedModel()
-	h := headline{text: "还没有实例", size: 22, col: pal.Text2, hint: "唤醒一台，几分钟后就能加载模型。没有空闲机器时，可以一直抢。"}
+	h := headline{text: "还没有实例", size: 22, col: pal.Text2, hint: a.beforeWake()}
+	if a.outOfUnits() {
+		h.text = "账号里没有算力"
+	}
 	switch m := a.modelByID(id); {
 	case a.waking:
 		h.text, h.col, h.hint, h.timer = a.wakeTitle(), pal.Text, "", a.wakeElapsed()
@@ -321,8 +324,31 @@ func (a *App) modelHeadline() headline {
 	return h
 }
 
+// buyPage is where Colab sells compute units.
+const buyPage = "https://colab.research.google.com/signup"
+
+// gpuRates are CU an hour, for the types this was seen of; the bill of a running one is Colab's.
+var gpuRates = map[string]float64{"G4": 10, "T4": 2.2}
+
+func (a *App) outOfUnits() bool { return a.acct.Known && a.acct.LoggedIn && a.acct.Balance < 1 }
+
+// beforeWake says what a wake costs before it is clicked.
+func (a *App) beforeWake() string {
+	if a.outOfUnits() {
+		return "跑这些模型要用付费的 Colab 算力。买好后余额会自动更新。"
+	}
+	text := "唤醒后开始计费。"
+	if rate := gpuRates[a.gpu]; rate > 0 {
+		text = fmt.Sprintf("唤醒后开始计费，%s 每小时约 %.0f CU。", a.gpu, rate)
+		if a.acct.Known && a.acct.LoggedIn {
+			text = fmt.Sprintf("唤醒后开始计费，%s 每小时约 %.0f CU，余额大约够用 %.0f 小时。", a.gpu, rate, a.acct.Balance/rate)
+		}
+	}
+	return text + a.keepText() + "。没有空闲机器时，可以一直抢。"
+}
+
 func (a *App) modelCard() ui.Element {
-	return card(1, "当前模型", "正在云端运行，随时可以换", func() { a.pill(a.modelState) }, func() {
+	return card(1, "当前模型", "一台机器同时跑一个，随时可以换", func() { a.pill(a.modelState) }, func() {
 		// One headline that morphs letter by letter as the state changes (Magic Move).
 		h := ui.NewMemo(a.timed(a.modelHeadline))
 		ui.Row().Style(s.Gap(12), s.Align(s.End)).Children(func() {
@@ -347,6 +373,7 @@ func (a *App) modelCard() ui.Element {
 		})
 		ui.Show(a.follow(func() bool { return a.noRuntime() && a.wakeErr == "" }), func() {
 			ui.Row().Style(s.Gap(8), s.Wrap(true), liveMotion).Children(func() {
+				ui.Show(a.follow(a.outOfUnits), func() { a.button("去 Colab 购买", button{look: is(ink), do: func() { a.openURL(buyPage) }}) })
 				a.button(a.follow(func() string { return "唤醒 " + a.gpu }), button{off: a.wakeOff, do: a.wake})
 				a.grabButton(func() string { return "一直抢 " + a.gpu })
 			})

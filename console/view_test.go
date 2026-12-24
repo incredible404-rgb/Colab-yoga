@@ -922,3 +922,23 @@ func TestInstallAnchorRecordsTheAppDir(t *testing.T) {
 		t.Errorf("install.json: %q (%v)", b, err)
 	}
 }
+
+func TestAWakeSaysWhatItCostsBeforeItIsClicked(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	a.gpu = "G4"
+	tt := show(t, a, 1440, 900)
+	if !hasTextPart(tt, "G4 每小时约 10 CU，余额大约够用 280 小时") || !hasTextPart(tt, "闲置 30 分钟自动释放") {
+		t.Errorf("texts %q", tt.Texts())
+	}
+	a.gpu = "H100"
+	tt.Frame()
+	if !hasTextPart(tt, "唤醒后开始计费。") || hasTextPart(tt, "每小时约") {
+		t.Error("no rate may be invented for a type never seen")
+	}
+	a.acct.Balance = 0
+	tt.Frame()
+	if err := tt.Click("去 Colab 购买"); err != nil || len(a.opened) != 1 || a.opened[0] != buyPage {
+		t.Errorf("%v, opened %q", err, a.opened)
+	}
+}
