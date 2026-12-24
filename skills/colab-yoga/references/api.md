@@ -14,12 +14,12 @@ The token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`,
 
 | Method | Path | Auth | Body | Effect and answer |
 |---|---|---|---|---|
-| GET | `/health` | none | | Only `ok`, `idle_timeout_minutes`, `idle_remaining_seconds`, `is_downloading`, `is_loading_vram`, `llm_online`; reading it does not extend the idle timer. |
+| GET | `/health` | none | | Only `ok`, `idle_seconds` (since the last use), `idle_timeout_minutes`, `idle_remaining_seconds`, `is_downloading`, `is_loading_vram`, `llm_online`; reading it does not extend the idle timer. |
 | GET | `/api/status` | Bearer | | The full status object below, including logs. |
 | POST | `/api/load_model` | Bearer | `{"model_id": "<slug>", "context_length": <int, optional>, "hf_token": "<optional>"}` | Starts the runner of `model_id` (a slug in `colab_kernel_runners.json`; empty or missing gives `400 {"ok": false, "message": "model_id is required"}`) and replaces whatever runs on `:8081`. `context_length` is clamped to 4096..262144. `hf_token` is passed to the runner as `HF_TOKEN` for gated downloads. Returns immediately with the status; progress shows in `is_downloading`, `is_loading_vram`, `task_progress`, `task_message`. Interrupts live chats. |
 | POST | `/api/unload_model` | Bearer | `{"model_id": "<slug, optional>"}` | Stops `:8081` and a boot still running. A `model_id` that is not the served one is a no-op. Returns the status. |
 | POST | `/api/touch` | Bearer | `{}` | Resets the idle countdown. Returns the status. |
-| POST | `/api/config_idle` | Bearer | `{"idle_timeout_minutes": <int>}` | Sets the automatic-release timeout (default 30). `0` (negatives become 0) turns it off, so the runtime bills until someone releases it. Also resets the countdown. Returns the status. |
+| POST | `/api/config_idle` | Bearer | `{"idle_timeout_minutes": <int>}` | Sets the automatic-release timeout (default 30). `0` (negatives become 0) turns it off, so the runtime bills until someone releases it. Also resets the countdown. The keeper sets this from the choice made with the bridge command `keep`, so use that to change it for good. Returns the status. |
 | POST | `/api/disconnect` | Bearer | `{}` | Releases this runtime now, ending every chat on it. Returns `{"ok": true|false, "message": "..."}`. |
 
 ## Status fields
@@ -27,6 +27,7 @@ The token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`,
 `GET /api/status` (and the POSTs that return it) answer one object. The console's `Status` struct reads exactly these:
 
 - `server_version`
+- `runners_sha`: names the model list the instance loads from (first 16 hex digits of the file's SHA-256; "" without one). Not this PC's file: run `push_runners`
 - `gpu_name`, `vram_used_gb`, `vram_total_gb`, `ram_used_gb`, `ram_total_gb`, `disk_used_gb`, `disk_total_gb`
 - `uptime_seconds` (since the runtime's first Jupyter "Kernel started"), `session_cu_used`, `cu_burn_rate_per_hour` (both from a per-GPU price table, an estimate; what was actually charged is in `ledger.json`, see SKILL.md)
 - `idle_timeout_minutes`, `idle_remaining_seconds` (-1 when the automatic release is off)

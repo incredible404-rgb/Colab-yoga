@@ -11,7 +11,8 @@ script and pip. The installed app runs on its own runtime\\python.exe.
 
 Usage:
   python tools/install.py                 # Full install / sync
-  python tools/install.py --check         # Prepare runtime + dev-venv, run AST, nsh check/test and unit tests, stop
+  python tools/install.py --console-only  # Fast UI update: rebuild console only, keep live GPU & keeper untouched
+  python tools/install.py --check         # Prepare runtime + dev-venv, run AST, nsh check/test and unit tests in parallel, stop
   python tools/install.py --dry-run       # Show actions without modifying files
   python tools/install.py --no-restart    # Do not close or launch the GUI
   python tools/install.py --replace       # Install over the Colab-yoga already on this machine
@@ -22,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import concurrent.futures
+import ctypes
 import hashlib
 import inspect
 import json
@@ -81,8 +84,16 @@ def run_ps1(script_content: str, args: list[str] | None = None, env: dict | None
 
 def desktop_folder() -> Path:
     """The real Desktop, which OneDrive or a policy may have moved off %USERPROFILE%."""
+    if sys.platform == "win32":
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            # CSIDL_DESKTOPDIRECTORY = 0x0010 (file-system path, honors OneDrive/Folder Redirection).
+            if ctypes.windll.shell32.SHGetFolderPathW(0, 0x0010, 0, 0, buf) == 0 and buf.value:
+                return Path(buf.value)
+        except Exception:
+            pass
     if shutil.which("pwsh") is None:
-        raise SystemExit("PowerShell 7 (pwsh) is required: winget install Microsoft.PowerShell")
+        return Path.home() / "Desktop"
     r = subprocess.run(
         ["pwsh", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
@@ -504,32 +515,51 @@ def check_ast(repo: Path) -> bool:
     return ok
 
 
-def check_console(paths: InstallPaths) -> bool:
+def check_console(paths: InstallPaths, run_tests_flag: bool = True, capture: bool = False) -> tuple[bool, str]:
     nsh = ensure_nsh(paths)
-    if subprocess.run([str(nsh), "check"], cwd=paths.console_src, stdin=subprocess.DEVNULL).returncode != 0:
-        print("console: nsh check FAILED")
+    logs: list[str] = []
+
+    def _run(cmd: list[str], label: str) -> bool:
+        if capture:
+            r = subprocess.run(cmd, cwd=paths.console_src, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+            if r.returncode != 0:
+                logs.append(f"=== {label} FAILED ===\n{r.stdout}{r.stderr}")
+                return False
+            return True
+        return subprocess.run(cmd, cwd=paths.console_src, stdin=subprocess.DEVNULL).returncode == 0
+
+    if not _run([str(nsh), "check"], "nsh check"):
+        if not capture:
+            print("console: nsh check FAILED")
+        return False, "".join(logs)
+    if run_tests_flag:
+        for test in sorted((paths.console_src / "tests").glob("*.test.ts*")):
+            rel = test.relative_to(paths.console_src).as_posix()
+            if not _run([str(nsh), "test", rel], f"nsh test {rel}"):
+                if not capture:
+                    print(f"console: {rel} FAILED")
+                return False, "".join(logs)
+    if not capture:
+        print("console: nsh check and tests OK" if run_tests_flag else "console: nsh check OK")
+    return True, "".join(logs)
+
+
+def _run_py_test(label: str, cmd: list[str]) -> tuple[str, bool, float, str]:
+    t0 = time.perf_counter()
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    return label, r.returncode == 0, time.perf_counter() - t0, (r.stdout or "") + (r.stderr or "")
+
+
+def run_all_checks(paths: InstallPaths) -> bool:
+    t0 = time.perf_counter()
+    if not check_ast(paths.repo):
         return False
-    for test in sorted((paths.console_src / "tests").glob("*.test.ts*")):
-        rel = test.relative_to(paths.console_src).as_posix()
-        if subprocess.run([str(nsh), "test", rel], cwd=paths.console_src, stdin=subprocess.DEVNULL).returncode != 0:
-            print(f"console: {rel} FAILED")
-            return False
-    print("console: nsh check and tests OK")
-    return True
 
-
-def run_tests(paths: InstallPaths) -> bool:
     py = find_python(paths)
-    ok = True
+    py_jobs: list[tuple[str, list[str]]] = []
     for bridge_test in sorted((paths.repo / "bridge").glob("test_*.py")):
         rel = bridge_test.relative_to(paths.repo).as_posix()
-        print(f"Running {rel} with {py}...")
-        r = subprocess.run([py, "-X", "utf8", str(bridge_test)], stdin=subprocess.DEVNULL)
-        if r.returncode != 0:
-            ok = False
-            print(f"{rel} FAILED")
-        else:
-            print(f"{rel} OK")
+        py_jobs.append((rel, [py, "-X", "utf8", str(bridge_test)]))
 
     server_test = paths.repo / "server" / "test_server.py"
     if server_test.is_file():
@@ -537,24 +567,39 @@ def run_tests(paths: InstallPaths) -> bool:
         if spy is None:
             print("server/test_server.py FAILED: no Python with fastapi (see server/requirements-dev.txt)")
             return False
-        print(f"Running {server_test.relative_to(paths.repo)} with {spy}...")
-        r = subprocess.run([spy, "-X", "utf8", str(server_test)], stdin=subprocess.DEVNULL)
-        if r.returncode != 0:
-            ok = False
-            print("server/test_server.py FAILED")
-        else:
-            print("server/test_server.py OK")
+        py_jobs.append(("server/test_server.py", [spy, "-X", "utf8", str(server_test)]))
+
+    # Prepare nsh once on the main thread before fanning out parallel workers.
+    ensure_nsh(paths)
+    ok = True
+    workers = min(8, len(py_jobs) + 1)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs: dict[concurrent.futures.Future, str] = {}
+        if paths.console_src.is_dir():
+            def _console_job() -> tuple[str, bool, float, str]:
+                ct0 = time.perf_counter()
+                cok, cout = check_console(paths, run_tests_flag=True, capture=True)
+                return "console (nsh check + tests)", cok, time.perf_counter() - ct0, cout
+            futs[pool.submit(_console_job)] = "console"
+        for label, cmd in py_jobs:
+            futs[pool.submit(_run_py_test, label, cmd)] = label
+
+        results: list[tuple[str, bool, float, str]] = []
+        for fut in concurrent.futures.as_completed(futs):
+            label, passed, dt, out = fut.result()
+            results.append((label, passed, dt, out))
+            status = "OK" if passed else "FAILED"
+            print(f"  {label}: {status} ({dt:.2f}s)")
+            if not passed:
+                ok = False
+
+    if not ok:
+        for label, passed, _, out in results:
+            if not passed and out.strip():
+                print(f"\n--- {label} output ---\n{out.rstrip()}")
+    else:
+        print(f"All checks OK ({time.perf_counter() - t0:.2f}s wall)")
     return ok
-
-
-def run_all_checks(paths: InstallPaths) -> bool:
-    if not check_ast(paths.repo):
-        return False
-    if not check_console(paths):
-        return False
-    if not run_tests(paths):
-        return False
-    return True
 
 
 # ─── Step (b): Build console ─────────────────────────────────────────────────────
@@ -613,27 +658,46 @@ def get_dir_size_mb(path: Path) -> float:
 
 
 def verify_bridge(install_dir: Path, local_appdata: Path | None, write_bytecode: bool = True) -> str:
-    """Import the bridge with the install's own runtime; returns its one-line OK message."""
+    """Start the bridge with the install's own runtime, as the console does: the embedded Python
+    looks for imports in fewer places than one that is handed the path. Returns an OK message."""
     py = bundled_python(install_dir)
-    bridge_dir = install_dir / "bridge"
-    flags = ["-X", "utf8"] + ([] if write_bytecode else ["-B"])
-    code = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import colab_yoga_bridge; "
-        "print('bridge verified OK (Python %s)' % sys.version.split()[0])"
-    )
+    flags = ["-s", "-X", "utf8"] + ([] if write_bytecode else ["-B"])
     env = dict(os.environ)
     if local_appdata is not None:
         env["LOCALAPPDATA"] = str(local_appdata)
     if not write_bytecode:
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-    r = subprocess.run([str(py)] + flags + ["-c", code, str(bridge_dir)],
-                       capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+    r = subprocess.run([str(py)] + flags + [str(install_dir / "bridge" / "colab_yoga_bridge.py"), "--help"],
+                       capture_output=True, text=True, encoding="utf-8", env=env, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise RuntimeError(f"Runtime verification failed:\nstdout: {r.stdout}\nstderr: {r.stderr}")
-    return r.stdout.strip()
+    return "bridge verified OK"
 
 
-def layout_install_dir(paths: InstallPaths, built: Path | None, dry_run: bool, write_bytecode: bool = True):
+def bridge_needs_update(paths: InstallPaths) -> bool:
+    """True when any non-test bridge/*.py differs from what is installed."""
+    src_dir = paths.repo / "bridge"
+    dst_dir = paths.target_install / "bridge"
+    if not src_dir.is_dir():
+        return False
+    for py in src_dir.glob("*.py"):
+        if py.name.startswith("test_"):
+            continue
+        dst = dst_dir / py.name
+        if not dst.is_file():
+            return True
+        if py.stat().st_size != dst.stat().st_size or py.read_bytes() != dst.read_bytes():
+            return True
+    return False
+
+
+def layout_install_dir(
+    paths: InstallPaths,
+    built: Path | None,
+    dry_run: bool,
+    write_bytecode: bool = True,
+    console_only: bool = False,
+):
     print(f"install: laying out target at {paths.target_install}...")
     if not dry_run:
         paths.target_install.mkdir(parents=True, exist_ok=True)
@@ -656,6 +720,9 @@ def layout_install_dir(paths: InstallPaths, built: Path | None, dry_run: bool, w
             shutil.copytree(src, dst, symlinks=True)
     elif not app_binary_exists(paths.target_exe):
         print(f"warning: {paths.target_exe.name} not present and not built")
+
+    if console_only:
+        return
 
     # 2. bridge/ and 3. server/ (*.py except tests)
     for sub in ("bridge", "server"):
@@ -687,11 +754,26 @@ def _force_rmtree(path: Path):
 
 # ─── Step (d): Shortcuts ─────────────────────────────────────────────────────────
 
+def shortcut_matches(lnk: Path, target_exe: Path, target_install: Path) -> bool:
+    """True when an existing Windows .lnk already points at target_exe in target_install."""
+    if not lnk.is_file():
+        return False
+    try:
+        raw = lnk.read_bytes()
+    except OSError:
+        return False
+    # Shell links embed UTF-16LE strings at arbitrary (even or odd) byte offsets.
+    text = (raw.decode("utf-16-le", errors="ignore") + "\n" + raw[1:].decode("utf-16-le", errors="ignore")).lower()
+    return str(target_exe).lower() in text and str(target_install).lower() in text
+
+
 def setup_shortcuts(paths: InstallPaths, dry_run: bool):
     if not app_binary_exists(paths.target_exe) and not dry_run:
         return
     if sys.platform == "darwin":
         link = paths.start_menu / "Colab-yoga.app"
+        if link.is_symlink() and os.readlink(link) == str(paths.target_exe):
+            return
         if dry_run:
             print(f"[dry-run] shortcut: symlink {link} -> {paths.target_exe}")
             return
@@ -703,6 +785,13 @@ def setup_shortcuts(paths: InstallPaths, dry_run: bool):
             link.unlink()
         os.symlink(paths.target_exe, link)
         print(f"shortcut: linked {link} -> {paths.target_exe}")
+        return
+    needed = [
+        d / "Colab-yoga.lnk"
+        for d in (paths.start_menu, paths.desktop)
+        if not shortcut_matches(d / "Colab-yoga.lnk", paths.target_exe, paths.target_install)
+    ]
+    if not needed:
         return
     ps_create = """
 param(
@@ -723,12 +812,11 @@ $s.Description = $Description
 $s.IconLocation = "$IconLocation,0"
 $s.Save()
 """
-    for shortcut_dir in (paths.start_menu, paths.desktop):
-        lnk = shortcut_dir / "Colab-yoga.lnk"
+    for lnk in needed:
         if dry_run:
             print(f"[dry-run] shortcut: create {lnk}")
         else:
-            shortcut_dir.mkdir(parents=True, exist_ok=True)
+            lnk.parent.mkdir(parents=True, exist_ok=True)
             res = run_ps1(
                 ps_create,
                 [str(lnk), str(paths.target_exe), str(paths.target_install), "Colab-yoga Console", str(paths.target_exe)],
@@ -756,6 +844,8 @@ def stop_keeper(paths: InstallPaths, dry_run: bool):
             print(f"[dry-run] keeper: would stop PID {pid}")
             return
         if sys.platform == "win32":
+            # Its guard would start it again in the middle of the copy; the next keeper sets a new one.
+            subprocess.run(["schtasks", "/Delete", "/TN", "Colab-yoga keeper", "/F"], capture_output=True)
             subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
         else:
             try:
@@ -765,6 +855,45 @@ def stop_keeper(paths: InstallPaths, dry_run: bool):
         st.update(exit_reason="install_restart", ended=time.time())
         keeper_json.write_text(json.dumps(st), encoding="utf-8")
         print(f"keeper: stopped PID {pid} (bridge updated; console will respawn)")
+
+
+def _win32_pids_by_name(exe_names: list[str]) -> list[int] | None:
+    """List Windows PIDs matching exe_names via CreateToolhelp32Snapshot (~1 ms, no pwsh)."""
+    import ctypes.wintypes as wt
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)), ("th32ModuleID", wt.DWORD),
+            ("cntThreads", wt.DWORD), ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", wt.LONG),
+            ("dwFlags", wt.DWORD), ("szExeFile", wt.WCHAR * 260),
+        ]
+
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+        snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap == INVALID_HANDLE_VALUE:
+            return None
+        try:
+            targets = {n.lower() for n in exe_names}
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            pids: list[int] = []
+            if k32.Process32FirstW(snap, ctypes.byref(entry)):
+                while True:
+                    if entry.szExeFile.lower() in targets:
+                        pids.append(int(entry.th32ProcessID))
+                    if not k32.Process32NextW(snap, ctypes.byref(entry)):
+                        break
+            return pids
+        finally:
+            k32.CloseHandle(snap)
+    except Exception:
+        return None
 
 
 def get_gui_pids(exe_names: list[str]) -> list[int]:
@@ -777,6 +906,9 @@ def get_gui_pids(exe_names: list[str]) -> list[int]:
             return []
         me = os.getpid()
         return [int(x) for x in r.stdout.split() if x.isdigit() and int(x) != me]
+    fast = _win32_pids_by_name(exe_names)
+    if fast is not None:
+        return fast
     pids = []
     for name in exe_names:
         ps = f"Get-CimInstance Win32_Process -Filter \"Name='{name}'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
@@ -853,6 +985,19 @@ def relaunch_console(paths: InstallPaths, was_running: bool):
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
             )
         else:
+            # Through Explorer, as a double click does: a direct child stays in this process's
+            # job, and a coding agent's host ends that whole job when its session is over.
+            explorer = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"
+            try:
+                subprocess.Popen([str(explorer), str(paths.target_exe)], close_fds=True)
+                deadline = time.perf_counter() + 10
+                while time.perf_counter() < deadline:
+                    if get_gui_pids(CONSOLE_EXES):
+                        return
+                    time.sleep(0.05)
+            except OSError:
+                pass
+            # No desktop to ask: start it directly. A second copy only shows the first one's window.
             flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             subprocess.Popen([str(paths.target_exe)], cwd=str(paths.target_install), creationflags=flags, close_fds=True)
 
@@ -860,9 +1005,13 @@ def relaunch_console(paths: InstallPaths, was_running: bool):
 # ─── Main ────────────────────────────────────────────────────────────────────────
 
 def main(argv=None) -> int:
+    t0 = time.perf_counter()
     parser = argparse.ArgumentParser(description="Colab-yoga Installer")
     parser.add_argument("--check", action="store_true", help="Prepare the embedded runtime and the dev-venv, run AST, nsh check, the console tests "
-                        "and the bridge & server unit tests, then exit")
+                        "and the bridge & server unit tests in parallel, then exit")
+    parser.add_argument("--console-only", action="store_true",
+                        help="Fast path: rebuild and replace only the console, leaving runtime, bridge, server and keeper untouched")
+    parser.add_argument("--test", action="store_true", help="With --console-only: also run console tests before building")
     parser.add_argument("--dry-run", action="store_true", help="Show actions without modifying files")
     parser.add_argument("--no-restart", action="store_true", help="Do not close or restart running GUI")
     parser.add_argument("--replace", action="store_true", help="Install over the Colab-yoga already on this machine")
@@ -872,7 +1021,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     paths = InstallPaths(args.root)
-    print(f"Colab-yoga installer: target={paths.target_install}, sandbox={paths.is_sandbox}")
+    mode = "console-only" if args.console_only else ("check" if args.check else "full")
+    print(f"Colab-yoga installer ({mode}): target={paths.target_install}, sandbox={paths.is_sandbox}")
 
     # This branch is a trial: it does not take the place of an installed release unless told to.
     if not (args.check or args.dry_run or args.replace or paths.is_sandbox) and app_binary_exists(paths.target_exe):
@@ -880,20 +1030,42 @@ def main(argv=None) -> int:
               "the installed one, build a portable zip with tools/package.py. To install over it, add --replace.")
         return 1
 
-    state = {"closed": False, "was_running": False}
+    state = {"closed": False, "was_running": False, "keeper_stopped": False}
 
-    def quiesce():
-        """Close the console and stop the keeper once, before anything in use is replaced."""
+    def close_app():
         if state["closed"] or args.check:
             return
         state["closed"] = True
         state["was_running"] = close_consoles(paths, args.no_restart, args.dry_run)
+
+    def stop_keeper_once():
+        if state["keeper_stopped"] or args.check or args.console_only:
+            return
+        state["keeper_stopped"] = True
         stop_keeper(paths, args.dry_run)
+
+    if args.console_only:
+        if not (paths.target_install / "bridge" / "colab_yoga_bridge.py").is_file() and not args.dry_run:
+            print(f"error: {paths.target_install} is not installed yet; run 'python tools/install.py' once first.")
+            return 1
+        try:
+            ok, _ = check_console(paths, run_tests_flag=args.test, capture=False)
+            if not ok:
+                print("Console check FAILED")
+                return 1
+            built = build_console(paths, args.dry_run)
+            close_app()
+            layout_install_dir(paths, built, args.dry_run, console_only=True)
+            print("keeper: untouched (--console-only)")
+        finally:
+            relaunch_console(paths, state["was_running"])
+        print(f"Done in {time.perf_counter() - t0:.2f}s")
+        return 0
 
     try:
         # The checks run on the bundled runtime, so it and its packages come first.
         ensure_runtime(paths, args.dry_run, args.embed_zip)
-        ensure_site_packages(paths, args.dry_run, before_replace=quiesce)
+        ensure_site_packages(paths, args.dry_run, before_replace=lambda: (close_app(), stop_keeper_once()))
 
         # (a) Check
         if not run_all_checks(paths):
@@ -906,8 +1078,12 @@ def main(argv=None) -> int:
         # (b) Build console
         built = build_console(paths, args.dry_run)
 
-        # (c) Lay out install directory (running consoles closed first, relaunched at the end)
-        quiesce()
+        # (c) Lay out install directory; stop keeper only when bridge/site-packages actually changed.
+        close_app()
+        if bridge_needs_update(paths):
+            stop_keeper_once()
+        elif not state["keeper_stopped"]:
+            print("keeper: untouched (bridge unchanged)")
         layout_install_dir(paths, built, args.dry_run)
 
         # (d) Shortcuts
@@ -918,7 +1094,7 @@ def main(argv=None) -> int:
 
     rt_mb = get_dir_size_mb(paths.target_install / "runtime")
     sp_mb = get_dir_size_mb(paths.target_install / "site-packages")
-    print(f"\nInstalled size: runtime={rt_mb:.1f} MB, site-packages={sp_mb:.1f} MB, total={rt_mb + sp_mb:.1f} MB")
+    print(f"\nInstalled size: runtime={rt_mb:.1f} MB, site-packages={sp_mb:.1f} MB, total={rt_mb + sp_mb:.1f} MB (done in {time.perf_counter() - t0:.2f}s)")
     return 0
 
 
