@@ -449,9 +449,24 @@ func (a *App) pollStatus(url string) {
 		}
 		// Even identical reports advance the history and re-anchor the clocks.
 		return switching != a.switching || wakeErr != a.wakeErr || alert != a.logsAlert || !warned && a.idleWarned ||
-			sampled != a.histAt && slices.Contains(a.plotVisible[:], true) ||
-			!reflect.DeepEqual(prev, st) || a.clockChanged()
+			a.reportNeedsFrame(prev, sampled)
 	})
+}
+
+func (a *App) reportNeedsFrame(prev *Status, sampled time.Time) bool {
+	if prev == nil || sampled != a.histAt && slices.Contains(a.plotVisible[:], true) {
+		return true
+	}
+	// Poll and second hand have different phases. Re-anchor immediately,
+	// but let the mounted clocks show a correction on their next tick.
+	old, st := *prev, a.status
+	old.Uptime, old.IdleRemaining, old.SessionCU = st.Uptime, st.IdleRemaining, st.SessionCU
+	if old.LLM != nil && st.LLM != nil && ago(old.LLM.LastActiveAge) == ago(st.LLM.LastActiveAge) {
+		l := *old.LLM
+		l.LastActiveAge = st.LLM.LastActiveAge
+		old.LLM = &l
+	}
+	return !reflect.DeepEqual(&old, st)
 }
 
 func (a *App) applyStatus(st *Status) {
