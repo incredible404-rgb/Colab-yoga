@@ -6,6 +6,8 @@ adapting them to colab_yoga_bridge, plus tests for URL parsing and runner select
 """
 from __future__ import annotations
 
+import atexit
+import shutil
 import contextlib
 import io
 import json
@@ -36,6 +38,7 @@ import keep_policy
 
 # Nothing here may write to the real %LOCALAPPDATA%\Colab-yoga: a test that cares patches its own.
 _SANDBOX = tempfile.mkdtemp(prefix="colab-yoga-test-")
+atexit.register(shutil.rmtree, _SANDBOX, ignore_errors=True)
 cb._colab_yoga_config_dir = lambda: _SANDBOX
 from test_auth_failures import MemoryTokenStore, isolate_token_store
 
@@ -43,6 +46,7 @@ from test_auth_failures import MemoryTokenStore, isolate_token_store
 isolate_token_store()
 # No test may touch the real %LOCALAPPDATA%\Colab-yoga\ledger.json; tests that read it patch their own.
 _LEDGER_SANDBOX = Path(tempfile.mkdtemp()) / "ledger.json"
+atexit.register(shutil.rmtree, _LEDGER_SANDBOX.parent, ignore_errors=True)
 cb.ledger_state_path = lambda: str(_LEDGER_SANDBOX)
 
 
