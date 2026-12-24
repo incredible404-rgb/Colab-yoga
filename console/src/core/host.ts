@@ -53,8 +53,9 @@ export interface Host {
   /** Runs a bridge command that prints one JSON object as its last line. */
   bridge(command: BridgeCommand, args: string[], timeoutMs: number): Promise<Json>;
   /** Runs `wake`, handing over each line. `done` rejects when it exits with a failure. With
-   * `grab` it asks again and again until Colab has a machine. */
-  wake(gpu: string, grab: boolean, onLine: (line: string) => void): WakeRun;
+   * `grab` it asks again and again until Colab has a machine. With `loadModelId` on a fresh
+   * machine, passes `--load <slug>` so the server begins loading immediately after boot. */
+  wake(gpu: string, grab: boolean, onLine: (line: string) => void, loadModelId?: string): WakeRun;
   /** Reads Magpie's own config and asks its command whether the gateway answers. */
   magpie(tsURL: string): Promise<MagpieProbe>;
 

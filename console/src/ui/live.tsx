@@ -29,22 +29,24 @@ export function Gauge(props: { value: number; tone: Tone | "ram"; label: string 
 const SAMPLES = 48;
 
 /** The last two minutes of a share of something, 0 to 1. A new sample slides in from the right
- * edge rather than the line jumping a step every 2.5 s, then a ring ripples from it. */
-export function Spark(props: { at: number; values: number[]; color: "chart-vram" | "chart-ram" | "chart-disk" }) {
+ * edge rather than the line jumping a step every 2.5 s, then a ring ripples from it. When
+ * `active` is false (scrolled out of view or window hidden) or reduced motion is enabled, it
+ * settles directly at the endpoint and requests no animation frames. */
+export function Spark(props: { at: number; values: number[]; color: "chart-vram" | "chart-ram" | "chart-disk"; active?: boolean }) {
   const slide = createAnimatedValue(0);
   const ripple = createAnimatedValue(1);
-  let first = true;
+  let lastAt = 0;
   effect(() => {
-    const reduced = reduceMotion();
-    if (reduced) {
-      // Reduced motion: stop any in-flight slide/ripple immediately and draw straight at endpoint.
+    const quiet = reduceMotion() || props.active === false;
+    if (quiet) {
       slide.set(0);
       ripple.set(1);
     }
-    if (!props.at) return;
-    const plays = !first && !reduced;
-    first = false;
-    if (!plays) return;
+    const at = props.at;
+    if (!at || at === lastAt) return;
+    const hadPrev = lastAt !== 0;
+    lastAt = at;
+    if (!hadPrev || quiet) return;
     slide.set(1);
     void slide.timing(0, { duration: 700, easing: Easing.bezier(0.2, 0, 0, 1), frameRate: 60 });
     ripple.set(0);
@@ -68,12 +70,12 @@ export function Spark(props: { at: number; values: number[]; color: "chart-vram"
       cx.moveTo(x(0), y(0));
       for (let i = 1; i < v.length; i++) cx.bezierCurveTo(x(i) - step / 2, y(i - 1), x(i) - step / 2, y(i), x(i), y(i));
     };
-    const reduced = reduceMotion();
+    const quiet = reduceMotion() || props.active === false;
     cx.save();
     cx.beginPath();
     cx.rect(0, 0, width, height);
     cx.clip();
-    if (!reduced) cx.translate(slide.mul(step), 0);
+    if (!quiet) cx.translate(slide.mul(step), 0);
     const under = cx.createLinearGradient(0, 0, 0, height);
     under.addColorStop(0, `${color.slice(0, 7)}48`);
     under.addColorStop(1, `${color.slice(0, 7)}04`);
@@ -91,7 +93,7 @@ export function Spark(props: { at: number; values: number[]; color: "chart-vram"
     line();
     cx.stroke();
     const last = v.length - 1;
-    if (!reduced) {
+    if (!quiet) {
       cx.fillStyle = ripple.interpolate({ inputRange: [0, 1], outputRange: [`${color.slice(0, 7)}60`, `${color.slice(0, 7)}00`] });
       cx.beginPath();
       cx.arc(x(last) - 4, y(last), ripple.mul(10).add(3), 0, Math.PI * 2);

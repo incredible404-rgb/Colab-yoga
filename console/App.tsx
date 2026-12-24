@@ -8,28 +8,37 @@ import process from "process";
 import trayHeldIcon from "./resources/tray-held.png";
 import trayIcon from "./resources/tray.png";
 import { Store } from "./src/context";
-import { thousands } from "./src/core/format";
 import { systemHost } from "./src/core/systemHost";
+import { type TrayInput, trayKeepSubmenuItems, traySignature, trayStatusLine, trayTooltip } from "./src/core/tray";
 import { Shell } from "./src/pages/Shell";
 import { type Console, createConsole } from "./src/store";
 
-/** The tray's hint: which build this is (its version says nsh), and the two numbers that matter. */
-function trayTip(c: Console): string {
+function trayInput(c: Console): TrayInput {
   const a = c.account();
-  const name = `Colab-yoga ${c.host.version}`.trim();
   const w = c.wake();
-  if (w?.grab) {
-    const state = w.grab.stopping ? "正在停止抢机器" : w.grab.tries > 0 ? `正在抢 ${w.gpu} · ${w.grab.tries} 次` : `正在抢 ${w.gpu}…`;
-    return `${name} · ${state}`;
-  }
-  if (!a.known) return name;
-  if (!a.loggedIn) return `${name} · 未绑定 Google 账号`;
-  const billing = a.active > 0 ? `计费中 ${c.rate().rate.toFixed(2)} CU/h` : "不在计费";
-  const held = a.active > 0 && c.kept().mode === "hold" ? " · 一直留着" : "";
-  return `${name} · ${billing} · 余额 ${thousands(c.balance())} CU${held}`;
+  return {
+    version: c.host.version,
+    accountKnown: a.known,
+    loggedIn: a.loggedIn,
+    active: a.active,
+    balance: c.balance(),
+    rate: c.rate().rate,
+    wakeGpu: w ? w.gpu : null,
+    wakeGrab: !!w?.grab,
+    grabTries: w?.grab?.tries ?? 0,
+    grabStopping: !!w?.grab?.stopping,
+    kept: c.kept(),
+    reporting: !!c.live(),
+    serverIdleMin: c.live()?.idle_timeout_minutes ?? 0,
+    idleRemainingSec: c.idleRemaining(),
+    connected: c.connected(),
+    tsURL: c.tsURL(),
+    nowMs: c.now(),
+  };
 }
 
-/** The tray, and what brings the window back or ends the app. */
+/** The tray, and what brings the window back or ends the app. Menu rebuilds only when its
+ * rendered text/checked/enabled state actually changes (minute-level cadence). */
 function live(c: Console): void {
   const show = () => {
     c.touchClock();
@@ -37,8 +46,6 @@ function live(c: Console): void {
     Window.get("main")?.focus();
   };
   const quit = () => void c.quit(() => Application.quit());
-  // On Windows, single-instance relaunches emit `reopen` before `secondInstance`, so listening
-  // only to `secondInstance` lets keeper `--background` reminder launches stay quiet in the tray.
   if (c.host.os === "windows") {
     Application.on("secondInstance", ({ args }) => {
       if (args.includes("--background")) void c.checkReminders();
@@ -48,19 +55,42 @@ function live(c: Console): void {
     Application.on("reopen", show);
   }
   Application.on("quitRequest", quit);
+
+  let lastSig = "";
   effect(() => {
-    const held = c.account().active > 0 && c.kept().mode === "hold";
+    const input = trayInput(c);
+    const sig = traySignature(input);
+    if (sig === lastSig) return;
+    lastSig = sig;
+    const held = input.active > 0 && input.kept.mode === "hold";
+    const isUntil = input.kept.mode === "until" && !!c.machine();
     Tray.set({
       icon: held ? trayHeldIcon : trayIcon,
-      tooltip: trayTip(c),
+      tooltip: trayTooltip(input),
       onClick: show,
       menu: [
-        { label: "打开 Colab-yoga", onSelect: show },
-        { label: "打开网页对话", disabled: !c.tsURL(), onSelect: c.openWeb },
+        { label: trayStatusLine(input), disabled: true },
         {
-          label: c.kept().mode === "until" && c.machine() ? "续 1 小时" : "续时",
-          disabled: (c.kept().mode === "hold" && !!c.machine()) || (!c.connected() && c.kept().mode !== "until"),
-          onSelect: () => (c.kept().mode === "until" ? c.extendUntilHour() : void c.touch()),
+          label: "留多久",
+          submenu: trayKeepSubmenuItems(input).map((item) =>
+            item.minutes !== null
+              ? { label: item.label, checked: item.checked, onSelect: () => c.setIdle(item.minutes!) }
+              : {
+                  label: item.label,
+                  onSelect: () => {
+                    show();
+                    c.page.set("connection");
+                  },
+                },
+          ),
+        },
+        { type: "separator" },
+        { label: "打开 Colab-yoga", onSelect: show },
+        { label: "打开网页对话", disabled: !input.tsURL, onSelect: c.openWeb },
+        {
+          label: isUntil ? "续 1 小时" : "续时",
+          disabled: held || (!input.connected && !isUntil),
+          onSelect: () => (isUntil ? c.extendUntilHour() : void c.touch()),
         },
         {
           label: "释放全部实例…",

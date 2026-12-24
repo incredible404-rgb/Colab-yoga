@@ -1,6 +1,6 @@
 import { computed, type JSX, Text, View, type ViewRef } from "nsh";
 import { Menu } from "nsh/base";
-import { useConsole } from "../context";
+import { PageViewport, useConsole } from "../context";
 import { ago, agoMinutes, clockTime, hms, mmss, thousands } from "../core/format";
 import { GRAB_HINT, grabLine, keepLine } from "../core/keep";
 import { lastSettle, spent } from "../core/ledger";
@@ -14,6 +14,7 @@ import { Roll, Swap } from "../ui/text";
 import { mcpSummary, type WayIn, waysIn } from "../ways";
 import { CreditsSection } from "./CreditsSection";
 import { CheckItem, grabOff, wakeOff } from "./TopBar";
+import { UsageSection } from "./UsageSection";
 
 export function Dashboard() {
   const c = useConsole();
@@ -58,7 +59,7 @@ function ReminderBar() {
 
 // ─── Current model ────────────────────────────────────────────────────────────
 
-type ModelState = "grabbing" | "waking" | "loading" | "serving" | "failed" | "empty" | "lost" | "none";
+type ModelState = "grabbing" | "waking" | "loading" | "stuck" | "serving" | "failed" | "empty" | "lost" | "none";
 
 function ModelCard() {
   const c = useConsole();
@@ -67,6 +68,7 @@ function ModelCard() {
     if (c.grabWon() || c.wake()?.grab) return "grabbing";
     if (c.wake()) return "waking";
     if (c.loadingModel()) return "loading";
+    if (c.modelStuck()) return "stuck";
     if (c.served()) return "serving";
     if (c.wakeFailure() && !c.connected()) return "failed";
     if (c.connected()) return "empty";
@@ -78,6 +80,7 @@ function ModelCard() {
       case "grabbing": return ["抢机器中", "warning"];
       case "waking": return ["唤醒中", "warning"];
       case "loading": return ["加载中", "warning"];
+      case "stuck": return ["没有反应", "destructive"];
       case "serving": return c.inferring() ? ["推理中", "info"] : ["运行中", "success"];
       case "failed": return ["唤醒失败", "destructive"];
       case "empty": return ["未加载", "idle"];
@@ -89,6 +92,7 @@ function ModelCard() {
       case "grabbing": return `正在抢 ${c.wake()?.gpu ?? c.gpu()}`;
       case "waking": return c.wake()?.redeploying ? "正在重新部署服务端" : `正在唤醒 ${c.wake()!.gpu}`;
       case "loading": return c.switching() ? `正在装载 ${c.modelName(c.switching()!.id)}` : "正在装载模型";
+      case "stuck": return "模型没有反应";
       case "serving": return c.served()!.model?.name ?? c.served()!.alias;
       case "failed": return "唤醒失败";
       case "empty": return "实例已就绪，还没有模型";
@@ -98,6 +102,7 @@ function ModelCard() {
   };
   const advice = () => {
     switch (state()) {
+      case "stuck": return "进程还在，但 30 秒没有应答。可以重新加载它，或换一个。";
       case "empty":
         return c.catalog().models.length
           ? "点顶栏的「加载模型」，默认选中上次用的那个，再点一次就开始。"
@@ -140,6 +145,7 @@ function ModelCard() {
         <If when={(c.live()?.vram_total_gb ?? 0) > 0}><Vram /></If>
         <If when={!!c.live() || c.access().llama.ok}><Serving /></If>
         <If when={state() === "serving"}><ModelActions /></If>
+        <If when={state() === "stuck"}><StuckActions /></If>
       </View>
     </Card>
   );
@@ -229,7 +235,7 @@ function LoadProgress() {
   const st = () => c.live();
   return (
     <View class="gap-3">
-      <StageTrack names={LOAD_STAGES} at={st()?.is_loading_vram && !st()?.is_downloading ? 1 : 0} />
+      <StageTrack names={LOAD_STAGES} at={(st()?.is_loading_vram || st()?.llm_server?.state === "starting") && !st()?.is_downloading ? 1 : 0} />
       <Gauge value={st()?.task_progress || -1} tone="clay" label="装载进度" />
       <If when={st()?.task_message}>
         {(m) => <View tooltip={hint(() => m())}><Text class="text-note tabular-nums text-muted-foreground line-clamp-1">{m()}</Text></View>}
@@ -323,14 +329,67 @@ function ModelActions() {
   );
 }
 
+function StuckActions() {
+  const c = useConsole();
+  const reloadId = () => c.live()?.llm_server?.modelId || c.lastModel();
+  const off = () => (c.connected() ? "" : "云端服务端没连上");
+  const change = () => <Button opens label="切换模型" off={off() || (c.catalog().models.length ? "" : "模型库是空的")} />;
+  return (
+    <View class="flex-row flex-wrap gap-2">
+      <If when={reloadId()}>
+        {(id) => (
+          <Button
+            kind="warn"
+            label="重新加载"
+            off={off()}
+            onPress={() => c.loadModel(id())}
+          />
+        )}
+      </If>
+      <If when={!off() && c.catalog().models.length} else={change()}>
+        <Menu offset={6} {...popup} popupClass={`${popup.popupClass} min-w-72 max-w-[420px] p-1`} trigger={change()}>
+          <Each of={c.catalog().models} key={(m) => m.id}>
+            {(m) => (
+              <CheckItem
+                label={m().name}
+                checked={reloadId() === m().id}
+                detail={m().sizeGB > 0 ? `${m().sizeGB.toFixed(0)} GB` : ""}
+                onSelect={() => c.loadModel(m().id)}
+              />
+            )}
+          </Each>
+        </Menu>
+      </If>
+      <Confirm
+        button={{ kind: "danger", label: "卸载", off: off() }}
+        title="卸载没有反应的模型？"
+        cost="停止 :8081 推理进程并释放显存；GPU 仍在计费，不用了请点「释放」。"
+        yes="确认卸载"
+        danger
+        onYes={() => void c.unload(reloadId())}
+      />
+    </View>
+  );
+}
+
 // ─── Bill ─────────────────────────────────────────────────────────────────────
 
 function BillCard() {
   const c = useConsole();
   const burning = () => (c.connected() || c.account().active > 0) && c.rate().rate > 0;
   const known = () => c.account().known && c.account().loggedIn;
+  const cachedOnStart = () => !c.account().known && c.ledger().checkedAt > 0;
+  const staleRunning = () =>
+    known() && c.accountFailures() > 0 && c.balanceReadAt() > 0 && c.now() - c.balanceReadAt() > 300_000;
+  const balanceText = () => {
+    if (known()) return `${thousands(c.balance())} CU`;
+    if (cachedOnStart()) return `${thousands(c.ledger().balance)} CU`;
+    return "—";
+  };
   const under = () => {
+    if (cachedOnStart()) return `${clockTime(c.ledger().checkedAt)} 读到的余额`;
     if (!known()) return "";
+    if (staleRunning()) return `${clockTime(c.balanceReadAt())} 读到的余额`;
     const said: string[] = [];
     if (c.rate().rate > 0) said.push(`按当前速率约可用 ${(c.balance() / c.rate().rate).toFixed(0)} 小时`);
     if (c.billingLive()) {
@@ -377,7 +436,7 @@ function BillCard() {
       sub="余额与扣费以 Colab 官方账本的实际扣减为准"
       badge={<Pill text={burning() ? "计费中" : "未计费"} tone={burning() ? "clay" : "idle"} />}
     >
-      <Metric size="figure" down label="账户余额" value={known() ? `${thousands(c.balance())} CU` : "—"} sub={under()} tip="Colab 官方账本余额。账本约每 5 分钟结算一次，结算之间余额不动" />
+      <Metric size="figure" down label="账户余额" value={balanceText()} sub={under()} tip="Colab 官方账本余额。账本约每 5 分钟结算一次，结算之间余额不动" />
       <View class="flex-row flex-wrap items-start gap-x-9 gap-y-3.5">
         <Metric size="big" label="扣费速率" value={`${c.rate().rate.toFixed(2)} CU/h`} sub={c.rate().steps ? "账本实测" : c.rate().rate > 0 ? "官方报价" : ""} tone={c.rate().rate > 0 ? "clay" : undefined} tip={rateTip()} />
         {/* Clocks change in place to keep connected redraw rate low (6dd7cdb). */}
@@ -387,6 +446,7 @@ function BillCard() {
         </View>
         <Metric size="big" label="本次已花" value={bill().value} sub={bill().sub} tip={bill().tip} />
       </View>
+      <UsageSection />
       <CreditsSection />
       <KeepBlock />
       <View class="flex-row items-center gap-2">
@@ -427,26 +487,30 @@ function KeepBlock() {
 
 function HardwareCard() {
   const c = useConsole();
+  const vp = PageViewport();
+  const active = () => c.shown() && c.page() === "dashboard" && (vp ? vp.visible() : true);
   const of = (used?: number, total?: number) => (total ? `${(used ?? 0).toFixed(1)} / ${total.toFixed(0)} GB` : "—");
   return (
-    <Card nth={3} title="硬件" sub="近 2 分钟走势，每 2.5 秒一个点">
-      <View class="flex-row flex-wrap items-stretch gap-3.5">
-        <SparkTile label="GPU 显存" value={of(c.live()?.vram_used_gb, c.live()?.vram_total_gb)} color="chart-vram" values={c.history().vram} at={c.history().at} />
-        <SparkTile label="系统内存" value={of(c.live()?.ram_used_gb, c.live()?.ram_total_gb)} color="chart-ram" values={c.history().ram} at={c.history().at} />
-        <SparkTile label="实例磁盘" value={of(c.live()?.disk_used_gb, c.live()?.disk_total_gb)} color="chart-disk" values={c.history().disk} at={c.history().at} />
-      </View>
-    </Card>
+    <View onLayout={(e) => vp?.reportCard(e.bounds.origin.y, e.bounds.size.height)}>
+      <Card nth={3} title="硬件" sub="近 2 分钟走势，每 2.5 秒一个点">
+        <View class="flex-row flex-wrap items-stretch gap-3.5">
+          <SparkTile label="GPU 显存" value={of(c.live()?.vram_used_gb, c.live()?.vram_total_gb)} color="chart-vram" values={c.history().vram} at={c.history().at} active={active()} />
+          <SparkTile label="系统内存" value={of(c.live()?.ram_used_gb, c.live()?.ram_total_gb)} color="chart-ram" values={c.history().ram} at={c.history().at} active={active()} />
+          <SparkTile label="实例磁盘" value={of(c.live()?.disk_used_gb, c.live()?.disk_total_gb)} color="chart-disk" values={c.history().disk} at={c.history().at} active={active()} />
+        </View>
+      </Card>
+    </View>
   );
 }
 
-function SparkTile(props: { label: string; value: string; color: "chart-vram" | "chart-ram" | "chart-disk"; values: number[]; at: number }) {
+function SparkTile(props: { label: string; value: string; color: "chart-vram" | "chart-ram" | "chart-disk"; values: number[]; at: number; active: boolean }) {
   return (
     <Tile class="min-w-[200px] basis-60 gap-2.5">
       <View class="flex-row items-center">
         <Text class="flex-1 text-body text-foreground-2">{props.label}</Text>
         <Roll text={props.value} line={18} class="text-note text-foreground" />
       </View>
-      <Spark at={props.at} values={props.values} color={props.color} />
+      <Spark at={props.at} values={props.values} color={props.color} active={props.active} />
     </Tile>
   );
 }

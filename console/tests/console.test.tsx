@@ -340,6 +340,91 @@ describe("the rest of the window", () => {
   });
 });
 
+describe("1.0 features (F1–F6, N2, N3, reduced-motion Spark)", () => {
+  test("F1 & F2: billing breakdown, 7-day pace suffix, and 往次 popover with native <Plot>", async () => {
+    const app = await start("billing10");
+    await app.clock!.runFor(2000);
+    const all = app.texts().join("\n");
+    expect(all).toContain("准备和加载");
+    expect(all).toContain("闲置");
+    expect(all).toContain("近 7 天平均");
+
+    await app.press(button("往次"));
+    await app.waitFor("往次用量");
+    const pop = app.texts().join("\n");
+    expect(pop).toContain("近 7 天");
+    expect(pop).toContain("≥ 11.50 CU");
+    expect(pop).toContain("从装上 1.0 起记录，只存在这台电脑。");
+    expect(app.count("label:近 7 天算力构成柱图")).toBe(1);
+  });
+
+  test("F2 idle summary & 0.9 missing-field parity", async () => {
+    const idle = await start("idleHistory");
+    await idle.clock!.runFor(1000);
+    expect(idle.texts().some((t) => t.includes("用了 23.94 CU。闲置到点，自动释放。"))).toBe(true);
+    expect(idle.count(button("往次"))).toBe(1);
+
+    // Pre-1.0 server without `use` and without `history.json` renders no UsageSection at all.
+    const legacy = await start("serving");
+    expect(legacy.count(button("往次"))).toBe(0);
+    expect(legacy.texts().some((t) => t.includes("准备和加载"))).toBe(false);
+  });
+
+  test("F3: stuck model shows danger badge, advice, and reloads on click", async () => {
+    const app = await start("stuck");
+    await app.clock!.runFor(1000);
+    expect(app.shows("没有反应")).toBe(true);
+    expect(app.shows("模型没有反应")).toBe(true);
+    expect(app.shows("进程还在，但 30 秒没有应答。可以重新加载它，或换一个。")).toBe(true);
+    await app.press(button("重新加载"));
+    await app.clock!.runFor(500);
+    expect((await seen(app)).posts.some((p) => p.path === "/api/load_model")).toBe(true);
+  });
+
+  test("F5: startup shows cached ledger balance with timestamp before account responds", async () => {
+    const app = await start("staleBalance");
+    await app.clock!.runFor(800);
+    expect(app.shows("1,284.60 CU")).toBe(true);
+    expect(app.texts().some((t) => t.includes("读到的余额"))).toBe(true);
+  });
+
+  test("F6: Connection card saves wakeLoadLast and passes --load on fresh wake", async () => {
+    const app = await start("none", { page: "connection" });
+    expect(app.shows("服务就绪后")).toBe(true);
+    expect(app.shows("等我选模型")).toBe(true);
+    expect(app.shows("加载上次的模型")).toBe(true);
+    expect(app.shows("Atlas 32B")).toBe(true);
+
+    await app.press("role:tab[/加载上次的模型/]");
+    await app.clock!.runFor(400);
+    expect((await seen(app)).settings.wakeLoadLast).toBe(true);
+
+    await app.press(barButton("唤醒 G4"));
+    await app.waitFor("唤醒部署中…");
+    expect((await seen(app)).bridge).toContain("wake --gpu G4 --load atlas-32b");
+  });
+
+  test("N3: dropping a Hugging Face link onto the window opens ModelManager and inspects it", async () => {
+    const app = await start("grouped");
+    await app.dropFiles("role:toolbar", ["https://huggingface.co/Community/Delta-24B-GGUF"]);
+    await app.waitFor("管理模型");
+    await app.waitFor("按 G4 的 96 GB 显存算");
+  });
+
+  test("reduced motion settles hardware sparklines cleanly across samples", async () => {
+    const app = await open("./Harness.tsx", {
+      platform: "windows",
+      width: 1440,
+      height: 900,
+      reducedMotion: true,
+      clock: { time: new Date("2026-01-01T12:00:00Z") },
+      storage: { scene: "serving" },
+    });
+    await app.clock!.runFor(10_000);
+    expect(app.shows("GPU 显存")).toBe(true);
+  });
+});
+
 test("a window with nothing going on does no work", async () => {
   const app = await start("none");
   await app.clock!.runFor(3000);

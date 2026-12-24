@@ -52,6 +52,18 @@ function Runtime() {
           onChange={c.setGpu}
         />
       </View>
+      <View class="gap-2">
+        <Text class="text-note text-muted-foreground">服务就绪后</Text>
+        <Segmented
+          label="服务就绪后"
+          value={c.wakeLoadLast() ? "last" : "manual"}
+          options={[
+            { value: "manual", label: "等我选模型" },
+            { value: "last", label: "加载上次的模型", note: c.wakeLoadTarget()?.name ?? "还没加载过模型" },
+          ]}
+          onChange={(v) => c.setWakeLoadLast(v === "last")}
+        />
+      </View>
       <View class="flex-row flex-wrap gap-2">
         <Button label={label()} off={wakeBtnOff()} tip="已有实例时复用同一台机器，只重启服务端；:8081 上的模型不受影响" onPress={() => void c.startWake()} />
         <If when={c.wake()?.grab} else={

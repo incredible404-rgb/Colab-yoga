@@ -1,7 +1,7 @@
 import { createAnimatedValue, createMotion, Easing, effect, type JSX, reduceMotion, Scroll, type ScrollRef, setColorScheme, Shader, signal, Text, token, View, type ViewRef } from "nsh";
 import { Dialog } from "nsh/base";
 import theme from "../../theme.json";
-import { useConsole } from "../context";
+import { PageViewport, useConsole, type ViewportTracker } from "../context";
 import type { Toast } from "../store";
 import { Button } from "../ui/controls";
 import { atOnce, follow, spring } from "../ui/motion";
@@ -70,16 +70,50 @@ function ThemeCurtain() {
   );
 }
 
+const HF_LINK_RE = /^https?:\/\/(?:www\.)?huggingface\.co\/[^\s]+/i;
+
+function pickHfLink(links: readonly string[]): string {
+  return links.find((u) => HF_LINK_RE.test(u.trim()))?.trim() ?? "";
+}
+
 function Main() {
   const c = useConsole();
+  const dropLink = signal("");
   return (
-    <View class="flex-1">
+    <View
+      testID="shell-root"
+      class="flex-1"
+      onFileDragEnter={(e) => {
+        const hf = pickHfLink(e.links);
+        if (hf) dropLink.set(hf);
+      }}
+      onFileDragLeave={() => dropLink.set("")}
+      onFileDrop={(e) => {
+        dropLink.set("");
+        const hf = pickHfLink(e.links);
+        if (hf) c.dropHfLink(hf);
+      }}
+    >
       <TopBar />
       <View class="min-h-0 flex-1 flex-row">
         <Nav />
         <Page />
         <Logs />
       </View>
+      <If when={dropLink()}>
+        {(link) => (
+          <View
+            class="absolute inset-0 items-center justify-center bg-background/80 p-8"
+            style={{ pointerEvents: "none" }}
+          >
+            <View class="max-w-[520px] items-center gap-2 rounded-(--radius-card) border border-clay/70 bg-popover px-8 py-6 shadow-lg">
+              <Text class="font-serif text-title text-popover-foreground">松手检查这个模型</Text>
+              <Text class="font-mono text-note text-foreground-2 line-clamp-1">{link()}</Text>
+              <Text class="text-note text-muted-foreground">将打开「管理模型」并检查 G4 显存匹配版本</Text>
+            </View>
+          </View>
+        )}
+      </If>
     </View>
   );
 
@@ -94,10 +128,51 @@ function Main() {
 }
 
 function PageScroll(props: { children: JSX.Element }) {
+  const visible = signal(true);
+  let scrollY = 0;
+  let viewH = 0;
+  let innerY = 0;
+  let cardY = 0;
+  let cardH = 0;
+  const recompute = () => {
+    const next = viewH <= 0 || cardH <= 0 ? true : innerY + cardY + cardH > scrollY && innerY + cardY < scrollY + viewH;
+    if (next !== visible()) visible.set(next);
+  };
+  const tracker: ViewportTracker = {
+    reportCard(top, height) {
+      cardY = top;
+      cardH = height;
+      recompute();
+    },
+    visible: () => visible(),
+  };
   return (
-    <Scroll class="flex-1" contentClass="px-8 pb-9 pt-7">
-      <View class="mx-auto w-full max-w-[1176px] gap-[22px]">{props.children}</View>
-    </Scroll>
+    <PageViewport.Provider value={tracker}>
+      <Scroll
+        class="flex-1"
+        contentClass="px-8 pb-9 pt-7"
+        scrollEventThrottle={100}
+        onLayout={(e) => {
+          viewH = e.bounds.size.height;
+          recompute();
+        }}
+        onScroll={(e) => {
+          scrollY = e.offset.y;
+          viewH = e.size.height;
+          recompute();
+        }}
+      >
+        <View
+          class="mx-auto w-full max-w-[1176px] gap-[22px]"
+          onLayout={(e) => {
+            innerY = e.bounds.origin.y;
+            recompute();
+          }}
+        >
+          {props.children}
+        </View>
+      </Scroll>
+    </PageViewport.Provider>
   );
 }
 

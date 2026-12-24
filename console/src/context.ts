@@ -9,3 +9,12 @@ export function useConsole(): Console {
   if (!c) throw new Error("rendered outside Store.Provider");
   return c;
 }
+
+/** Tracks whether a child card inside PageScroll intersects the visible scroll viewport without
+ * triggering per-pixel reactive updates while scrolling. */
+export interface ViewportTracker {
+  reportCard(top: number, height: number): void;
+  readonly visible: () => boolean;
+}
+
+export const PageViewport = context<ViewportTracker | null>(null);

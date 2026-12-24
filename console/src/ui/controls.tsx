@@ -199,7 +199,7 @@ export function Segmented<T extends string | number>(props: {
           <Tab
             selected={props.value === o().value}
             onPress={() => props.value !== o().value && props.onChange(o().value)}
-            class="group items-center rounded-md px-3.5 py-1.5 focus-visible:ring-2 focus-visible:ring-ring"
+            class="group items-center justify-center rounded-md px-3.5 py-1.5 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Text class={`text-body font-semibold text-foreground-2 ${tint()} group-hover:text-foreground group-selected:text-foreground`}>{o().label}</Text>
             <If when={o().note}>

@@ -118,6 +118,15 @@ describe("status", () => {
     expect(forwards({ reachable: false })).toBe(true);
     expect(forwards({})).toBe(false);
   });
+  test("1.0 use counters require all three fields, and llm_server.state falls back to online", () => {
+    expect(parseStatus({ use: { busy_s: 100, loading_s: 50, idle_s: 200 } }).use).toEqual({ busy_s: 100, loading_s: 50, idle_s: 200 });
+    expect(parseStatus({ use: { busy_s: 100 } }).use).toBe(null);
+    expect(parseStatus({}).use).toBe(null);
+    expect(parseStatus({ llm_server: { online: false, state: "starting" } }).llm_server?.state).toBe("starting");
+    expect(parseStatus({ llm_server: { online: false, state: "stuck" } }).llm_server?.state).toBe("stuck");
+    expect(parseStatus({ llm_server: { online: true } }).llm_server?.state).toBe("ready");
+    expect(parseStatus({ llm_server: { online: false } }).llm_server?.state).toBe("off");
+  });
 });
 
 describe("access", () => {
@@ -336,4 +345,65 @@ test("M2: failed first-time keep rolls back optimistic state when keep.json does
   expect(c.kept().mode).toBe("hold");
   await until(() => c.kept().mode === "idle");
   expect(c.kept().mode).toBe("idle");
+});
+
+describe("1.0 store behaviors (F5/F6)", () => {
+  test("F5: cached ledger balance clears on logout or account switch", async () => {
+    const { host, scene } = fakeHost("staleBalance");
+    const c = await createConsole(host);
+    await c.start();
+    await until(() => c.ledger().checkedAt > 0 && c.accountFailures() > 0);
+    expect(c.ledger().balance).toBe(1284.6);
+    expect(c.accountFailures()).toBeGreaterThan(0);
+
+    // Confirming not logged in immediately clears cached ledger balance.
+    scene.authError = undefined;
+    scene.loggedIn = false;
+    await c.refreshAccount();
+    expect(c.ledger().checkedAt).toBe(0);
+    expect(c.account().loggedIn).toBe(false);
+  });
+
+  test("F6: wakeLoadLast passes --load only on fresh machines when last model is in catalog", async () => {
+    const runCase = async (name: SceneName, setup: (c: Console, scene: Scene) => Promise<void>) => {
+      const f = fakeHost(name);
+      const c = await createConsole(f.host);
+      await setup(c, f.scene);
+      await c.startWake();
+      return { c, wake: f.calls.bridge.find((b) => b.startsWith("wake")) };
+    };
+    const [offCase, onCase, redeployCase, missingCase] = await Promise.all([
+      // Default false -> never passes --load
+      runCase("none", async (c) => {
+        await c.start();
+        await until(() => c.catalog().models.length > 0);
+        expect(c.wakeLoadLast()).toBe(false);
+      }),
+      // Enabled with valid lastModel -> fresh wake passes --load atlas-32b
+      runCase("none", async (c) => {
+        await c.start();
+        await until(() => c.catalog().models.length > 0);
+        c.setWakeLoadLast(true);
+      }),
+      // Enabled during redeploy (active > 0) -> never passes --load
+      runCase("lost", async (c) => {
+        await c.start();
+        await until(() => c.account().active === 1);
+        c.setWakeLoadLast(true);
+      }),
+      // Enabled when catalog has no matching model -> never passes --load
+      runCase("noRunners", async (c, scene) => {
+        scene.active = false;
+        scene.server = false;
+        await c.start();
+        await until(() => c.account().known);
+        c.setWakeLoadLast(true);
+        expect(c.wakeLoadTarget()).toBe(null);
+      }),
+    ]);
+    expect(offCase.wake).toBe("wake --gpu G4");
+    expect(onCase.wake).toBe("wake --gpu G4 --load atlas-32b");
+    expect(redeployCase.wake).toBe("wake --gpu G4");
+    expect(missingCase.wake).toBe("wake --gpu G4");
+  });
 });

@@ -183,7 +183,7 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
       return tagIn(r.headers.get("location") ?? "");
     },
     bridge,
-    wake(gpu, grab, onLine) {
+    wake(gpu, grab, onLine, loadModelId) {
       let cancelled = false;
       let cancel = () => {
         cancelled = true; // before it has started
@@ -191,7 +191,8 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
       let landed = () => {};
       const done = atRoot(() => new Promise<void>((resolve, reject) => {
         // A grab takes as long as it takes and is only ever asked to stop.
-        const run = shell(paths.appDir, bridgeWords("wake", ["--gpu", gpu, ...(grab ? ["--grab", "--stdin-cancel"] : [])]), grab ? undefined : WAKE_LIMIT);
+        const args = ["--gpu", gpu, ...(grab ? ["--grab", "--stdin-cancel"] : []), ...(loadModelId ? ["--load", loadModelId] : [])];
+        const run = shell(paths.appDir, bridgeWords("wake", args), grab ? undefined : WAKE_LIMIT);
         const child = process.spawn(run.command, run.args, { ...run.options, lines: true, stdin: grab ? "pipe" : undefined });
         let limit: ReturnType<typeof setTimeout> | undefined;
         landed = () => {

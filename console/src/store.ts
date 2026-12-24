@@ -48,6 +48,7 @@ import {
   visibleGroupSlots as railVisibleGroupSlots,
 } from "./core/rail";
 import { parseStatus, type Status } from "./core/status";
+import { emptyHistoryBook, type HistoryBook, historyWindowSummary, parseHistoryBook } from "./core/usage";
 import { newerThan, RELEASES, UPDATE_EVERY, versionNumbers } from "./core/update";
 import { readWakeLine, WAKE_STAGES, wakeStageOf } from "./core/wake";
 
@@ -217,6 +218,7 @@ export async function createConsole(host: Host) {
   const mcpURL = signal(str(settings, "accessMcpURL", "http://127.0.0.1:3426"));
   const mcpRoot = signal(str(settings, "accessMcpRoot", host.defaultMcpRoot));
   const gpu = signal<Gpu>(choice(GPUS, settings.wakeGPUChoiceV2, "G4"));
+  const wakeLoadLast = signal<boolean>(flag(settings, "wakeLoadLast"));
   // Any non-standard idleMinutes (including legacy 0) normalizes to 30 for new machines.
   const idleMinutes = signal<number>(choice(IDLE_KEEP_CHOICES, settings.idleTimeoutMinutes, 30));
   const theme = signal<Theme>(choice(["dark", "light"], settings.consoleTheme, "dark"));
@@ -241,7 +243,9 @@ export async function createConsole(host: Host) {
   const statusAt = signal(0);
   const account = signal<Account>(noAccount);
   const accountAt = signal(0);
+  const accountFailures = signal(0);
   const ledger = signal<Ledger>(emptyLedger);
+  const historyBook = signal<HistoryBook>(emptyHistoryBook());
   const keepBook = signal<KeepBook>(emptyKeepBook());
   const reminder = signal<Reminder | null>(null);
   const access = signal<Access>(noAccess);
@@ -296,6 +300,7 @@ export async function createConsole(host: Host) {
   let lastKeeperStart = 0;
   let runnersStamp: string | null = null;
   let ledgerStamp: string | null = null;
+  let historyStamp: string | null = null;
   let keepStamp: string | null = null;
   let remindersStamp: string | null = null;
   let reminderSeen = num(settings, "reminderSeen", 0);
@@ -344,6 +349,11 @@ export async function createConsole(host: Host) {
   const live = computed(() => (connected() ? status() : null));
   const modelById = (id: string): Model | undefined => catalog().models.find((m) => m.id === id);
   const modelName = (id: string) => modelById(id)?.name ?? id;
+  /** F6: the catalog model that will auto-load after a fresh wake when wakeLoadLast is on. */
+  const wakeLoadTarget = computed<Model | null>(() => {
+    const id = lastModel();
+    return id ? modelById(id) ?? null : null;
+  });
 
   const served = computed<{ alias: string; model: Model | undefined } | null>(() => {
     const llm = live()?.llm_server;
@@ -361,7 +371,9 @@ export async function createConsole(host: Host) {
     return `云端正在运行 ${on.model?.name ?? on.alias}，切换会先停掉它：网页、Magpie 和 MCP 里正在进行的对话会中断。新模型下载并装载要几分钟。`;
   };
 
-  const loadingModel = computed(() => switching() !== null || !!live()?.is_loading_vram || !!live()?.is_downloading);
+  const loadingModel = computed(() =>
+    switching() !== null || !!live()?.is_loading_vram || !!live()?.is_downloading || live()?.llm_server?.state === "starting");
+  const modelStuck = computed(() => live()?.llm_server?.state === "stuck");
   const inferring = computed(() => (live() ? (live()!.llm_server?.slotsBusy ?? 0) : access().llama.slotsBusy) > 0);
   const recovering = computed(() => !connected() && account().active > 0);
   const busy = computed(() => !!wake() || grabWon() || releasing() || discovering() || loadingModel() || inferring() || recovering());
@@ -379,8 +391,19 @@ export async function createConsole(host: Host) {
     return measured ?? { rate: officialRate(), steps: 0 };
   });
   const balance = computed(() => (ledger().checkedAt > accountAt() ? ledger().balance : account().balance));
+  const balanceReadAt = computed(() => Math.max(accountAt(), ledger().checkedAt));
   const pending = computed(() => (billingLive() ? pendingCU(ledger(), rate().rate, now()) : 0));
   const signingIn = computed(() => binding() || (account().known && !account().loggedIn && !connected() && !skipSignIn()));
+
+  const historySummary = computed(() => {
+    const l = ledger();
+    const rawUse = live()?.use ?? null;
+    const liveUse = rawUse ? { busyS: rawUse.busy_s, loadingS: rawUse.loading_s, idleS: rawUse.idle_s } : null;
+    const liveSession = billingLive() && l.session
+      ? { startMs: l.session.startAt, spent: spent(l), exact: l.session.exact, use: liveUse }
+      : null;
+    return historyWindowSummary(historyBook(), now(), liveSession);
+  });
 
   /** Endpoint of the currently held machine, or "" when none. */
   const machine = computed(() => {
@@ -663,7 +686,7 @@ export async function createConsole(host: Host) {
       if (/失败|异常/.test(st.task_message)) logsAlert.set(!logsOpen());
     });
     const job = switching();
-    if (job && !job.asking && !st.is_loading_vram && !st.is_downloading) {
+    if (job && !job.asking && !st.is_loading_vram && !st.is_downloading && st.llm_server?.state !== "starting") {
       switching.set(null);
       const llm = st.llm_server;
       if (llm?.online && llm.modelId === job.id) flash(`${modelName(job.id)} 已就绪`);
@@ -710,22 +733,45 @@ export async function createConsole(host: Host) {
   };
 
   // ─── Account & credits ──────────────────────────────────────────────────────
+  const clearCachedBalance = () => {
+    ledgerStamp = null;
+    batch(() => {
+      ledger.set(emptyLedger);
+      accountAt.set(0);
+    });
+  };
+
   const refreshAccount = () =>
     once("查询账号", async () => {
       let m: Json;
       try {
         m = await host.bridge("auth_status", [], 75_000);
       } catch (e) {
+        batch(() => {
+          accountFailures.update((n) => n + 1);
+          now.set(Date.now());
+        });
         log(`查询 Colab 账号失败：${shortError(e)}`);
         return;
       }
       const acct = parseAccount(m);
       if ("error" in acct) {
-        if (flag(m, "reauth_required")) account.update((a) => ({ ...a, known: true, loggedIn: false }));
+        batch(() => {
+          accountFailures.update((n) => n + 1);
+          now.set(Date.now());
+        });
+        if (flag(m, "reauth_required")) {
+          clearCachedBalance();
+          account.update((a) => ({ ...a, known: true, loggedIn: false }));
+        }
         log(`查询 Colab 账号失败：${acct.error}`);
         return;
       }
+      const prevEmail = account().email;
+      const switched = prevEmail !== "" && acct.email !== "" && prevEmail.toLowerCase() !== acct.email.toLowerCase();
+      if (!acct.loggedIn || switched) clearCachedBalance();
       batch(() => {
+        accountFailures.set(0);
         account.set(acct);
         accountAt.set(Date.now());
         now.set(Date.now());
@@ -776,6 +822,7 @@ export async function createConsole(host: Host) {
       flash(`绑定失败：${m}`);
       return false;
     }
+    clearCachedBalance();
     batch(() => {
       binding.set(false);
       skipSignIn.set(false);
@@ -789,6 +836,7 @@ export async function createConsole(host: Host) {
     once("退出账号", async () => {
       await endGrab();
       const m = await authCommand("auth_logout", [], "未知错误");
+      if (typeof m !== "string") clearCachedBalance();
       flash(typeof m === "string" ? `退出账号失败：${m}` : "已退出 Google 账号");
       await refreshAccount();
     });
@@ -827,6 +875,28 @@ export async function createConsole(host: Host) {
     const file = await host.readFile(paths.ledger);
     if (file) ledger.set(parseLedger(parseObject(file.text)));
     ledgerStamp = stamp;
+  };
+
+  const readHistoryFile = async () => {
+    const stamp = await host.fileStamp(paths.history);
+    if (stamp === null) {
+      if (historyStamp !== null) {
+        historyStamp = null;
+        historyBook.set(emptyHistoryBook());
+      }
+      return;
+    }
+    if (stamp === historyStamp) return;
+    historyStamp = stamp;
+    const file = await host.readFile(paths.history);
+    if (!file) return;
+    const { book, error } = parseHistoryBook(file.text);
+    if (error) {
+      log(`history.json 读不出来（已忽略，未改写）：${error}`);
+      historyBook.set(emptyHistoryBook());
+      return;
+    }
+    historyBook.set(book);
   };
 
   const readKeepFile = async (force = false) => {
@@ -1047,6 +1117,14 @@ export async function createConsole(host: Host) {
         }
       });
     });
+  };
+
+  const dropHfLink = (raw: string) => {
+    const link = cleanHfLink(raw);
+    if (!link) return;
+    modelLink.set(link);
+    openManage();
+    void inspectLink();
   };
 
   const inspectLink = () => {
@@ -1306,8 +1384,11 @@ export async function createConsole(host: Host) {
   const startWake = (grab = false) =>
     once("唤醒", async () => {
       // Redeploying a live runtime preserves its existing GPU type instead of replacing it.
+      const redeploying = account().active > 0;
       const curAccel = account().accel as Gpu;
-      const wanted: Gpu = !grab && account().active > 0 && GPUS.includes(curAccel) ? curAccel : gpu();
+      const wanted: Gpu = !grab && redeploying && GPUS.includes(curAccel) ? curAccel : gpu();
+      // F6: only fresh machines auto-load the last model; redeploying an existing runtime never passes --load.
+      const loadSlug = !redeploying && wakeLoadLast() ? (wakeLoadTarget()?.id ?? "") : "";
       const t0 = Date.now();
       batch(() => {
         now.set(t0);
@@ -1317,7 +1398,7 @@ export async function createConsole(host: Host) {
           startedAt: t0,
           stage: 0,
           line: "",
-          redeploying: account().active > 0,
+          redeploying,
           grab: grab ? { tries: 0, attempt: 1, askedAt: t0, reason: "", nextAt: 0, stopping: false } : null,
         });
         wakeFailure.set(null);
@@ -1366,7 +1447,7 @@ export async function createConsole(host: Host) {
           }
           wake.update((w) => w && { ...w, line: shownLine, stage, grab: stage > 0 ? null : w.grab });
         }
-      });
+      }, loadSlug || undefined);
       stopWake = () => {
         stopped = true;
         wake.update((w) => w && w.grab && { ...w, grab: { ...w.grab, stopping: true } });
@@ -1471,6 +1552,7 @@ export async function createConsole(host: Host) {
   const step = () => {
     tick++;
     void once("读取账本", readLedger);
+    void once("读取往次", readHistoryFile);
     const due = schedule(tick, !shown(), connected(), account().active);
     if (due.status && serverURL()) void pollStatus(serverURL());
     if (due.account) void refreshAccount();
@@ -1486,6 +1568,7 @@ export async function createConsole(host: Host) {
   const start = async () => {
     await reloadCatalog().catch((e: unknown) => log(`模型清单读不出来：${shortError(e)}`));
     void once("读取账本", readLedger);
+    void once("读取往次", readHistoryFile);
     void readKeepFile();
     void ensureKeeper();
     void refreshAccount();
@@ -1500,9 +1583,9 @@ export async function createConsole(host: Host) {
   return {
     host,
     // settings
-    serverURL, tsURL, mcpURL, mcpRoot, gpu, idleMinutes, theme, lastModel,
+    serverURL, tsURL, mcpURL, mcpRoot, gpu, wakeLoadLast, wakeLoadTarget, idleMinutes, theme, lastModel,
     // live state
-    shown, now, page, catalog, connected, failures, status, live, account, ledger, keepBook, reminder,
+    shown, now, page, catalog, connected, failures, status, live, account, accountAt, accountFailures, ledger, historyBook, keepBook, reminder,
     access, keeperAlive, history, logs, serverLog, logsOpen, logsAlert, toasts, wake, grabWon, wakeFailure,
     switching, releasing, discovering, mcpStarting, mcpError, ask, quitAsk, binding, skipSignIn, authBusy, updateTag,
     // rail state & derived
@@ -1514,10 +1597,10 @@ export async function createConsole(host: Host) {
     // model manager state & actions
     manageOpen, modelLink, modelBusy, modelError, modelNoHelper, modelOffers, modelChecked, modelRepo,
     modelVariants, modelBest, modelPick, modelManages, modelRefuses, removedModels,
-    openManage, clearInspect, inspectLink, addPicked, cannotRemove, removeModel, askRemove, restoreModel, recheckModels,
+    openManage, clearInspect, dropHfLink, inspectLink, addPicked, cannotRemove, removeModel, askRemove, restoreModel, recheckModels,
     // derived
-    served, loadingModel, inferring, busy, idleRemaining, uptime, billingLive, officialRate, rate, balance, pending, signingIn,
-    machine, kept, keepText, serverUpdateNeeded,
+    served, loadingModel, modelStuck, inferring, busy, idleRemaining, uptime, billingLive, officialRate, rate, balance, balanceReadAt, pending, signingIn,
+    historySummary, machine, kept, keepText, serverUpdateNeeded,
     modelById, modelName,
     // actions
     start, dropToast, startBinding, submitAuthCode, logout, refreshAccount, saveCreditArrivals,
@@ -1585,6 +1668,11 @@ export async function createConsole(host: Host) {
     setGpu(g: Gpu) {
       gpu.set(g);
       save({ wakeGPUChoiceV2: g });
+    },
+    setWakeLoadLast(v: boolean) {
+      if (wakeLoadLast() === v) return;
+      wakeLoadLast.set(v);
+      save({ wakeLoadLast: v });
     },
     setTheme(t: Theme) {
       theme.set(t);

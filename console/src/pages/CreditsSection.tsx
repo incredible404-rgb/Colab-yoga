@@ -24,7 +24,7 @@ interface EditableRow extends ArrivalRowInput {
 export function CreditsSection() {
   const c = useConsole();
   const lots = computed(() => (c.account().known && c.account().loggedIn ? c.account().credits : []));
-  const summary = computed(() => creditSummary(lots(), c.now(), c.rate().rate));
+  const summary = computed(() => creditSummary(lots(), c.now(), c.rate().rate, c.historySummary().avgDaily));
   const open = signal(false);
 
   // Arrival editor state lives inside the popover; resets if account changes.

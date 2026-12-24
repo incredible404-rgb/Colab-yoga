@@ -62,6 +62,18 @@ export interface Scene {
   outdatedHelper?: boolean;
   /** Initially removed built-in models returned by model_list. */
   removed?: { slug: string; name: string }[];
+  /** F1: /api/status `use` counters (busy/loading/idle seconds). Omit for pre-1.0 server. */
+  use?: { busy_s: number; loading_s: number; idle_s: number };
+  /** F3: explicit /api/status llm_server.state ("off"|"starting"|"ready"|"stuck"). */
+  llmState?: "off" | "starting" | "ready" | "stuck";
+  /** F2: initial history.json contents (object or raw string for corrupt-file tests). */
+  historyDoc?: Json | string;
+  /** F5: initial ledger.json contents even when server is offline (startup cached balance). */
+  initialLedger?: Json;
+  /** F5: simulate auth_status failure message. */
+  authError?: string;
+  /** F5: optional artificial delay for auth_status in ms. */
+  authDelayMs?: number;
 }
 
 const MODELS: Record<string, FakeModelEntry> = {
@@ -85,6 +97,18 @@ const base: Scene = {
 
 const DEMO_NOW_S = Math.floor(new Date("2026-01-01T12:00:00Z").getTime() / 1000);
 const DAY_S = 86400;
+
+const DEMO_HISTORY_7D: Json = {
+  v: 1,
+  since: DEMO_NOW_S - 10 * DAY_S,
+  sessions: [
+    { start: DEMO_NOW_S - 6 * DAY_S - 7200, end: DEMO_NOW_S - 6 * DAY_S, gpu: "G4", spent: 18.4, exact: true, why: "idle_release", use: { busy_s: 4200, loading_s: 900, idle_s: 2100 } },
+    { start: DEMO_NOW_S - 5 * DAY_S - 5400, end: DEMO_NOW_S - 5 * DAY_S, gpu: "G4", spent: 14.2, exact: true, why: "released", use: { busy_s: 3600, loading_s: 600, idle_s: 1200 } },
+    { start: DEMO_NOW_S - 3 * DAY_S - 9000, end: DEMO_NOW_S - 3 * DAY_S, gpu: "G4", spent: 22.8, exact: true, why: "until_release", use: { busy_s: 5200, loading_s: 1100, idle_s: 2700 } },
+    { start: DEMO_NOW_S - 2 * DAY_S - 4500, end: DEMO_NOW_S - 2 * DAY_S, gpu: "G4", spent: 11.5, exact: false, why: "no_assignment", use: { busy_s: 1800, loading_s: 700, idle_s: 2000 } },
+    { start: DEMO_NOW_S - 1 * DAY_S - 8580, end: DEMO_NOW_S - 1 * DAY_S, gpu: "G4", spent: 23.94, exact: true, why: "idle_release", use: { busy_s: 4200, loading_s: 900, idle_s: 3480 } },
+  ],
+};
 
 export const scenes = {
   signedOut: { ...base, loggedIn: false },
@@ -148,6 +172,48 @@ export const scenes = {
   scarce: { ...base, wakeError: "Colab 暂时没有可用的 G4，请稍后再试", refusals: 1000 },
   mcpTaken: { ...base, mcpError: "端口 3426 被其他程序占用" },
   noRunners: { ...base, active: true, server: true, runners: false },
+  billing10: {
+    ...base,
+    active: true,
+    server: true,
+    serverVersion: "1.4.0",
+    localServerVersion: "1.4.0",
+    serving: "atlas-32b-q6",
+    mcp: true,
+    forwards: true,
+    slotsBusy: 1,
+    use: { busy_s: 1420, loading_s: 360, idle_s: 1090 },
+    historyDoc: DEMO_HISTORY_7D,
+    credits: [
+      { amount: 500, left: 210.5, after: DEMO_NOW_S - 78 * DAY_S, seen: DEMO_NOW_S - 78 * DAY_S + 300, expires: DEMO_NOW_S + 12 * DAY_S },
+      { amount: 1000, left: 1000, after: DEMO_NOW_S - 20 * DAY_S, seen: DEMO_NOW_S - 20 * DAY_S + 300, expires: DEMO_NOW_S + 70 * DAY_S },
+    ],
+  },
+  idleHistory: {
+    ...base,
+    historyDoc: DEMO_HISTORY_7D,
+  },
+  stuck: {
+    ...base,
+    active: true,
+    server: true,
+    serverVersion: "1.4.0",
+    localServerVersion: "1.4.0",
+    serving: "atlas-32b-q6",
+    llmState: "stuck",
+    use: { busy_s: 1200, loading_s: 300, idle_s: 1500 },
+  },
+  staleBalance: {
+    ...base,
+    authError: "网络超时",
+    initialLedger: {
+      balance: 1284.6,
+      checked_ts: DEMO_NOW_S - 600,
+      active: 0,
+      official_rate: 0,
+      poll_s: 15,
+    },
+  },
 } satisfies Record<string, Scene>;
 
 export type SceneName = keyof typeof scenes;
@@ -188,6 +254,10 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
   const keepDoc: Json = scene.keepDoc ? clone(scene.keepDoc) : { machines: {}, next: null };
   files.set(paths.keep, JSON.stringify(keepDoc));
   if (scene.remindersDoc) files.set(paths.reminders, JSON.stringify(scene.remindersDoc));
+  if (scene.historyDoc !== undefined) {
+    files.set(paths.history, typeof scene.historyDoc === "string" ? scene.historyDoc : JSON.stringify(scene.historyDoc));
+  }
+  if (scene.initialLedger) files.set(paths.ledger, JSON.stringify(scene.initialLedger));
 
   const startedAt = Date.now() - (scene.server ? 47 * 60_000 : 0);
   let bootedAt = startedAt;
@@ -227,6 +297,9 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     }
     const wave = (period: number, by: number) => Math.sin(polls / period) * by;
     const vram = loading && vramLoading ? 4 + progress * 38 : scene.serving ? 43.6 + wave(3, 1.6) : 0.6;
+    const llmState = scene.llmState ?? (loading ? "starting" : scene.serving ? "ready" : "off");
+    const online = scene.llmState ? scene.llmState === "ready" : !!scene.serving;
+    const modelId = Object.values(modelsMap).find((m) => m.alias === scene.serving)?.slug ?? (loading?.id ?? "");
     return {
       server_version: scene.serverVersion ?? "1.3.0",
       runners_sha: pushedSha,
@@ -239,20 +312,27 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       idle_remaining_seconds: Math.max(0, scene.idleRemaining - (now - idleFrom) / 1000),
       is_downloading: downloading, is_loading_vram: vramLoading, task_progress: progress, task_message: message,
       console_lines: ["INFO  服务端已启动 :7860", "INFO  推理服务 :8081 健康检查通过"],
+      ...(scene.use ? { use: scene.use } : {}),
       llm_server: {
-        online: !!scene.serving, alias: scene.serving ?? "", model_id: Object.values(modelsMap).find((m) => m.alias === scene.serving)?.slug ?? "",
-        slots_total: 4, slots_busy: scene.serving ? scene.slotsBusy : 0, n_ctx_per_slot: 262144, last_active_age_s: 12,
+        online,
+        ...(scene.llmState || scene.serverVersion === "1.4.0" ? { state: llmState } : {}),
+        alias: online ? (scene.serving ?? "") : "",
+        model_id: modelId,
+        slots_total: 4, slots_busy: online ? scene.slotsBusy : 0, n_ctx_per_slot: 262144, last_active_age_s: 12,
         mcp_bridge: { configured: scene.forwards, listening: scene.forwards, reachable: scene.forwards ? scene.mcp : null },
       },
     };
   };
 
-  const account = (): Json => ({
-    ok: true, logged_in: scene.loggedIn, email: scene.loggedIn ? "someone@example.com" : "",
-    paid_balance: 1284.6, burn_rate_hourly: scene.active ? rate : 0, active_assignments: scene.active ? 1 : 0,
-    sessions: scene.active ? [{ endpoint: "gpu-g4-s-asso1c0-3i88", accelerator: "G4" }] : [],
-    credits: scene.credits ?? [],
-  });
+  const account = (): Json =>
+    scene.authError
+      ? { ok: false, error: scene.authError }
+      : {
+          ok: true, logged_in: scene.loggedIn, email: scene.loggedIn ? "someone@example.com" : "",
+          paid_balance: 1284.6, burn_rate_hourly: scene.active ? rate : 0, active_assignments: scene.active ? 1 : 0,
+          sessions: scene.active ? [{ endpoint: "gpu-g4-s-asso1c0-3i88", accelerator: "G4" }] : [],
+          credits: scene.credits ?? [],
+        };
 
   const argVal = (args: string[], prefix: string) => args.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? "";
 
@@ -414,10 +494,14 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
         calls.posts.push({ path, body: init.body ?? {} });
         if (path === "/api/touch") idleFrom = Date.now();
         if (path === "/api/config_idle") idleMinutes = Number(init.body!.idle_timeout_minutes);
-        if (path === "/api/unload_model") scene.serving = null;
+        if (path === "/api/unload_model") {
+          scene.serving = null;
+          if (scene.llmState) scene.llmState = "off";
+        }
         if (path === "/api/load_model") {
           const m = Object.values(modelsMap).find((e) => e.slug === init.body!.model_id)!;
           scene.serving = null;
+          if (scene.llmState) scene.llmState = undefined;
           loading = { id: m.slug, alias: m.alias, at: Date.now() };
         }
         if (path === "/api/touch") scene.idleRemaining = 1800;
@@ -431,11 +515,12 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     latestTag: async () => scene.updateTag,
     async bridge(command, args) {
       calls.bridge.push([command, ...args].join(" "));
-      await wait(command === "stop_all" ? 1500 : 200);
+      const delay = command === "stop_all" ? 1500 : command === "auth_status" && scene.authDelayMs ? scene.authDelayMs : 200;
+      await wait(delay);
       return answers[command as Exclude<BridgeCommand, "wake">](args);
     },
-    wake(gpu, grab, onLine) {
-      calls.bridge.push(`wake --gpu ${gpu}${grab ? " --grab --stdin-cancel" : ""}`);
+    wake(gpu, grab, onLine, loadModelId) {
+      calls.bridge.push(`wake --gpu ${gpu}${grab ? " --grab --stdin-cancel" : ""}${loadModelId ? ` --load ${loadModelId}` : ""}`);
       let cancelled = false;
       const run = async () => {
         await wait(500);
@@ -469,6 +554,11 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
         Object.assign(scene, { active: true, server: true });
         bootedAt = Date.now();
         idleFrom = Date.now();
+        if (loadModelId && modelsMap[loadModelId]) {
+          const m = modelsMap[loadModelId]!;
+          scene.serving = null;
+          loading = { id: m.slug, alias: m.alias, at: Date.now() };
+        }
         onLine(`WAKE_URL: ${URL}`);
         await wait(700);
       };

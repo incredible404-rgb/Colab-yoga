@@ -66,12 +66,14 @@ function parseLlmState(m: Json, online: boolean): LlmState {
 
 function parseUse(m: Json | null): UseFields | null {
   if (!m) return null;
-  const hasAny = typeof m.busy_s === "number" || typeof m.loading_s === "number" || typeof m.idle_s === "number";
-  if (!hasAny) return null;
+  const b = num(m, "busy_s", NaN);
+  const l = num(m, "loading_s", NaN);
+  const i = num(m, "idle_s", NaN);
+  if (!Number.isFinite(b + l + i)) return null;
   return {
-    busy_s: Math.max(0, Math.trunc(num(m, "busy_s"))),
-    loading_s: Math.max(0, Math.trunc(num(m, "loading_s"))),
-    idle_s: Math.max(0, Math.trunc(num(m, "idle_s"))),
+    busy_s: Math.max(0, Math.trunc(b)),
+    loading_s: Math.max(0, Math.trunc(l)),
+    idle_s: Math.max(0, Math.trunc(i)),
   };
 }
 
