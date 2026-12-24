@@ -146,6 +146,8 @@ function useLiftScale(lifted: () => boolean) {
 
 function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
   const c = useConsole();
+  // Capture entrance motion once at mount so reordering (`nth` changing) never replays fade-in.
+  const enterStyle = arrive(props.nth + 2);
   const key = props.slot.key;
   const group = computed<ModelGroup | undefined>(() => c.visibleGroups().find((g) => g.key === key));
   const fullGroup = computed<ModelGroup | undefined>(() => c.orderedGroups().find((g) => g.key === key));
@@ -204,7 +206,7 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
                 canDrop={canGroupDrop}
                 onDrop={onGroupDrop}
                 style={{
-                  ...arrive(props.nth + 2),
+                  ...enterStyle,
                   scale,
                   zIndex: onTop() ? 30 : 0,
                 }}
@@ -279,7 +281,7 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
           canDrop={canGroupDrop}
           onDrop={onGroupDrop}
           style={{
-            ...arrive(props.nth + 2),
+            ...enterStyle,
             scale,
             zIndex: onTop() ? 30 : childFlying() ? 10 : 0,
           }}

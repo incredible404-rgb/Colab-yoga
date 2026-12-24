@@ -60,10 +60,10 @@ export function CreditsSection() {
     err.set("");
   };
 
-  const validation = computed(() => readArrivals(rows(), c.now()));
+  const validation = computed(() => readArrivals(rows(), Date.now()));
 
   const save = async () => {
-    const v = validation();
+    const v = readArrivals(rows(), Date.now());
     if (v.error || busy()) return;
     const acct = editingAccount();
     busy.set(true);
@@ -98,7 +98,8 @@ export function CreditsSection() {
           open={open()}
           onOpenChange={(e) => {
             open.set(e.open);
-            if (!e.open) editing.set(false);
+            if (e.open) c.touchClock();
+            else editing.set(false);
           }}
           align="end"
           offset={6}

@@ -169,6 +169,18 @@ describe("keep policy and idle release", () => {
     await app.clock!.runFor(300);
     expect(app.shows("GPU 将在约 10 分钟后释放")).toBe(false);
   });
+  test("H2: disconnected clock still computes until deadline from current Date.now() after 3h", async () => {
+    const app = await start("none", { page: "connection" });
+    await app.clock!.fastForward(3 * 3_600_000);
+    await app.press("role:tab[留到几点]");
+    await app.press(button("再留 2 小时"));
+    await app.clock!.runFor(400);
+    const keepCmd = (await seen(app)).bridge.find((b) => b.startsWith("keep until"));
+    expect(keepCmd).toBeDefined();
+    const untilSec = Number(/--until=(\d+)/.exec(keepCmd!)?.[1] ?? 0);
+    const expectedSec = Math.floor(new Date("2026-01-01T17:00:00Z").getTime() / 1000);
+    expect(Math.abs(untilSec - expectedSec)).toBeLessThan(120);
+  });
 });
 
 describe("model rail: groups, folding, pinning, hiding, and manager", () => {

@@ -87,20 +87,21 @@ function KeepCard() {
   });
 
   const capParsed = computed(() => parseCapText(capText()));
-  const clockTarget = computed(() => nextClock(untilText(), c.now()));
+  const clockTarget = computed(() => nextClock(untilText(), Date.now()));
 
   const holdNote = computed(() => {
     const parsed = capParsed();
     if (!parsed.ok || parsed.value === 0) return "不设提醒线也会提醒：1 小时没人用时说一声，之后越隔越久。";
     const r = c.rate().rate;
+    const nowMs = Date.now();
     if (r > 0 && c.machine()) {
-      const hitMs = c.now() + (parsed.value / r) * 3_600_000;
-      return `按现在每小时 ${r.toFixed(1)} CU，约到${dayTime(hitMs, c.now())}。只提醒，不会释放。`;
+      const hitMs = nowMs + (parsed.value / r) * 3_600_000;
+      return `按现在每小时 ${r.toFixed(1)} CU，约到${dayTime(hitMs, nowMs)}。只提醒，不会释放。`;
     }
     return "只提醒，不会释放。";
   });
 
-  const setUntil = (ms: number) => c.setKeep({ mode: "until", minutes: 0, untilMs: ms, cap: 0, before: 0, setAtMs: c.now() });
+  const setUntil = (ms: number) => c.setKeep({ mode: "until", minutes: 0, untilMs: ms, cap: 0, before: 0, setAtMs: Date.now() });
 
   return (
     <Card nth={2} title="留多久" sub="GPU 留到什么时候由你定。只对一台机器有效，下一台重新从「闲置就释放」开始">
@@ -129,7 +130,7 @@ function KeepCard() {
                   small
                   label={`闲置 ${mins()} 分钟`}
                   off={c.kept().mode === "idle" && c.kept().minutes === mins() ? "现在就是这样" : ""}
-                  onPress={() => c.setKeep({ mode: "idle", minutes: mins(), untilMs: 0, cap: 0, before: 0, setAtMs: c.now() })}
+                  onPress={() => c.setKeep({ mode: "idle", minutes: mins(), untilMs: 0, cap: 0, before: 0, setAtMs: Date.now() })}
                 />
               )}
             </Each>
@@ -141,13 +142,13 @@ function KeepCard() {
         <View class="gap-2.5">
           <Text class="text-body text-muted-foreground">到点就释放，提前 30 分钟和 10 分钟各提醒一次，随时可以改。</Text>
           <View class="flex-row flex-wrap items-center gap-2">
-            <Button small label="再留 2 小时" onPress={() => setUntil(c.now() + 2 * 3_600_000)} />
+            <Button small label="再留 2 小时" onPress={() => setUntil(Date.now() + 2 * 3_600_000)} />
             <Button small label="到晚上 12 点" onPress={() => {
-              const t = nextClock("24:00", c.now());
+              const t = nextClock("24:00", Date.now());
               if (t !== null) setUntil(t);
             }} />
             <Button small label="到早上 9 点" onPress={() => {
-              const t = nextClock("9:00", c.now());
+              const t = nextClock("9:00", Date.now());
               if (t !== null) setUntil(t);
             }} />
             <View class="w-[88px]">
@@ -158,7 +159,7 @@ function KeepCard() {
                 placeholder="21:30"
                 onChange={untilText.set}
                 onSubmit={() => {
-                  const t = clockTarget();
+                  const t = nextClock(untilText(), Date.now());
                   if (t !== null) setUntil(t);
                 }}
               />
@@ -168,7 +169,7 @@ function KeepCard() {
               label="设定"
               off={clockTarget() === null ? "填一个钟点，比如 21:30" : ""}
               onPress={() => {
-                const t = clockTarget();
+                const t = nextClock(untilText(), Date.now());
                 if (t !== null) setUntil(t);
               }}
             />
@@ -191,7 +192,7 @@ function KeepCard() {
               small
               label={c.kept().mode === "hold" ? "更新提醒线" : "一直留着"}
               off={!capParsed().ok ? "提醒线填一个大于 0 的数，或者留空" : ""}
-              onPress={() => c.setKeep({ mode: "hold", minutes: 0, untilMs: 0, cap: capParsed().value, before: 0, setAtMs: c.now() })}
+              onPress={() => c.setKeep({ mode: "hold", minutes: 0, untilMs: 0, cap: capParsed().value, before: 0, setAtMs: Date.now() })}
             />
           </View>
           <Text class="text-body text-warning">{holdNote()}</Text>

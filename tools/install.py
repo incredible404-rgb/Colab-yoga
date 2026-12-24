@@ -1048,6 +1048,9 @@ def main(argv=None) -> int:
         if not (paths.target_install / "bridge" / "colab_yoga_bridge.py").is_file() and not args.dry_run:
             print(f"error: {paths.target_install} is not installed yet; run 'python tools/install.py' once first.")
             return 1
+        if bridge_needs_update(paths) and not args.dry_run:
+            print("error: bridge changed since the last install; run full 'python tools/install.py' instead of --console-only.")
+            return 1
         try:
             ok, _ = check_console(paths, run_tests_flag=args.test, capture=False)
             if not ok:

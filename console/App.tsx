@@ -17,6 +17,11 @@ import { type Console, createConsole } from "./src/store";
 function trayTip(c: Console): string {
   const a = c.account();
   const name = `Colab-yoga ${c.host.version}`.trim();
+  const w = c.wake();
+  if (w?.grab) {
+    const state = w.grab.stopping ? "正在停止抢机器" : w.grab.tries > 0 ? `正在抢 ${w.gpu} · ${w.grab.tries} 次` : `正在抢 ${w.gpu}…`;
+    return `${name} · ${state}`;
+  }
   if (!a.known) return name;
   if (!a.loggedIn) return `${name} · 未绑定 Google 账号`;
   const billing = a.active > 0 ? `计费中 ${c.rate().rate.toFixed(2)} CU/h` : "不在计费";
@@ -27,11 +32,21 @@ function trayTip(c: Console): string {
 /** The tray, and what brings the window back or ends the app. */
 function live(c: Console): void {
   const show = () => {
+    c.touchClock();
     c.shown.set(true);
     Window.get("main")?.focus();
   };
   const quit = () => void c.quit(() => Application.quit());
-  Application.on("reopen", show);
+  // On Windows, single-instance relaunches emit `reopen` before `secondInstance`, so listening
+  // only to `secondInstance` lets keeper `--background` reminder launches stay quiet in the tray.
+  if (c.host.os === "windows") {
+    Application.on("secondInstance", ({ args }) => {
+      if (args.includes("--background")) void c.checkReminders();
+      else show();
+    });
+  } else {
+    Application.on("reopen", show);
+  }
   Application.on("quitRequest", quit);
   effect(() => {
     const held = c.account().active > 0 && c.kept().mode === "hold";

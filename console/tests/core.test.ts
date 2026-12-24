@@ -289,3 +289,51 @@ test("loading a model pushes an updated runners list first when server runners_s
   await until(() => calls.posts.some((p) => p.path === "/api/load_model"));
   expect(calls.bridge).toContain("push_runners");
 });
+
+test("H1: WAKE_MACHINE sets active >= 1 so keep choices during deployment target the new machine", async () => {
+  const { host, calls } = fakeHost("none");
+  const c = await createConsole(host);
+  await c.refreshAccount();
+  expect(c.machine()).toBe("");
+  const wakeDone = c.startWake();
+  await until(() => c.machine() === "gpu-g4-s-asso1c0-3i88");
+  c.setKeep({ mode: "hold", minutes: 0, untilMs: 0, cap: 150, before: 0, setAtMs: Date.now() });
+  await wakeDone;
+  expect(calls.bridge.some((b) => b.startsWith("keep hold --endpoint=gpu-g4-s-asso1c0-3i88"))).toBe(true);
+});
+
+test("H3: intermediate status polls during slow push_runners do not falsely fail loadModel", async () => {
+  const { host, calls } = fakeHost("empty");
+  const origBridge = host.bridge.bind(host);
+  host.bridge = async (cmd, args, timeout) => {
+    if (cmd === "push_runners") await new Promise((r) => setTimeout(r, 400));
+    return origBridge(cmd, args, timeout);
+  };
+  const c = await createConsole(host);
+  await c.start();
+  await until(() => c.connected());
+  const path = host.paths.runners[1]!;
+  const orig = JSON.parse((await host.readFile(path))!.text);
+  orig["slow-7b"] = { slug: "slow-7b", alias: "slow-7b-q4", name: "Slow 7B", files: [{ size: 4e9 }] };
+  await host.writeFile(path, JSON.stringify(orig));
+  await c.recheckModels();
+  c.loadModel("atlas-32b");
+  expect(c.switching()?.asking).toBe(true);
+  await until(() => calls.posts.some((p) => p.path === "/api/load_model"));
+  expect(calls.notified.filter((n) => n.includes("加载失败"))).toEqual([]);
+});
+
+test("M2: failed first-time keep rolls back optimistic state when keep.json does not exist", async () => {
+  const { host, files } = fakeHost("none");
+  files.delete(host.paths.keep);
+  const origBridge = host.bridge.bind(host);
+  host.bridge = async (cmd, args, timeout) => {
+    if (cmd === "keep") return { ok: false, error: "模拟写入失败" };
+    return origBridge(cmd, args, timeout);
+  };
+  const c = await createConsole(host);
+  c.setKeep({ mode: "hold", minutes: 0, untilMs: 0, cap: 100, before: 0, setAtMs: Date.now() });
+  expect(c.kept().mode).toBe("hold");
+  await until(() => c.kept().mode === "idle");
+  expect(c.kept().mode).toBe("idle");
+});

@@ -260,7 +260,7 @@ export async function createConsole(host: Host) {
   const grabWon = signal(false);
   /** Why the last wake failed, and where: shown until the next wake, a connection, or dismissed. */
   const wakeFailure = signal<{ stage: number; reason: string } | null>(null);
-  const switching = signal<{ id: string; at: number } | null>(null);
+  const switching = signal<{ id: string; at: number; asking: boolean } | null>(null);
   const releasing = signal(false);
   const discovering = signal(false);
   const mcpStarting = signal(false);
@@ -663,7 +663,7 @@ export async function createConsole(host: Host) {
       if (/失败|异常/.test(st.task_message)) logsAlert.set(!logsOpen());
     });
     const job = switching();
-    if (job && !st.is_loading_vram && !st.is_downloading) {
+    if (job && !job.asking && !st.is_loading_vram && !st.is_downloading) {
       switching.set(null);
       const llm = st.llm_server;
       if (llm?.online && llm.modelId === job.id) flash(`${modelName(job.id)} 已就绪`);
@@ -728,6 +728,7 @@ export async function createConsole(host: Host) {
       batch(() => {
         account.set(acct);
         accountAt.set(Date.now());
+        now.set(Date.now());
       });
       void readRemindersFile();
     });
@@ -829,9 +830,10 @@ export async function createConsole(host: Host) {
   };
 
   const readKeepFile = async (force = false) => {
+    if (!force && keepBusy) return;
     const stamp = await host.fileStamp(paths.keep);
     if (stamp === null) {
-      if (keepStamp !== null) {
+      if (keepStamp !== null || force) {
         keepStamp = null;
         keepBook.set(emptyKeepBook());
       }
@@ -1050,17 +1052,18 @@ export async function createConsole(host: Host) {
   const inspectLink = () => {
     const link = cleanHfLink(modelLink());
     if (!link || modelBusy()) return Promise.resolve();
-    clearInspect();
-    modelBusy.set("inspect");
     return once("model", async () => {
+      clearInspect();
+      modelBusy.set("inspect");
       let m: Json | null = null;
       let err: unknown = null;
       try {
         m = await host.bridge("model_inspect", ["--", link], MODEL_TIMEOUT);
       } catch (e) {
         err = e;
+      } finally {
+        modelBusy.set("");
       }
-      modelBusy.set("");
       if (applyModelFailure(m, err)) {
         if (m && Array.isArray(m.suggestions)) {
           modelOffers.set(
@@ -1100,31 +1103,34 @@ export async function createConsole(host: Host) {
     const pick = modelPick();
     const link = modelChecked();
     if (!pick || !link || modelBusy()) return Promise.resolve();
-    modelBusy.set("add");
-    modelError.set("");
     return once("model", async () => {
-      let m: Json | null = null;
-      let err: unknown = null;
+      modelBusy.set("add");
+      modelError.set("");
       try {
-        m = await host.bridge("model_add", [`--choice=${pick}`, "--", link], MODEL_TIMEOUT);
-      } catch (e) {
-        err = e;
+        let m: Json | null = null;
+        let err: unknown = null;
+        try {
+          m = await host.bridge("model_add", [`--choice=${pick}`, "--", link], MODEL_TIMEOUT);
+        } catch (e) {
+          err = e;
+        }
+        if (applyModelFailure(m, err)) return;
+        const slug = str(m!, "slug");
+        const name = str(m!, "name", "新模型");
+        batch(() => {
+          modelLink.set("");
+          clearInspect();
+          manageOpen.set(false);
+          if (slug) removedModels.update((list) => list.filter((r) => r.slug !== slug));
+        });
+        runnersStamp = null;
+        await reloadCatalog();
+        flash(`已加入 ${name}，在左栏加载`);
+        if (str(m!, "magpie") === "failed") log(`它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 ${str(m!, "alias")}`);
+        syncList();
+      } finally {
+        modelBusy.set("");
       }
-      modelBusy.set("");
-      if (applyModelFailure(m, err)) return;
-      const slug = str(m!, "slug");
-      const name = str(m!, "name", "新模型");
-      batch(() => {
-        modelLink.set("");
-        clearInspect();
-        manageOpen.set(false);
-        if (slug) removedModels.update((list) => list.filter((r) => r.slug !== slug));
-      });
-      runnersStamp = null;
-      await reloadCatalog();
-      flash(`已加入 ${name}，在左栏加载`);
-      if (str(m!, "magpie") === "failed") log(`它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 ${str(m!, "alias")}`);
-      syncList();
     });
   };
 
@@ -1138,33 +1144,36 @@ export async function createConsole(host: Host) {
 
   const removeModel = (m: Model) => {
     if (cannotRemove(m)) return Promise.resolve();
-    modelBusy.set("remove");
-    modelError.set("");
     return once("model", async () => {
-      let out: Json | null = null;
-      let err: unknown = null;
+      modelBusy.set("remove");
+      modelError.set("");
       try {
-        out = await host.bridge("model_remove", ["--", m.id], MODEL_TIMEOUT);
-      } catch (e) {
-        err = e;
-      }
-      modelBusy.set("");
-      if (applyModelFailure(out, err)) {
-        if (!manageOpen()) {
-          flash(modelError());
-          modelError.set("");
-          modelNoHelper.set(false);
+        let out: Json | null = null;
+        let err: unknown = null;
+        try {
+          out = await host.bridge("model_remove", ["--", m.id], MODEL_TIMEOUT);
+        } catch (e) {
+          err = e;
         }
-        return;
+        if (applyModelFailure(out, err)) {
+          if (!manageOpen()) {
+            flash(modelError());
+            modelError.set("");
+            modelNoHelper.set(false);
+          }
+          return;
+        }
+        if (!m.added) {
+          removedModels.update((list) => (list.some((r) => r.slug === m.id) ? list : [...list, { slug: m.id, name: m.name }]));
+        }
+        runnersStamp = null;
+        await reloadCatalog();
+        flash(`已移除 ${m.name}`);
+        if (out && str(out, "magpie") === "failed") log(`它没能从 Magpie 的模型列表里去掉，在 Magpie 里手动删掉 ${m.alias}`);
+        syncList();
+      } finally {
+        modelBusy.set("");
       }
-      if (!m.added) {
-        removedModels.update((list) => (list.some((r) => r.slug === m.id) ? list : [...list, { slug: m.id, name: m.name }]));
-      }
-      runnersStamp = null;
-      await reloadCatalog();
-      flash(`已移除 ${m.name}`);
-      if (out && str(out, "magpie") === "failed") log(`它没能从 Magpie 的模型列表里去掉，在 Magpie 里手动删掉 ${m.alias}`);
-      syncList();
     });
   };
 
@@ -1182,25 +1191,28 @@ export async function createConsole(host: Host) {
 
   const restoreModel = (slug: string) => {
     if (modelBusy()) return Promise.resolve();
-    modelBusy.set("restore");
-    modelError.set("");
     return once("model", async () => {
-      let m: Json | null = null;
-      let err: unknown = null;
+      modelBusy.set("restore");
+      modelError.set("");
       try {
-        m = await host.bridge("model_restore", ["--", slug], MODEL_TIMEOUT);
-      } catch (e) {
-        err = e;
+        let m: Json | null = null;
+        let err: unknown = null;
+        try {
+          m = await host.bridge("model_restore", ["--", slug], MODEL_TIMEOUT);
+        } catch (e) {
+          err = e;
+        }
+        if (applyModelFailure(m, err)) return;
+        const name = str(m!, "name", slug);
+        removedModels.update((list) => list.filter((r) => r.slug !== slug));
+        runnersStamp = null;
+        await reloadCatalog();
+        flash(`已放回 ${name}`);
+        if (str(m!, "magpie") === "failed") log(`它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 ${str(m!, "alias")}`);
+        syncList();
+      } finally {
+        modelBusy.set("");
       }
-      modelBusy.set("");
-      if (applyModelFailure(m, err)) return;
-      const name = str(m!, "name", slug);
-      removedModels.update((list) => list.filter((r) => r.slug !== slug));
-      runnersStamp = null;
-      await reloadCatalog();
-      flash(`已放回 ${name}`);
-      if (str(m!, "magpie") === "failed") log(`它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 ${str(m!, "alias")}`);
-      syncList();
     });
   };
 
@@ -1323,14 +1335,15 @@ export async function createConsole(host: Host) {
         } else if (e.kind === "error") {
           reason = e.reason;
         } else if (e.kind === "machine") {
-          if (e.endpoint || e.accel) {
+          if (e.endpoint) {
             account.update((a) => ({
               ...a,
-              endpoint: e.endpoint || a.endpoint,
+              active: Math.max(1, a.active),
+              endpoint: e.endpoint,
               accel: e.accel || a.accel,
             }));
+            void readKeepFile(true);
           }
-          void readKeepFile(true);
         } else if (e.kind === "grab") {
           tries = e.at.attempt;
           const nextAt = Date.now() + e.at.next * 1000;
@@ -1388,7 +1401,7 @@ export async function createConsole(host: Host) {
     const url = serverURL();
     if (!url || !connected() || switching()) return;
     flash(`${served() ? "正在切换到" : "正在加载"} ${modelName(id)}，下载并装载要几分钟`);
-    switching.set({ id, at: Date.now() });
+    switching.set({ id, at: Date.now(), asking: true });
     now.set(Date.now());
     void once("装载模型", async () => {
       try {
@@ -1396,6 +1409,7 @@ export async function createConsole(host: Host) {
         const st = await call(url, "/api/load_model", { model_id: id, context_length: ctxK * 1024, hf_token: hfToken });
         lastModel.set(id);
         save({ selectedModelID: id });
+        switching.update((j) => (j && j.id === id ? { ...j, asking: false } : j));
         applyStatus(st);
       } catch (e) {
         switching.set(null);
@@ -1508,6 +1522,8 @@ export async function createConsole(host: Host) {
     // actions
     start, dropToast, startBinding, submitAuthCode, logout, refreshAccount, saveCreditArrivals,
     discover, startWake: () => startWake(), loadModel, release, startMcp, setKeep,
+    checkReminders: () => ensureKeeper(),
+    touchClock: () => now.set(Date.now()),
     dismissReminder: () => reminder.set(null),
     setServerURL: (url: string) => setServerURL(url, true),
     switchCost,

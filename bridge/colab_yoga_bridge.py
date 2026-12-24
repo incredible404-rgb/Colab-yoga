@@ -1952,6 +1952,11 @@ def _open_console_in_tray() -> None:
         if sys.platform == "win32":
             _spawn_detached([app, "--background"], cwd=_install_dir(), env=env)
         else:
+            # On macOS, a running console already polls reminders.json; `open -g -a` would fire reopen.
+            r = subprocess.run(["pgrep", "-f", "Colab-yoga.app/Contents/MacOS/Colab-yoga"],
+                               capture_output=True, stdin=subprocess.DEVNULL)
+            if r.returncode == 0:
+                return
             subprocess.Popen(["open", "-g", "-a", app, "--args", "--background"], env=env)
     except OSError:
         pass

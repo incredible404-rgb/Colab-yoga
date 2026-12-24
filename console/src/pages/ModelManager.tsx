@@ -152,7 +152,7 @@ export function ModelManager() {
       </View>
 
       {/* Current catalog + removed models */}
-      <Scroll class="min-h-[140px] flex-1 border-t border-border-strong pt-3" contentClass="gap-3">
+      <Scroll class="h-[360px] border-t border-border-strong" contentClass="gap-3 pb-1 pt-3">
         <Each of={groups()} key={(g) => g.key}>
           {(g) => {
             const multi = () => g().models.length > 1;
