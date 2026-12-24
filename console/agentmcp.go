@@ -59,6 +59,8 @@ var agentTools = []agentTool{
 	{Name: "keep", Annotations: toolHints(false, false), run: (*App).agentKeepTool,
 		Description: "How many minutes without use until the machine releases itself. Also restarts the countdown.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"idle_minutes":{"type":"integer","enum":[15,30,60]}},"required":["idle_minutes"]}`)},
+	{Name: "set_appearance", Annotations: toolHints(false, false), run: (*App).agentLookTool, InputSchema: json.RawMessage(lookSchema),
+		Description: "How the Colab-yoga window looks: style, dark or light, background, accent, fonts, single colors. Changes only what is given, at once. Without arguments it changes nothing and answers with what is in use."},
 	{Name: "release", Annotations: toolHints(false, true), run: (*App).agentReleaseTool, InputSchema: noArguments,
 		Description: "Give the machine back. Billing stops, and every conversation on it ends: ask the user unless they said when to."},
 }

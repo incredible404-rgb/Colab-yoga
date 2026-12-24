@@ -110,7 +110,6 @@ var (
 		}),
 		s.When(switchingTheme, themeMotion),
 	)
-	flySurface    = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#30302E"))
 	flyCardShadow = s.Shadow(
 		s.BoxShadow{Y: 14, Blur: 30, Spread: -6, Color: s.LightDark(s.RGBA(0, 0, 0, 0.18), s.RGBA(0, 0, 0, 0.58))},
 		s.BoxShadow{Y: 3, Blur: 10, Spread: -2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(0, 0, 0, 0.32))},
@@ -127,6 +126,8 @@ var (
 // stagger is the delay between siblings arriving one after another.
 const stagger = 55 * time.Millisecond
 
+var still bool // the view is made again in place, and nothing in it arrives
+
 // arrive brings el in once, as it is made: lowered and a touch smaller, it rises into place
 // on a spring after delay. It does not fade in. On the GPU (seen with MyGo 0.8.3, Direct3D
 // 11) an area whose opacity animates flickers: recorded off a 120 Hz screen, 10 to 24
@@ -138,7 +139,11 @@ const stagger = 55 * time.Millisecond
 func arrive(el ui.Element, delay time.Duration, lift bool) ui.Element {
 	in := springEnter
 	in.Delay = delay
-	y, scale := ui.NewAnimated(18, in), ui.NewAnimated(0.985, in)
+	from, small := float32(18), float32(0.985)
+	if still {
+		from, small = 0, 1
+	}
+	y, scale := ui.NewAnimated(from, in), ui.NewAnimated(small, in)
 	y.Set(0)
 	scale.Set(1)
 	if lift {

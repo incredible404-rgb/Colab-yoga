@@ -288,7 +288,11 @@ func (a *App) agentsDialog() {
 		}
 		ui.Column().Style(s.Gap(6), s.Padding(0, 22)).Children(func() {
 			title("接到你的 agent", 22)
-			words("在这台电脑上用。Colab-yoga 要开着，收在托盘里也行。", 13, pal.Text2, s.Pretty(true))
+			where := "在这台电脑上用。Colab-yoga 要开着，收在托盘里也行。"
+			if a.localApart.Load() {
+				where = "在这台电脑上用。地址由后台进程提供，有机器在跑时，关掉或重启 Colab-yoga 也不会断。"
+			}
+			words(where, 13, pal.Text2, s.Pretty(true))
 		})
 		size := ui.Current().Size()
 		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(720, size.Get().Height-240) }), s.Width(s.Fill), s.Padding(0, 22), s.Gap(20)).Children(func() {

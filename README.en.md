@@ -46,6 +46,7 @@ For agents, click **接入…** on the dashboard; see [Agents](#agents). Click *
 - For agents: **接入** (connect) has the start commands for Claude Code and Codex, the OpenCode config, and adds a provider to Magpie with one click. An MCP server lets an agent read the balance, switch models and change the idle time; waking and releasing need your leave first.
 - Status and usage: balance, burn rate, VRAM, inference slots, and whether each way in works. A model that is loading, one that serves and one that no longer answers are told apart.
 - The cloud's model on this PC (optional): the model in the web chat can read and write files here and run commands. It starts with a wake and stops when the last session ends.
+- Your own look: pure black by default, with a warm gray and a light side. Pick a background, an accent and fonts on the **外观** page and the other colors follow; an agent connected over MCP can change them too.
 - Native UI: system tray, dark and light palettes, spring motion, press feedback, and reduced motion. Not connected, it draws no frames at all; connected, only for a new reading, a change of state, or a load.
 
 ## Deployment
@@ -97,7 +98,7 @@ It stages the package the same way an install does, in a temporary directory, zi
 
 ## Agents
 
-Colab-yoga has to be running; in the tray is enough. The dashboard's **接入…** has a button for all of this.
+On Windows a background process of its own serves the address: while a machine runs, closing, restarting or updating Colab-yoga cuts no conversation. On macOS Colab-yoga has to be running. The dashboard's **接入…** has a button for all of this.
 
 **Using the cloud's model**
 

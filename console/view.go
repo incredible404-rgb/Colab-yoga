@@ -18,11 +18,18 @@ func (a *App) view() {
 	c := ui.Current()
 	// Switching themes crossfades every color of the palette rather than flashing: each
 	// element's Transition eases it (themeMotion, colorMotion), and tone what Draw paints.
-	ui.Watch(a.follow(func() string { return a.themeName }), func(name, _ string) { c.SetTheme(consoleTheme(name)) })
+	ui.Watch(a.follow(a.dressKey), func(string, string) { c.SetTheme(a.dressed.theme(a.themeName)) })
 	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
-	a.dialogs()
-	ui.Column().Style(s.Size(s.Fill), s.Background(pal.Bg), themeMotion).Children(func() {
-		ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
+	made := false
+	ui.DynamicOn(a.follow(a.viewKey), func(string) {
+		dress(a.dressed, a.themeName)
+		still = made // made again in other colors, nothing arrives
+		defer func() { still = false }()
+		made = true
+		a.dialogs()
+		ui.Column().Style(s.Size(s.Fill), s.Background(pal.Bg), themeMotion).Children(func() {
+			ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
+		})
 	})
 }
 
@@ -70,10 +77,6 @@ func (a *App) busy() bool {
 }
 
 // ─── Top bar ──────────────────────────────────────────────────────────────────
-
-// barStyle is the bar across the top, of the console and of the sign-in page.
-var barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
-	s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
 
 // The buttons follow a session from left to right: wake, load a model, chat, keep alive,
 // release. At any time the one filled button is the step that comes next; a step that is
@@ -507,6 +510,7 @@ func (a *App) navList() {
 	ui.ScrollView().Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
 		a.navRow("dashboard", "仪表盘", "算力 · 模型 · 接入")
 		a.navRow("connection", "连接", "实例 · 留多久 · 服务地址")
+		a.navRow("look", "外观", "颜色 · 字体")
 
 		ui.Row().Style(s.Margin(18, 0, 6, 4), s.Gap(4), s.Align(s.Center)).Children(func() {
 			title("模型", 18, s.Grow(1))
@@ -527,11 +531,6 @@ func (a *App) navList() {
 		})
 	})
 }
-
-// quietRow is a row at the foot of the rail: an outline that fills in under the pointer.
-var quietRow = s.Of(s.Padding(8, 10), s.Radius(10), s.Cursor(s.CursorPointer), s.BorderWidth(1),
-	s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
-	s.Hover(s.Background(pal.Raised.Alpha(0.55)), s.BorderColor(pal.BorderStrong)), colorMotion)
 
 // updateRow announces a release newer than this build, above the account: one quiet row
 // that opens the release page. It is not there at all when the build is current.
@@ -1108,9 +1107,12 @@ func (a *App) pages() {
 		ui.DynamicOn(a.follow(func() string { return a.page }), func(page string) {
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(1240), s.Margin(0, s.AutoMargin), s.Padding(28, 32, 36, 32),
 				s.Gap(22), pageMotion).Children(func() {
-				if page == "connection" {
+				switch page {
+				case "connection":
 					a.connectionPage()
-				} else {
+				case "look":
+					a.lookPage()
+				default:
 					a.dashboard()
 				}
 			})
@@ -1267,18 +1269,15 @@ func (a *App) clearLogs() {
 
 // ─── Small pieces in the Anthropic look ───────────────────────────────────────
 
-// digits is for numbers that change in place: every digit as wide as the others.
-var digits = s.Of(s.Font(fontMono), s.FontFeatures("tnum"))
-
 // words is a text of the console: its size, its color (which goes with the theme) and
 // whatever else sets it apart.
 func words[V ui.StringValue, C s.ColorValue](v V, size float32, col C, attrs ...s.Attr) ui.Element {
 	return ui.Text(v).Style(s.FontSize(size), s.TextColor(col), themeMotion).Style(attrs...)
 }
 
-// title is a heading, in the serif face.
+// title is a heading, in the face the style has for them.
 func title(text string, size float32, attrs ...s.Attr) ui.Element {
-	return words(text, size, pal.Text, s.Font(fontSerif)).Style(attrs...)
+	return words(text, titleSize(size), pal.Text, titleFace).Style(attrs...)
 }
 
 // pill is a status badge. Its tint eases to a new state's color, its width springs to
@@ -1309,14 +1308,6 @@ const (
 
 var (
 	buttonShape = s.Of(s.Padding(7, 16), s.Radius(8), s.BorderWidth(1), s.FontSize(13), s.FontWeight(600), colorMotion)
-	looks       = [...]s.Attr{
-		outline: face(pal.Raised.Alpha(0), pal.Raised, pal.Text, pal.BorderStrong),
-		ink:     face(pal.Ink, pal.InkHover, pal.InkText, pal.Ink),
-		ghost:   face(pal.Raised.Alpha(0), pal.Raised, pal.Text2, s.Transparent),
-		danger:  face(pal.Danger.Alpha(0), pal.Danger.Alpha(0.14), pal.Danger, pal.Danger.Alpha(0.55)),
-		warn:    face(pal.Warning.Alpha(0.14), pal.Warning.Alpha(0.26), pal.Warning, pal.Warning.Alpha(0.55)),
-		gray:    s.Of(face(pal.Raised.Alpha(0), pal.Raised.Alpha(0), pal.Off, s.Transparent), s.Cursor(s.CursorDefault)),
-	}
 )
 
 func face(bg, hover, fg, border s.Color) s.Attr {
@@ -1390,9 +1381,9 @@ func (a *App) wakeButton() {
 		}
 		return ink
 	}
-	fg := a.follow(func() s.Color { return splitColors[kind()].fg })
+	fg := a.follow(func() s.Color { return splitColors(kind()).fg })
 	usable := func() bool { return a.wakeOff() == "" }
-	half := s.Dynamic(a.follow(func() s.Attr { return splitColors[kind()].half }))
+	half := s.Dynamic(a.follow(func() s.Attr { return splitColors(kind()).half }))
 	tip := func(text string) func() string {
 		return a.follow(func() string {
 			if why := a.wakeOff(); why != "" {
@@ -1403,7 +1394,7 @@ func (a *App) wakeButton() {
 	}
 	var body ui.Element
 	row := ui.Row().Style(s.Grow(1), s.Align(s.Stretch), s.Radius(8), s.Overflow(s.Clip), s.BorderWidth(1),
-		s.Dynamic(a.follow(func() s.Attr { return splitColors[kind()].row })), colorMotion).Children(func() {
+		s.Dynamic(a.follow(func() s.Attr { return splitColors(kind()).row })), colorMotion).Children(func() {
 		body = ui.ButtonBase().Style(half, s.Grow(1), s.Padding(7, 12, 7, 15), colorMotion).
 			AccessDisabled(a.follow(func() bool { return !usable() })).Tooltip(tip("")).
 			OnClick(a.on(func() {
@@ -1438,13 +1429,17 @@ func (a *App) wakeButton() {
 }
 
 // splitColors are the looks wakeButton takes: of its row, of a half, and of what is on it.
-var splitColors = map[look]struct {
+type splitLook struct {
 	row, half s.Attr
 	fg        s.Color
-}{
-	ink:     {splitFace(pal.Ink, pal.Ink), splitHalf(pal.InkHover), pal.InkText},
-	outline: {splitFace(pal.Raised.Alpha(0), pal.BorderStrong), splitHalf(pal.Raised), pal.Text},
-	gray:    {splitFace(pal.Raised.Alpha(0), s.Transparent), s.Cursor(s.CursorDefault), pal.Off},
+}
+
+func splitColors(l look) splitLook {
+	return map[look]splitLook{
+		ink:     {splitFace(pal.Ink, pal.Ink), splitHalf(pal.InkHover), pal.InkText},
+		outline: {splitFace(pal.Raised.Alpha(0), pal.BorderStrong), splitHalf(pal.Raised), pal.Text},
+		gray:    {splitFace(pal.Raised.Alpha(0), s.Transparent), s.Cursor(s.CursorDefault), pal.Off},
+	}[l]
 }
 
 func splitFace(bg, border s.Color) s.Attr { return s.Of(s.Background(bg), s.BorderColor(border)) }

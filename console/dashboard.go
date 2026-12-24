@@ -129,7 +129,7 @@ func (a *App) billCard() ui.Element {
 	return card(2, "算力账单", "余额与扣费以 Colab 官方账本的实际扣减为准", func() {
 		a.pill(func() (string, s.Color) {
 			if burn, _, _ := a.burnRate(a.now()); (a.connected || a.acct.Active > 0) && burn > 0 || a.unpriced() {
-				return "计费中", pal.Accent
+				return "计费中", pal.Billing
 			}
 			return "未计费", pal.Muted
 		})
@@ -204,9 +204,9 @@ func (a *App) rateReading() reading {
 		tip: "Colab 官方报价。账本结算满 3 次（开机约 20 分钟）后改用余额实际扣减算出的速率"}
 	switch {
 	case burn > 0:
-		r.col, r.sub = pal.Accent, "官方报价"
+		r.col, r.sub = pal.Billing, "官方报价"
 	case a.unpriced():
-		r.value, r.col, r.sub = "读取中", pal.Accent, "已经开始计费"
+		r.value, r.col, r.sub = "读取中", pal.Billing, "已经开始计费"
 		if rate := gpuRates[a.acct.Accel]; rate > 0 {
 			r.value, r.sub = fmt.Sprintf("≈ %.0f CU/h", rate), "已经开始计费"
 		}
@@ -374,7 +374,7 @@ func (a *App) modelCard() ui.Element {
 					change = morph
 				}
 				text := func() string { return h.Get().text }
-				ui.Text(text).Style(s.Font(fontSerif), s.FontSize(func() float32 { return h.Get().size }),
+				ui.Text(text).Style(titleFace, s.FontSize(func() float32 { return titleSize(h.Get().size) }),
 					s.TextColor(func() s.Color { return h.Get().col }), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60), colorMotion).
 					Tooltip(text).ContentTransition(change)
 			})
@@ -698,7 +698,6 @@ func fullness(share float64) s.Color {
 }
 
 // hairline parts what shares a card. Alone in that, it has to be plainer than a card's edge.
-var hairline = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderStrong.Alpha(0.7)))
 
 // ─── Ways in ──────────────────────────────────────────────────────────────────
 

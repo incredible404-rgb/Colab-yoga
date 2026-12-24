@@ -505,7 +505,7 @@ func TestThemeButtonSwitchesBothWays(t *testing.T) {
 func TestNarrowWindowKeepsWhatMatters(t *testing.T) {
 	natural := func(text string) float32 {
 		tt := ui.NewTester(func() {
-			ui.Current().SetTheme(consoleTheme("dark"))
+			ui.Current().SetTheme((appearance{Style: defaultStyle}).theme("dark"))
 			ui.Row().Children(func() { words(text, 14, pal.Text2, s.NoWrap(true)) })
 		}, 1200, 80)
 		defer tt.Close()

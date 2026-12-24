@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -60,6 +61,7 @@ type App struct {
 	tsURL, mcpRoot *ui.Signal[string] // edited in place on the connection page
 	mcpURL         string             // where the local MCP answers
 	gate           *gateway
+	localApart     atomic.Bool      // the local address is a process of its own (localaddress.go)
 	localErr       string           // why there is no local address
 	agentMay       *ui.Signal[bool] // agents may wake and release
 	notice         string           // what the user was last notified of
@@ -76,6 +78,7 @@ type App struct {
 	gpu            string
 	idleMin        int
 	themeName      string // "dark" | "light"
+	dressed        appearance
 	ctxK           int
 	hfToken        string
 	folded         map[string]bool // modelGroup keys folded in the left rail
@@ -87,7 +90,7 @@ type App struct {
 	modelOrder     []string        // custom display order of model IDs within their group
 
 	// live
-	page              string // "dashboard" | "connection"
+	page              string // "dashboard" | "connection" | "look"
 	hiddenOpen        bool   // the rail's hidden-series disclosure is expanded
 	rail              *railLists
 	flyingGroup       string // group key elevated while gliding over sibling cards
@@ -205,7 +208,10 @@ func newApp(p Paths) *App {
 	a.keep = readKeep(p.Keep)
 	a.remindSeen = int(num(m, "reminderSeen", 0))
 	a.serverHere = serverVersionHere(p)
-	a.themeName = str(m, "consoleTheme", "dark")
+	if a.themeName = str(m, "consoleTheme", "dark"); a.themeName != "light" {
+		a.themeName = "dark"
+	}
+	a.dressed = readAppearance(m)
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
@@ -834,7 +840,7 @@ func (a *App) setServerURL(u string, byUser bool) {
 		return
 	}
 	a.serverURL, a.failures = u, 0
-	a.gate.forget()
+	a.forgetWay()
 	a.statusJob = nil
 	if u == "" {
 		a.connected = false

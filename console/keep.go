@@ -501,6 +501,7 @@ func (a *App) quit() {
 func (a *App) leave() {
 	a.left = true
 	if a.live {
+		a.closeLocal()
 		mygo.App.Quit()
 	}
 }

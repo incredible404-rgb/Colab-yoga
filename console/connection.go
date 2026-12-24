@@ -36,12 +36,6 @@ type option struct{ name, note string }
 // the one chosen, as the left rail's does.
 type choiceGlide struct{ of string }
 
-var (
-	choiceRow  = s.Of(s.AlignSelf(s.Start), s.Align(s.Stretch), s.Padding(3), s.Gap(2), s.Radius(12), s.Background(pal.Panel), themeMotion)
-	choiceItem = s.Of(s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(1), s.Padding(7, 18), s.MinWidth(76),
-		s.Radius(9), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Checked(s.TextColor(pal.Text)), colorMotion)
-)
-
 // choice is a labeled row of options of which one is chosen: at reads which from the state,
 // and choose hears of the user choosing another.
 func (a *App) choice(label string, options []option, at func() int, choose func(int)) {

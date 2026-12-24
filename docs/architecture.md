@@ -100,6 +100,17 @@ that reports no `runners_sha` gets the file when it changes while the console ru
 
 ### The local address
 
+On Windows the address is a process of its own (`console/localaddress.go`): the console starts a
+copy of its own program from `%LOCALAPPDATA%\Colab-yoga\local\` with `--local-address <app dir>`,
+detached and without a window, so the console can restart, crash or be replaced while an agent goes
+on talking to the model. Its version is a hash of `gateway.go` and `localaddress.go`; a console with
+another one, or of another install, has it stop, which frees the port at once and finishes the
+answers under way, and starts its own. The console looks after it every 20 s, tells it to forget the
+way when the machine is another one, and stops it when it quits with no machine left. It ends itself
+after 10 minutes without a keeper and a console. `/mcp` needs the console: the process passes it on
+to the port and key in `console_door.json`, and says so when nobody is there. Where the process
+cannot start, and on macOS, the console serves the address itself.
+
 `console/gateway.go` listens on `127.0.0.1:3427` (loopback only, a fixed port, since agents are
 configured with it) and passes a request on in three steps:
 

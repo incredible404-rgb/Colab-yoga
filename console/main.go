@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"time"
@@ -21,6 +22,13 @@ var trayIcon []byte
 func userHome() (string, error) { return os.UserHomeDir() }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == localFlag { // the local address, without a window (localaddress.go)
+		p := findPaths()
+		if err := serveLocalAddress(pathsFor(filepath.Dir(p.ConfigDir), os.Args[2])); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	// A second launch (desktop shortcut, Start menu) shows the running window instead.
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -35,6 +43,7 @@ func main() {
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		if slices.Contains(args, hotswapFlag) {
 			app.writeHotswap()
+			app.localApart.Store(false) // the next console takes the local address over as it is
 			app.leave()
 			return
 		}
@@ -86,10 +95,7 @@ func (a *App) showWindow() {
 		a.win.Focus()
 		return
 	}
-	bg := "#1F1E1D"
-	if a.themeName == "light" {
-		bg = "#FAF9F5"
-	}
+	bg := hexOf(a.dressed.palette(a.themeName).Bg)
 	// A fixed 1440x900 overflowed a 1440x900 laptop screen (the taskbar takes part of
 	// it): fit the restored size to the work area, open maximized the first time, and
 	// let StateKey bring back whatever the user left it at on later launches.

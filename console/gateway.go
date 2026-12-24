@@ -182,19 +182,6 @@ func (b *Bridge) findUpstream() (upstream, error) {
 	return upstream{url: u, pass: str(m, "pass", ""), expires: time.Now().Add(life)}, nil
 }
 
-// openLocalAddress starts the gateway. Without its port there is no local address, and the
-// window says who may have it.
-func (a *App) openLocalAddress() {
-	a.gate.mcp = a.serveMCP
-	ln, err := a.gate.listen(gatewayPort)
-	if err != nil {
-		a.localErr = fmt.Sprintf("端口 %d 被别的程序占着，本机地址用不了。关掉那个程序，再重新打开 Colab-yoga。", gatewayPort)
-		a.logf("%s（%v）", a.localErr, err)
-		return
-	}
-	go func() { _ = a.gate.serve(ln) }()
-}
-
 // localURL is the address on this PC of whatever machine serves.
 func (a *App) localURL() string { return fmt.Sprintf("http://127.0.0.1:%d", gatewayPort) }
 

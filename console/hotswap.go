@@ -85,7 +85,7 @@ func (a *App) loadHotswap() {
 	if age < -5*time.Second || age > hotswapMaxAge {
 		return
 	}
-	if snap.Page == "dashboard" || snap.Page == "connection" {
+	if snap.Page == "dashboard" || snap.Page == "connection" || snap.Page == "look" {
 		a.page = snap.Page
 	}
 	a.logsOpen = snap.LogsOpen
