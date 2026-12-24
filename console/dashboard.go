@@ -322,7 +322,7 @@ func (a *App) modelHeadline() headline {
 }
 
 func (a *App) modelCard() ui.Element {
-	return card(1, "当前模型", "云端 :8081 正在为网页、Magpie 和 MCP 服务的模型", func() { a.pill(a.modelState) }, func() {
+	return card(1, "当前模型", "正在云端运行，随时可以换", func() { a.pill(a.modelState) }, func() {
 		// One headline that morphs letter by letter as the state changes (Magic Move).
 		h := ui.NewMemo(a.timed(a.modelHeadline))
 		ui.Row().Style(s.Gap(12), s.Align(s.End)).Children(func() {
@@ -516,9 +516,11 @@ func (a *App) servedRows() {
 				}
 				return reading{value: "—", col: pal.Text}
 			})
-			a.metric("本机 MCP", 16, func() reading {
-				text, col := a.mcpSummary(pal)
-				return reading{value: text, col: col}
+			ui.Show(a.follow(a.mcpShown), func() {
+				a.metric("模型用这台电脑", 16, func() reading {
+					text, col := a.mcpSummary(pal)
+					return reading{value: text, col: col}
+				})
 			})
 		})
 	})
@@ -664,11 +666,13 @@ type wayIn struct {
 	state              string // ok | warn | down | idle
 	actions            []action
 	manual             *manualStart // the card's own fallback button, when it has one
+	always             bool         // the note shows while it works too
 }
 
 type action struct {
 	label string
 	run   func()
+	off   func() string // why not now; nil when always
 }
 
 // manualStart is a way in's fallback: it does the thing by hand when the normal route is
@@ -691,14 +695,21 @@ func (a *App) mcpManual() *manualStart {
 }
 
 func (a *App) accessCard() {
-	card(4, "接入", "对话在这些入口里进行；绿灯 = 从这台电脑实测可用", func() {
-		a.button("修改地址", button{look: is(ghost), do: func() { a.page = "connection" }})
+	card(4, "接入", "换了机器和模型，地址都不变。绿灯表示刚从这台电脑试过，能用。", func() {
+		a.button("更多设置", button{look: is(ghost), do: func() { a.page = "connection" }})
 	}, func() {
 		ways := ui.NewMemoFunc(a.follow(a.waysIn), func(x, y []wayIn) bool { return slices.EqualFunc(x, y, wayIn.same) })
 		ui.Row().Style(s.Wrap(true), s.GapX(40), s.Align(s.Stretch)).Children(func() {
-			for i := range ways.Peek() {
-				a.wayRow(i, func() wayIn { return ways.Get()[i] })
-			}
+			ui.For(ways.Get, func(w wayIn) string { return w.title }, func(first wayIn) {
+				last := first // while a row leaves, it shows what it was
+				a.wayRow(first, func() wayIn {
+					now := ways.Get()
+					if i := slices.IndexFunc(now, func(w wayIn) bool { return w.title == first.title }); i >= 0 {
+						last = now[i]
+					}
+					return last
+				})
+			})
 		})
 	})
 }
@@ -711,111 +722,118 @@ func (w wayIn) same(v wayIn) bool {
 		}
 		return m.label
 	}
-	return w.title == v.title && w.value == v.value && w.note == v.note && w.state == v.state && label(w.manual) == label(v.manual)
+	return w.title == v.title && w.value == v.value && w.always == v.always && w.note == v.note && w.state == v.state && label(w.manual) == label(v.manual)
 }
 
 func (a *App) waysIn() []wayIn {
 	acc := a.access
-	ts := a.tsURL.Get()
-	api := ""
-	if ts != "" {
-		api = ts + "/v1"
-	}
+	_, _, online := a.servedModel()
+	base := a.webURL()
 	checking := acc.At.IsZero()
-	down := fmt.Sprintf("不通（%s）：云端没有模型在跑，或这台电脑没连上 Tailscale。", acc.Llama.Err)
-	_, alias, _ := a.servedModel()
 
-	web := wayIn{title: "网页对话", value: ts, actions: []action{{"打开", a.openWeb}, {"复制", func() { a.copy(ts, "已复制网页地址") }}}}
-	apiW := wayIn{title: "OpenAI 兼容 API", value: api, actions: []action{
-		{"复制地址", func() { a.copy(api, "已复制 API 地址") }},
-		{"复制模型名", func() { a.copy(alias, "已复制模型名") }},
-	}}
+	// The page and the API are up or down together.
+	state, note := "idle", ""
 	switch {
-	case ts == "":
-		web.state, web.note = "idle", "没配置 Tailscale 地址，去「连接」页填写。"
-		apiW.state, apiW.note = web.state, web.note
+	case base == "" && !a.noRuntime():
+		state, note = "down", a.localErr
 	case checking:
-		web.state, web.note = "idle", "检测中…"
-		apiW.state, apiW.note = "idle", "检测中…"
-	case a.grab != nil:
-		web.state, web.note = "idle", "还没有实例。抢到并加载模型后可用。"
-		apiW.state, apiW.note = web.state, web.note
-	case a.noRuntime():
-		web.state, web.note = "idle", "没有实例。唤醒并加载模型后可用。"
-		apiW.state, apiW.note = web.state, web.note
+		note = "检测中…"
 	case acc.Llama.OK:
-		web.state, web.note = "ok", "浏览器直接打开模型网页界面；只在 tailnet 内可见，免密钥。首次打开要下载约 3 MB 页面资源，之后走缓存。"
-		apiW.state, apiW.note = "ok", "模型名 "+alias+"；tailnet 内无需 API Key。"
-	default:
-		web.state, web.note = "down", down
-		apiW.state, apiW.note = "down", down
-	}
-
-	mg := acc.Magpie
-	model := ""
-	if mg.ProviderID != "" && alias != "" {
-		model = mg.ProviderID + "/" + alias
-	}
-	mag := wayIn{title: "Magpie", value: model, actions: []action{{"复制模型名", func() { a.copy(model, "已复制 Magpie 模型名") }}}}
-	switch {
-	case checking:
-		mag.state, mag.note = "idle", "检测中…"
-	case mg.ProviderID == "" && !mg.Installed:
-		mag.state, mag.note = "idle", "未安装 Magpie（可选，直接用 OpenAI 兼容 API 的 /v1 接口即可）。"
-	case mg.ProviderID == "":
-		mag.state, mag.note = "warn", "Magpie 里没有指向这个 Tailscale 地址的供应商。"
-	case mg.Off:
-		mag.state, mag.note = "warn", fmt.Sprintf("「%s」供应商在 Magpie 里是关闭的，各 agent 选不到 %s/*；在 Magpie 里打开即可。", mg.ProviderName, mg.ProviderID)
+		state = "ok"
 	case a.grab != nil:
-		mag.state, mag.note = "idle", "还没有实例。抢到并加载模型后各 agent 可选。"
+		note = "还没有实例。抢到并加载模型后可用。"
 	case a.noRuntime():
-		mag.state, mag.note = "idle", "没有实例。唤醒并加载模型后各 agent 可选。"
-	case mg.GatewayUp == nil:
-		mag.state, mag.note = "idle", "没找到 magpie 命令，无法确认网关。"
-	case !*mg.GatewayUp:
-		mag.state, mag.note = "down", "Magpie 网关没在运行。"
-	case !acc.Llama.OK:
-		mag.state, mag.note = "down", "供应商已开，但云端没有模型在跑。"
-	case !mg.Listed:
-		mag.state, mag.note = "warn", "当前模型不在该供应商的模型列表里（colab_kernel.py --sync-magpie 会补上）。"
+		note = "没有实例。唤醒并加载模型后可用。"
+	case !a.connected:
+		state, note = "down", "云端服务没连上，正在自动找回。"
+	case !online:
+		note = "还没有加载模型。"
 	default:
-		mag.state, mag.note = "ok", "各 agent 选 "+model+" 即可。"
+		state, note = "down", fmt.Sprintf("模型在跑，但从这台电脑连不上（%s）。几秒后会再试。", acc.Llama.Err)
 	}
-
-	mcpText, _ := a.mcpSummary(darkPalette)
-	mcp := wayIn{title: "MCP 桥", value: a.mcpRoot.Get(), actions: []action{{"打开文件夹", func() { a.openFolder(a.mcpRoot.Peek()) }}}}
-	switch {
-	case checking:
-		mcp.state, mcp.note = "idle", "检测中…"
-	case a.mcpQuiet():
-		mcp.state, mcp.note = "idle", "可选：配置 local_tailscale_ip 并安装 Node + Pi 后，可让云端模型读写本机文件；需要时可以手动启动。"
-	case !acc.MCPUp:
-		mcp.state, mcp.note = "down", "本机 MCP 没在运行："+acc.MCPErr+"；网页里的本机工具暂时不可用。"
-	case mcpText == mcpLocalOnly:
-		mcp.state, mcp.note = "idle", "本机已就绪 · 未配 local_tailscale_ip，云端暂不转发。"
-	case mcpText == "已连通":
-		mcp.state, mcp.note = "ok", "本机工具已连通，默认工作目录见上方。"
-	case mcpText == "云端转发没起" || mcpText == "云端连不到本机":
-		mcp.state, mcp.note = "down", mcpText+"：服务端会在 15 秒内自动补上转发；仍不通就检查本机 Tailscale。"
-	case mcpText == "检查中":
-		mcp.state, mcp.note = "idle", "本机 MCP 已就绪，正在检查云端连接…"
-	default:
-		mcp.state, mcp.note = "idle", "本机 MCP 已就绪；尚未连接云端。"
-	}
-	if !checking && !acc.MCPUp {
-		mcp.manual = a.mcpManual()
-		switch {
-		case a.mcpStarting:
-			mcp.note = "正在启动本机 MCP 桥…"
-		case a.mcpStartErr != "":
-			mcp.note = "手动启动没成功：" + a.mcpStartErr
+	off := func() string {
+		if state == "ok" {
+			return ""
 		}
+		return "加载模型后可用"
 	}
-	return []wayIn{web, mag, apiW, mcp}
+	show := base
+	if show == "" {
+		show = a.localURL()
+	}
+	web := wayIn{title: "网页对话", value: show, state: state, note: note, actions: []action{
+		{"打开", a.openWeb, off}, {"复制地址", func() { a.copy(show, "已复制网页地址") }, nil}}}
+	api := wayIn{title: "OpenAI 兼容 API", value: show + "/v1", state: state, actions: []action{
+		{"复制地址", func() { a.copy(show+"/v1", "已复制 API 地址") }, nil}}}
+	agents := wayIn{title: "Agent", value: "Claude Code、Codex、OpenCode、Magpie…", state: state,
+		actions: []action{{"接入…", a.openAgents, nil}}}
+	agents.state, agents.note = a.magpieState(state)
+	ways := []wayIn{web, agents, api}
+
+	if ts := a.tsURL.Get(); ts != "" && base != ts {
+		ways = append(ways, wayIn{title: "其他设备", value: ts, state: state, note: "手机或别的电脑登录同一个 Tailscale 后打开。",
+			actions: []action{{"复制地址", func() { a.copy(ts, "已复制 Tailscale 地址") }, nil}}, always: true})
+	}
+	if a.mcpShown() {
+		ways = append(ways, a.mcpWay())
+	}
+	return ways
 }
 
-// wayRow shows the i-th way in, which there are always as many of, as w reads it.
-func (a *App) wayRow(i int, w func() wayIn) {
+// magpieState is the light and the line of the agents' row: Magpie's, where it has this model and
+// something is wrong with that, for it stands between the agents and the model.
+func (a *App) magpieState(model string) (state, note string) {
+	mg := a.access.Magpie
+	if model != "ok" || mg.ProviderID == "" {
+		return model, ""
+	}
+	switch {
+	case mg.Off:
+		return "warn", fmt.Sprintf("Magpie 里的「%s」是关着的，在 Magpie 里打开它。", mg.ProviderName)
+	case mg.GatewayUp != nil && !*mg.GatewayUp:
+		return "warn", "Magpie 没有在运行，打开它就行。"
+	case !mg.Listed:
+		return "warn", fmt.Sprintf("Magpie 的「%s」里没有正在运行的模型，点「接入…」重新添加一次。", mg.ProviderName)
+	}
+	return "ok", ""
+}
+
+// mcpShown: the bridge to this PC's files is an extra. It has a place on the dashboard only
+// while it is in use or somebody tried to start it; otherwise it waits on the connection page.
+func (a *App) mcpShown() bool {
+	return a.access.MCPUp || a.mcpStarting || a.mcpStartErr != "" || a.mcpForwarded()
+}
+
+func (a *App) mcpWay() wayIn {
+	acc := a.access
+	mcpText, _ := a.mcpSummary(darkPalette)
+	mcp := wayIn{title: "模型用这台电脑", value: a.mcpRoot.Get(), actions: []action{{"打开文件夹", func() { a.openFolder(a.mcpRoot.Peek()) }, nil}}}
+	switch {
+	case a.mcpStarting:
+		mcp.state, mcp.note = "idle", "正在启动…"
+	case a.mcpStartErr != "":
+		mcp.state, mcp.note = "down", "没能启动："+a.mcpStartErr
+	case !acc.MCPUp:
+		mcp.state, mcp.note = "down", "本机这一头没在运行（"+acc.MCPErr+"），网页里的本机工具暂时不可用。"
+	case mcpText == mcpLocalOnly:
+		mcp.state, mcp.note = "idle", "本机已就绪。云端连到这台电脑要经过 Tailscale，还没配置。"
+	case mcpText == "已连通":
+		mcp.state = "ok"
+	case mcpText == "云端转发没起" || mcpText == "云端连不到本机":
+		mcp.state, mcp.note = "down", mcpText+"，云端会在 15 秒内自动重试。还不行就检查这台电脑的 Tailscale。"
+	case mcpText == "检查中":
+		mcp.state, mcp.note = "idle", "本机已就绪，正在检查云端那一头…"
+	default:
+		mcp.state, mcp.note = "idle", "本机已就绪，还没有云端实例。"
+	}
+	if !acc.MCPUp {
+		mcp.manual = a.mcpManual()
+	}
+	return mcp
+}
+
+// wayRow shows a way in as w reads it; what first has of title and buttons stays.
+func (a *App) wayRow(first wayIn, w func() wayIn) {
 	small := s.Of(s.Padding(4, 12), s.FontSize(12))
 	ui.Column().Style(s.Basis(440), s.Grow(1), s.Shrink(1), s.MinWidth(320), s.Padding(14, 0), s.Gap(6),
 		hairline, themeMotion).Children(func() {
@@ -831,22 +849,11 @@ func (a *App) wayRow(i int, w func() wayIn) {
 				}
 				return pal.Muted
 			}, 8)
-			first := ui.Untrack(w) // its title and its buttons never change
-			// The addresses of the left column line up; a path on the right needs the room.
-			titleWidth := float32(0)
-			if i%2 == 0 {
-				titleWidth = 124
-			}
-			words(first.title, 14, pal.Text, s.FontWeight(650), s.NoWrap(true), s.MinWidth(titleWidth)).Tooltip(func() string {
-				if w().state == "ok" {
-					return w().note
-				}
-				return ""
-			})
+			words(first.title, 14, pal.Text, s.FontWeight(650), s.NoWrap(true), s.MinWidth(124)) // the addresses line up
 			value := func() string { return w().value }
 			words(value, 12, pal.Text3, s.Font(fontMono), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(value)
 			for j, act := range first.actions {
-				a.button(act.label, button{do: func() { a.waysIn()[i].actions[j].run() }}, small)
+				a.button(act.label, button{off: act.off, do: func() { w().actions[j].run() }}, small)
 			}
 			ui.DynamicOn(func() manualStart {
 				if m := w().manual; m != nil {
@@ -864,7 +871,7 @@ func (a *App) wayRow(i int, w func() wayIn) {
 			})
 		})
 		// A way in that works needs no sentence: its note waits under the pointer.
-		ui.Show(func() bool { return w().state != "ok" }, func() {
+		ui.Show(func() bool { v := w(); return v.note != "" && (v.state != "ok" || v.always) }, func() {
 			words(func() string { return w().note }, 12, pal.Text3, s.Pretty(true), s.Margin(0, 0, 0, 18), rowMotion).ContentTransition(crossfade)
 		})
 	})

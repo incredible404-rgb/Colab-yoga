@@ -3,7 +3,8 @@
 Derived from EasyColab's app.py (wy51ai, Apache 2.0), reduced to what the Colab-yoga
 console needs: an HTTP API (see skills/colab-yoga/references/api.md), live telemetry, the colab_kernel
 runner boot, an idle watchdog that releases the runtime, and the detached MCP forwarder.
-Conversations never pass through here; web, Magpie and MCP reach llama-server directly.
+Over Tailscale a conversation reaches llama-server directly. Through the console's local address
+it passes here, under /llm/, unread and unlogged: one port and one token for everything.
 """
 import ctypes
 import gzip
@@ -29,11 +30,13 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.5.0"
 SERVER_PORT = 7860
+TOKEN_HEADER = "x-colab-yoga-token"
+SERVER_MARK = "X-Colab-Yoga"  # on every answer: tells it from one of the proxy in between
 RUNNERS_FILE = "/content/colab_kernel_runners.json"
 APP_LOG = "/var/colab/app.log"
 URL_MARKER = "COLAB_YOGA_URL="
@@ -1874,6 +1877,62 @@ def get_status() -> Dict[str, Any]:
     }
 
 
+# ==============================================================================
+# The way to the model for a PC without Tailscale: /llm/<path> is <path> of llama-server
+# ==============================================================================
+# Said about the connection, not the request (RFC 9110, 7.6.1), or about who asks: the token is this
+# server's, and llama-server refuses a page's Origin it was not started with.
+_NOT_PASSED_ON = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
+                  "transfer-encoding", "upgrade", "host", "authorization", TOKEN_HEADER, "origin", "referer"}
+# Colab's port proxy hands on a stream 4 KiB at a time. An event stream comment of that size after
+# each event pushes it out at once; every client skips comments, and the console takes them out.
+STREAM_PUSH = b":" + b" " * 4096 + b"\n\n"
+_LLM_CLIENT = None
+
+
+def _llm_client():
+    global _LLM_CLIENT
+    if _LLM_CLIENT is None:
+        import httpx  # comes with gradio; loaded by the first request, not by the start
+
+        # A long prompt is read for minutes before the first token: only connecting has a limit.
+        _LLM_CLIENT = httpx.AsyncClient(base_url="http://127.0.0.1:8081", trust_env=False,
+                                        timeout=httpx.Timeout(None, connect=5.0),
+                                        limits=httpx.Limits(max_connections=None))
+    return _LLM_CLIENT
+
+
+async def _pass_to_llm(request: Request) -> Response:
+    import httpx
+
+    client = _llm_client()
+    headers = [(k, v) for k, v in request.headers.items() if k.lower() not in _NOT_PASSED_ON]
+    body = request.stream() if request.method not in ("GET", "HEAD") else None
+    query = request.scope["query_string"]
+    url = client.base_url.copy_with(raw_path=request.scope["raw_path"].removeprefix(b"/llm") + (b"?" + query if query else b""))
+    try:
+        answer = await client.send(client.build_request(request.method, url, headers=headers, content=body), stream=True)
+    except httpx.TransportError:
+        return JSONResponse({"error": {"code": 503, "type": "unavailable_error", "message": "No model is loaded."}},
+                            status_code=503)
+    events = answer.headers.get("content-type", "").startswith("text/event-stream")
+
+    async def chunks():
+        try:
+            async for chunk in answer.aiter_raw():
+                yield chunk
+                if events and chunk.endswith(b"\n\n"):
+                    yield STREAM_PUSH
+        finally:  # also when the client left: llama-server then stops generating
+            await answer.aclose()
+
+    out = StreamingResponse(chunks(), status_code=answer.status_code)
+    out.raw_headers = [(k.lower(), v) for k, v in answer.headers.raw
+                       if k.lower().decode("latin-1") not in _NOT_PASSED_ON
+                       and not (events and k.lower() == b"content-length")]
+    return out
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Colab-yoga server", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -1882,10 +1941,14 @@ def create_app() -> FastAPI:
         # The public tunnel also connects from loopback. Only the minimal keeper health
         # response is public; full status includes runner logs and task messages.
         if not (request.method == "GET" and request.url.path == "/health"):
-            if not _token_ok(request.headers.get("authorization", "")):
+            # Colab's port proxy drops Authorization, so the console says it in a header of ours too.
+            if not (_token_ok(request.headers.get("authorization", ""))
+                    or _token_ok("Bearer " + request.headers.get(TOKEN_HEADER, ""))):
                 return JSONResponse({"detail": "unauthorized"}, status_code=401,
-                                    headers={"WWW-Authenticate": "Bearer"})
-        return await call_next(request)
+                                    headers={"WWW-Authenticate": "Bearer", SERVER_MARK: SERVER_VERSION})
+        answer = await call_next(request)
+        answer.headers[SERVER_MARK] = SERVER_VERSION
+        return answer
 
     @app.get("/health")
     async def api_health():  # on the event loop: it answers however many calls wait in the threads
@@ -1907,6 +1970,10 @@ def create_app() -> FastAPI:
             return plain
         return Response(gzip.compress(plain.body, 5), media_type="application/json",
                         headers={"Vary": "Accept-Encoding", "Content-Encoding": "gzip"})
+
+    @app.api_route("/llm/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
+    async def llm(request: Request):
+        return await _pass_to_llm(request)
 
     @app.post("/api/load_model")
     def api_load_model(req: LoadModelRequest):

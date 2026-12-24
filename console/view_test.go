@@ -825,16 +825,34 @@ func wayInNamed(t *testing.T, a *App, title string) wayIn {
 	return wayIn{}
 }
 
-func TestMagpieNotInstalledIsQuietAndAMissingProviderWarns(t *testing.T) {
-	a := fakeApp(t)
-	a.access.At = time.Now()
-	a.access.Magpie = MagpieProbe{}
-	if w := wayInNamed(t, a, "Magpie"); w.state != "idle" || !strings.Contains(w.note, "未安装 Magpie") {
-		t.Errorf("no Magpie at all is optional, not a warning: %q %q", w.state, w.note)
-	}
-	a.access.Magpie = MagpieProbe{Installed: true}
-	if w := wayInNamed(t, a, "Magpie"); w.state != "warn" || !strings.Contains(w.note, "没有指向这个 Tailscale") {
-		t.Errorf("Magpie without the provider still warns: %q %q", w.state, w.note)
+func TestAgentsRowSpeaksOfMagpieOnlyWhereItIsInTheWay(t *testing.T) {
+	yes, no := true, false
+	set := MagpieProbe{Installed: true, ProviderID: "colab-yoga", ProviderName: "Colab", Listed: true, GatewayUp: &yes}
+	with := func(change func(*MagpieProbe)) MagpieProbe { m := set; change(&m); return m }
+	for _, tc := range []struct {
+		name   string
+		mg     MagpieProbe
+		online bool
+		state  string
+		note   string
+	}{
+		{"not installed", MagpieProbe{}, true, "ok", ""},
+		{"installed, not set up", MagpieProbe{Installed: true}, true, "ok", ""},
+		{"set up", set, true, "ok", ""},
+		{"no answer about the gateway", with(func(m *MagpieProbe) { m.GatewayUp = nil }), true, "ok", ""},
+		{"off", with(func(m *MagpieProbe) { m.Off = true }), true, "warn", "关着"},
+		{"not running", with(func(m *MagpieProbe) { m.GatewayUp = &no }), true, "warn", "没有在运行"},
+		{"another model", with(func(m *MagpieProbe) { m.Listed = false }), true, "warn", "重新添加"},
+		{"off, but no model either", with(func(m *MagpieProbe) { m.Off = true }), false, "idle", ""},
+	} {
+		a := fakeApp(t)
+		if !tc.online {
+			stateIdle(a)
+		}
+		a.access.Magpie = tc.mg
+		if w := wayInNamed(t, a, "Agent"); w.state != tc.state || (w.note == "") != (tc.note == "") || !strings.Contains(w.note, tc.note) {
+			t.Errorf("%s: %q %q", tc.name, w.state, w.note)
+		}
 	}
 }
 
@@ -847,17 +865,16 @@ func TestOptionalMCPStaysQuietUntilATunnelOrAManualStartAsksForIt(t *testing.T) 
 	if text, col := a.mcpSummary(darkPalette); text != "未启用（可选）" || col != darkPalette.Text3 {
 		t.Errorf("no tunnel: summary %q in %v", text, col)
 	}
-	w := wayInNamed(t, a, "MCP 桥")
-	if w.state != "idle" || strings.Contains(w.note, "connectex") || !strings.Contains(w.note, "local_tailscale_ip") || w.manual == nil {
-		t.Errorf("no tunnel: card %q %q manual=%v", w.state, w.note, w.manual != nil)
+	if a.mcpShown() {
+		t.Error("no tunnel, nothing started: it has no place on the dashboard")
 	}
 	a.mcpStartErr = "端口 3426 被其他程序占用"
-	if w := wayInNamed(t, a, "MCP 桥"); w.state != "down" || !strings.Contains(w.note, "手动启动没成功") {
+	if w := wayInNamed(t, a, "模型用这台电脑"); w.state != "down" || !strings.Contains(w.note, "没能启动") {
 		t.Errorf("a failed manual start is shown: %q %q", w.state, w.note)
 	}
 	a.mcpStartErr = ""
 	a.status.LLM.MCP = &MCPBridge{Configured: &yes}
-	if text, col := a.mcpSummary(darkPalette); col != darkPalette.Danger || wayInNamed(t, a, "MCP 桥").state != "down" {
+	if text, col := a.mcpSummary(darkPalette); col != darkPalette.Danger || wayInNamed(t, a, "模型用这台电脑").state != "down" {
 		t.Errorf("a configured tunnel with the local MCP down is a fault: %q", text)
 	}
 	a.access.MCPUp = true
@@ -865,7 +882,7 @@ func TestOptionalMCPStaysQuietUntilATunnelOrAManualStartAsksForIt(t *testing.T) 
 	if text, col := a.mcpSummary(darkPalette); text != mcpLocalOnly || col == darkPalette.Danger {
 		t.Errorf("local MCP up without a tunnel: summary %q", text)
 	}
-	if w := wayInNamed(t, a, "MCP 桥"); w.state != "idle" || !strings.Contains(w.note, "未配 local_tailscale_ip") {
+	if w := wayInNamed(t, a, "模型用这台电脑"); w.state != "idle" || !strings.Contains(w.note, "Tailscale") {
 		t.Errorf("local MCP up without a tunnel: card %q %q", w.state, w.note)
 	}
 	if !(&MCPBridge{Listening: true}).forwards() || (&MCPBridge{}).forwards() {

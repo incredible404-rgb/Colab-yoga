@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -55,27 +56,32 @@ type App struct {
 	bridge   *Bridge
 
 	// persisted (settings.json)
-	serverURL              string
-	tsURL, mcpURL, mcpRoot *ui.Signal[string] // edited in place on the connection page
-	catalog                []Model            // from colab_kernel_runners.json
-	catalogSig             runnersSig
-	catalogSHA             string    // names that file's content
-	listChanged            bool      // the file changed while this console ran
-	sentSHA                string    // the list this console last sent to the instance
-	pushedAt               time.Time // when that was last tried
-	add                    *addModel
-	gpu                    string
-	idleMin                int
-	themeName              string // "dark" | "light"
-	ctxK                   int
-	hfToken                string
-	folded                 map[string]bool // modelGroup keys folded in the left rail
-	hidden                 map[string]bool // modelGroup keys hidden from the left rail
-	hiddenModels           map[string]bool // individual model IDs hidden from the left rail
-	pinnedGroups           map[string]bool // modelGroup keys pinned to the top of the rail
-	pinnedModels           map[string]bool // individual model IDs pinned to the top of their group
-	groupOrder             []string        // custom display order of modelGroup keys
-	modelOrder             []string        // custom display order of model IDs within their group
+	serverURL      string
+	tsURL, mcpRoot *ui.Signal[string] // edited in place on the connection page
+	mcpURL         string             // where the local MCP answers
+	gate           *gateway
+	localErr       string           // why there is no local address
+	agentMay       *ui.Signal[bool] // agents may wake and release
+	agents         agentShelf
+	catalog        []Model // from colab_kernel_runners.json
+	catalogSig     runnersSig
+	catalogSHA     string    // names that file's content
+	listChanged    bool      // the file changed while this console ran
+	sentSHA        string    // the list this console last sent to the instance
+	pushedAt       time.Time // when that was last tried
+	add            *addModel
+	gpu            string
+	idleMin        int
+	themeName      string // "dark" | "light"
+	ctxK           int
+	hfToken        string
+	folded         map[string]bool // modelGroup keys folded in the left rail
+	hidden         map[string]bool // modelGroup keys hidden from the left rail
+	hiddenModels   map[string]bool // individual model IDs hidden from the left rail
+	pinnedGroups   map[string]bool // modelGroup keys pinned to the top of the rail
+	pinnedModels   map[string]bool // individual model IDs pinned to the top of their group
+	groupOrder     []string        // custom display order of modelGroup keys
+	modelOrder     []string        // custom display order of model IDs within their group
 
 	// live
 	page              string // "dashboard" | "connection"
@@ -172,7 +178,7 @@ type App struct {
 func newApp(p Paths) *App {
 	a := &App{paths: p, set: &Settings{path: p.Settings}, server: newServer(p.Token), bridge: &Bridge{p: p},
 		page: "dashboard", now: time.Now, rev: ui.NewSignal(0), clocks: make(map[int]func() bool), navWidth: ui.NewSignal(float32(280)),
-		tsURL: ui.NewSignal(""), mcpURL: ui.NewSignal(""), mcpRoot: ui.NewSignal(""),
+		tsURL: ui.NewSignal(""), mcpRoot: ui.NewSignal(""), agentMay: ui.NewSignal(false), agents: agentShelf{open: ui.NewSignal(false)},
 		urlDraft: ui.NewSignal(""), authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
 		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel(),
@@ -181,12 +187,11 @@ func newApp(p Paths) *App {
 	a.serverURL = str(m, "colabServerURL", "")
 	a.tsURL.Set(str(m, "accessTailscaleURL", ""))
 	a.reloadCatalog() // also fills an empty access address from the runners
-	a.mcpURL.Set(str(m, "accessMcpURL", "http://127.0.0.1:3426"))
-	root := str(m, "accessMcpRoot", "")
-	if root == "" {
-		root = defaultMcpRoot(homeDir())
-	}
-	a.mcpRoot.Set(root)
+	a.mcpURL = str(m, "accessMcpURL", "http://127.0.0.1:3426")
+	a.mcpRoot.Set(defaultMcpRoot(homeDir()))
+	may, _ := m["agentsMayWakeAndRelease"].(bool)
+	a.agentMay.Set(may)
+	a.gate = newGateway(a.bridge.findUpstream, a.server.token, func() { a.apply(func() { a.noteAuth(errUnauthorized) }) })
 	a.gpu = str(m, "wakeGPUChoiceV2", "G4")
 	a.idleMin = int(num(m, "idleTimeoutMinutes", 30))
 	if !slices.Contains(idleChoices, a.idleMin) {
@@ -666,9 +671,15 @@ func parseAccount(m map[string]any) (Account, string) {
 
 // Capture the addresses and release epoch with the rest of the tick.
 func (a *App) accessJob() func() {
-	ts, mcp, epoch := a.tsURL.Peek(), a.mcpURL.Peek(), a.accessEpoch
+	// With a server connected, what counts is the way agents and the browser take. Without one,
+	// a model may still answer over Tailscale.
+	model, mcp, epoch := a.tsURL.Peek(), a.mcpURL, a.accessEpoch
+	if a.connected && a.localErr == "" {
+		model = a.localURL()
+	}
+	local := a.localURL()
 	return func() {
-		acc := probeAccess(ts, mcp)
+		acc := probeAccess(model, local, mcp)
 		a.applyIf(func() bool { return a.applyAccess(epoch, acc) })
 	}
 }
@@ -714,6 +725,39 @@ func (a *App) startMCP() {
 		res := readMCPStart(m, err)
 		a.refreshAccess()
 		a.apply(func() { a.finishMCPStart(res) })
+	})
+}
+
+// stopMCP stops the local MCP, and saveMCPRoot sets the folder it works in, which it reads as it
+// starts: one that runs is started anew.
+func (a *App) stopMCP() { a.changeMCP("已停止", "mcp_stop") }
+
+func (a *App) saveMCPRoot() {
+	root := strings.TrimSpace(a.mcpRoot.Peek())
+	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+		a.flash("没有这个文件夹：" + root)
+		return
+	}
+	a.changeMCP("已保存默认文件夹", "mcp_folder", "--", root)
+}
+
+func (a *App) changeMCP(done string, args ...string) {
+	if a.mcpStarting {
+		return
+	}
+	a.mcpStarting, a.mcpStartErr = true, ""
+	a.once("mcp-start", func() {
+		m, err := a.bridge.RunJSON(mcpStartTimeout, args...)
+		res := readMCPStart(m, err)
+		a.refreshAccess()
+		a.apply(func() {
+			a.mcpStarting = false
+			if !res.OK {
+				a.mcpStartErr = res.Error
+				return
+			}
+			a.flash(done)
+		})
 	})
 }
 
@@ -784,6 +828,7 @@ func (a *App) setServerURL(u string, byUser bool) {
 		return
 	}
 	a.serverURL, a.failures = u, 0
+	a.gate.forget()
 	a.statusJob = nil
 	a.urlDraft.Set(u)
 	if u == "" {
@@ -870,7 +915,20 @@ func (a *App) touch() {
 	})
 }
 
-func (a *App) openWeb() { a.openURL(a.tsURL.Peek()) }
+// webURL is where the chat page is: on this PC, or over Tailscale while only that reaches the
+// model; "" with neither.
+func (a *App) webURL() string {
+	ts := a.tsURL.Get()
+	switch {
+	case ts != "" && (a.localErr != "" || !a.connected && a.access.Llama.OK):
+		return ts
+	case a.localErr != "":
+		return ""
+	}
+	return a.localURL()
+}
+
+func (a *App) openWeb() { a.openURL(ui.Untrack(a.webURL)) }
 
 func (a *App) openFolder(path string) { a.openURL(path) }
 
@@ -1701,7 +1759,7 @@ func (a *App) moveModel(groupKey, id string, delta int) {
 func (a *App) saveAccessURLs() {
 	ts := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(a.tsURL.Peek()), "/"), "/v1")
 	a.tsURL.Set(ts)
-	_ = a.set.Set(map[string]any{"accessTailscaleURL": ts, "accessMcpURL": a.mcpURL.Peek(), "accessMcpRoot": a.mcpRoot.Peek()})
+	_ = a.set.Set(map[string]any{"accessTailscaleURL": ts})
 	a.once("access", a.accessJob())
 }
 

@@ -2646,6 +2646,42 @@ def cmd_mcp_start() -> dict:
     return {"ok": True, "state": mcp["state"], "error": ""}
 
 
+def cmd_mcp_stop() -> dict:
+    res = stop_local_mcp()
+    if res is None:
+        return {"ok": False, "state": "absent", "error": "没找到本机 MCP 桥脚本 local_mcp.py。"}
+    return {"ok": bool(res.get("ok")), "state": "stopped" if res.get("ok") else "failed", "error": str(res.get("error") or "")}
+
+
+def cmd_mcp_folder(folder: str) -> dict:
+    """The folder the local MCP works in by default. It reads that as it starts, from its settings
+    file, whose other keys (its token among them) stay: one that runs is started anew."""
+    folder = os.path.abspath(folder)
+    if not os.path.isdir(folder):
+        return {"ok": False, "state": "failed", "error": f"没有这个文件夹：{folder}"}
+    path = os.path.join(os.path.expanduser("~"), ".config", "colab-cli", "local-mcp.json")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            settings = json.load(f)
+        if not isinstance(settings, dict):
+            raise ValueError("not an object")
+    except FileNotFoundError:
+        settings = {}
+    except (OSError, ValueError):
+        return {"ok": False, "state": "failed", "error": f"读不了本机 MCP 的设置，没有改动它：{path}"}
+    settings["cwd"] = folder
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    before = os.umask(0o077)  # it holds a token
+    try:
+        json_file.replace(path, settings, indent=2)
+    finally:
+        os.umask(before)
+    if not local_mcp_healthy():
+        return {"ok": True, "state": "saved", "error": ""}
+    stopped = cmd_mcp_stop()
+    return cmd_mcp_start() if stopped["ok"] else stopped
+
+
 # ─── Adding a model ───────────────────────────────────────────────────────────
 # colab-gpu-llm-service owns the models and what it takes to boot one. Its add_model.py, next to
 # the local MCP helper, looks at a Hugging Face link, registers a model and exports the runners;
@@ -2732,6 +2768,37 @@ def cmd_push_runners() -> dict:
     return {"ok": True, "state": "sent", "runners_sha": sha}
 
 
+SERVER_PORT = 7860  # the server's on the VM
+
+
+def cmd_gateway() -> dict:
+    """Where Colab's own port proxy has the running instance's server, and the pass for it, good
+    for about an hour: what Colab's web page and VS Code extension reach a runtime's ports with.
+    The answer holds the pass. It is for the console, not for a log."""
+    from urllib.parse import urljoin
+
+    from colab_cli.client import RuntimeProxyInfo
+
+    try:
+        sessions, assignments, synced = _safe_sync_sessions(with_status=True)
+        if not synced:
+            return {"ok": False, "error": "现在查不到 Colab 实例。"}
+        if not assignments:
+            return {"ok": False, "error": "没有实例。先唤醒并加载模型。"}
+        ours = {s.endpoint for s in sessions.values()}
+        endpoint = next((a.endpoint for a in assignments if a.endpoint in ours), assignments[0].endpoint)
+        client = state.client
+        found = client._issue_request(
+            urljoin(client.colab_domain, "/tun/m/runtime-proxy-token"),
+            params={"endpoint": endpoint, "port": str(SERVER_PORT)}, headers={"X-Colab-Tunnel": "Google"},
+            schema=RuntimeProxyInfo)
+    except AuthUnavailableError:
+        return {"ok": False, "error": "现在连不上 Google 账号。"}
+    except Exception as e:
+        return {"ok": False, "error": _reason(e)}
+    return {"ok": True, "url": found.url, "pass": found.token, "expires_in": found.token_expires_in_seconds}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Colab-yoga Bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -2779,6 +2846,8 @@ def main(argv=None):
     sub.add_parser("discover_url")
     sub.add_parser("keeper")
     sub.add_parser("mcp_start")
+    sub.add_parser("mcp_stop")
+    sub.add_parser("mcp_folder", help="Set the folder the local MCP works in").add_argument("folder")
     sub.add_parser("model_inspect", help="What a Hugging Face link offers and what fits the GPU").add_argument("link")
     p_add = sub.add_parser("model_add", help="Register a model from a Hugging Face link and export the model list")
     p_add.add_argument("link")
@@ -2796,6 +2865,7 @@ def main(argv=None):
     p_credits.add_argument("--lot", action="append", required=True, metavar="YYYY-MM-DD=CU",
                            help="One arrival; repeat for every one since the oldest named")
     sub.add_parser("keeper_guard", help="Start the keeper if it died (the scheduled task's job)")
+    sub.add_parser("gateway", help="The running instance's server through Colab's port proxy (for the console; prints a secret)")
     sub.add_parser("push_runners", help="Send this PC's model list to the running instance")
 
     args = parser.parse_args(argv)
@@ -2823,6 +2893,10 @@ def main(argv=None):
         cmd_keeper()
     elif args.cmd == "mcp_start":
         print(json.dumps(cmd_mcp_start(), ensure_ascii=False), flush=True)
+    elif args.cmd == "mcp_stop":
+        print(json.dumps(cmd_mcp_stop(), ensure_ascii=False), flush=True)
+    elif args.cmd == "mcp_folder":
+        print(json.dumps(cmd_mcp_folder(args.folder), ensure_ascii=False), flush=True)
     elif args.cmd == "model_inspect":
         print(json.dumps(cmd_model("inspect", "--", args.link), ensure_ascii=False), flush=True)
     elif args.cmd == "model_add":
@@ -2839,6 +2913,8 @@ def main(argv=None):
         print(json.dumps(cmd_credits(args.lot), ensure_ascii=False), flush=True)
     elif args.cmd == "keeper_guard":
         print(json.dumps({"ok": True, "keeper": ensure_keeper()}), flush=True)
+    elif args.cmd == "gateway":
+        print(json.dumps(cmd_gateway(), ensure_ascii=False), flush=True)
     elif args.cmd == "push_runners":
         print(json.dumps(cmd_push_runners(), ensure_ascii=False), flush=True)
 

@@ -933,6 +933,7 @@ def run_all_checks(
                         spy, "-X", "utf8", "-c", _TEST_PART_CODE, str(server_test), str(part), str(_SERVER_TEST_PARTS)]),
                     range(_SERVER_TEST_PARTS)))
             stage_ms["server_tests"] = (time.perf_counter() - tt0) * 1000.0
+            ran.append(_run_py_test("server/test_llm_pass.py", [spy, "-X", "utf8", str(server_test.with_name("test_llm_pass.py"))]))
             test_out = "".join(out for _, passed, _, out in ran if not passed)
             return "server/test_server.py", all(r[1] for r in ran), time.perf_counter() - st0, setup_out + test_out
 

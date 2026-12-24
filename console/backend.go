@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -869,14 +870,14 @@ func shortErr(err error) string {
 	return s
 }
 
-// findMagpie reads the Magpie provider whose chat URL is the tailnet /v1. It never
+// findMagpie reads the Magpie provider whose chat URL is the local address or the tailnet's. It never
 // reads or returns the provider's key.
-func findMagpie(tsURL string) MagpieProbe {
+func findMagpie(bases ...string) MagpieProbe {
 	var out MagpieProbe
 	home, _ := os.UserHomeDir()
 	b, err := magpieProviders.read(filepath.Join(home, ".config", "magpie", "providers.json"))
 	out.Installed = err == nil
-	if err != nil || tsURL == "" {
+	if err != nil {
 		return out
 	}
 	var doc struct {
@@ -885,10 +886,12 @@ func findMagpie(tsURL string) MagpieProbe {
 	if json.Unmarshal(b, &doc) != nil {
 		return out
 	}
-	target := strings.TrimRight(tsURL, "/")
+	mine := func(v string) bool {
+		return v != "" && slices.ContainsFunc(bases, func(b string) bool { return b != "" && strings.HasPrefix(v+"/", strings.TrimRight(b, "/")+"/") })
+	}
 	for _, p := range doc.Providers {
 		for _, k := range []string{"chat", "url", "baseURL", "base"} {
-			if v, _ := p[k].(string); v != "" && strings.HasPrefix(strings.TrimRight(v, "/"), target) {
+			if v, _ := p[k].(string); mine(v) {
 				out.ProviderID, _ = p["id"].(string)
 				out.ProviderName, _ = p["name"].(string)
 				out.Off, _ = p["off"].(bool)
@@ -996,16 +999,16 @@ func magpieExe() string {
 // probeAccess checks each way in. The checks do not depend on one another (the tailnet
 // probe, the Magpie gateway CLI, the local MCP port), so they run together and a probe
 // takes as long as the slowest rather than their sum.
-func probeAccess(tsURL, mcpURL string) Access {
+func probeAccess(model, local, mcpURL string) Access {
 	a := Access{At: time.Now()}
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); a.Llama = probeLlama(tsURL) }()
+	go func() { defer wg.Done(); a.Llama = probeLlama(model) }()
 	go func() {
 		defer wg.Done()
 		a.MCPUp, a.MCPName, a.MCPErr = probeMCP(mcpURL)
 	}()
-	a.Magpie = findMagpie(tsURL)
+	a.Magpie = findMagpie(local, model)
 	if !a.Magpie.Installed {
 		a.Magpie.Installed = magpieExe() != ""
 	}
@@ -1014,7 +1017,7 @@ func probeAccess(tsURL, mcpURL string) Access {
 	}
 	wg.Wait()
 	if a.Magpie.ProviderID != "" {
-		a.Magpie.Listed = a.Magpie.lists(a.Llama.Alias)
+		a.Magpie.Listed = a.Magpie.lists(a.Llama.Alias) || a.Magpie.lists(localModel)
 	}
 	return a
 }

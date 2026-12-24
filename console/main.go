@@ -48,6 +48,7 @@ func main() {
 	// Registering a listener keeps the app running in the tray when the window closes.
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.WhenReady(func() {
+		app.openLocalAddress()
 		app.makeTray()
 		if !slices.Contains(os.Args, backgroundFlag) {
 			app.showWindow()

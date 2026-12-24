@@ -120,8 +120,8 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 			[]string{"唤醒 G4", "加载模型", "已加载"}, 0, "", nil, []string{"打开网页对话"}, true},
 		{"model online", nil, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
 			[]string{"唤醒 G4", "选择 GPU 型号", "加载模型", "重新部署"}, 1, "打开网页对话",
-			func(a *App) bool { return len(a.opened) == 1 && a.opened[0] == a.tsURL.Peek() }, nil, true},
-		{"online, no address to open", func(a *App) { a.tsURL.Set("") }, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
+			func(a *App) bool { return len(a.opened) == 1 && a.opened[0] == a.localURL() }, nil, true},
+		{"online, no address to open", func(a *App) { a.tsURL.Set(""); a.localErr = "端口被占" }, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
 			[]string{"唤醒 G4", "加载模型"}, 0, "", nil, []string{"打开网页对话"}, true},
 		{"account not read yet", func(a *App) { stateIdle(a); a.acct = Account{} }, []string{"唤醒 G4", "正在查询 Colab 账号…", "加载模型", "释放"},
 			[]string{"重新部署", "已唤醒", "已加载"}, 0, "", nil, []string{"唤醒 G4", "加载模型", "打开网页对话", "续时", "释放"}, false},
@@ -456,10 +456,10 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 	a := fakeApp(t)
 	tt := show(t, a, 1440, 900)
-	if hasTextPart(tt, "浏览器直接打开模型网页界面") {
+	if hasTextPart(tt, "加载模型后可用") {
 		t.Error("a way in that works should keep its note for the tooltip")
 	}
-	if !hasTextPart(tt, "供应商在 Magpie 里是关闭的") {
+	if !hasTextPart(tt, "Magpie 里的「Colab Qwen」是关着的") {
 		t.Errorf("a way in that needs attention must say what; texts %q", tt.Texts())
 	}
 	if !hasTextPart(tt, "已运行 01:19:50") || hasTextPart(tt, "这里管算力和模型") {
@@ -575,7 +575,7 @@ func TestGrayedButtonsStayGrayUnderThePointer(t *testing.T) {
 		pad         float32 // from the left of what is found to the padding: a button is found whole, the wake button by its label
 		setup       func(a *App)
 	}{
-		{"the next step with no address to open (ink)", "打开网页对话", 8, func(a *App) { a.tsURL.Set("") }},
+		{"the next step with no address to open (ink)", "打开网页对话", 8, func(a *App) { a.tsURL.Set(""); a.localErr = "端口被占" }},
 		{"wake before the account is read (ink)", "唤醒 G4", -8, func(a *App) { stateIdle(a); a.acct = Account{} }},
 		{"release with nothing to release (danger)", "释放", 8, stateIdle},
 		{"keep alive with nothing connected (outline)", "续时", 8, stateIdle},

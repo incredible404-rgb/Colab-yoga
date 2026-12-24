@@ -395,8 +395,8 @@ func (a *App) chatSlot() {
 		},
 		off: func() string {
 			switch {
-			case online() && a.tsURL.Get() == "":
-				return "没配置 Tailscale 地址：去「连接」页填写"
+			case online() && a.webURL() == "":
+				return a.localErr
 			case online():
 				return ""
 			case a.loadingModel():
@@ -1188,8 +1188,10 @@ func logLines(lines []string) []logLine {
 // with an Undo.
 func (a *App) dialogs() {
 	a.manageDialog()
+	a.agentsDialog()
+	ui.Watch(a.agentMay.Get, func(may, _ bool) { _ = a.set.Set(map[string]any{"agentsMayWakeAndRelease": may}) })
 	a.quitDialog()
-	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。",
+	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；正在进行的对话都会断开。",
 		ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "释放", OnClick: a.on(a.release)})
 	// With nothing serving there is nothing to switch from: it is a first load.
 	ui.DynamicOn(a.follow(func() bool { _, _, online := a.servedModel(); return online }), func(online bool) {
@@ -1211,7 +1213,7 @@ func (a *App) switchCost() string {
 	if cur == "" {
 		return "下载并装载要几分钟。"
 	}
-	return "云端正在运行 " + cur + "，切换会先停掉它：网页、Magpie 和 MCP 里正在进行的对话会中断。新模型下载并装载要几分钟。"
+	return "云端正在运行 " + cur + "，切换会先停掉它，正在进行的对话会中断。新模型下载并装载要几分钟。"
 }
 
 // question is what confirmHere asks: what is about to happen, what it costs, and the

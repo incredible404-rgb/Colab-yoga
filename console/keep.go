@@ -301,7 +301,7 @@ func (a *App) keepText() string {
 var smallButton = s.Of(s.Padding(5, 14), s.FontSize(13))
 
 func (a *App) keepIdlePanel() {
-	words("网页、API、Magpie 和 MCP 的对话都算在用。", 13, pal.Text3, s.Pretty(true))
+	words("从哪里来的对话都算在用。", 13, pal.Text3, s.Pretty(true))
 	ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 		for _, minutes := range idleChoices {
 			a.button(fmt.Sprintf("闲置 %d 分钟", minutes), button{off: func() string {
@@ -406,7 +406,7 @@ func (a *App) keepLine() (string, float64) {
 		return a.keepText(), -1
 	}
 	rem := int(a.idleRemainingAt(now))
-	return fmt.Sprintf("闲置 %d 分 %02d 秒后自动释放（网页 / Magpie / MCP 的对话都算在用）", rem/60, rem%60),
+	return fmt.Sprintf("闲置 %d 分 %02d 秒后自动释放（有对话就重新计时）", rem/60, rem%60),
 		a.idleRemainingAt(now) / (a.status.IdleTimeoutMin * 60)
 }
 

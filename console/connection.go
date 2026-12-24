@@ -21,11 +21,12 @@ var idleChoices = []int{15, 30, 60}
 // it is released, and the addresses of the ways in. The steps of a session (wake, load,
 // chat, release) are in the top bar and the account at the foot of the left rail.
 func (a *App) connectionPage() {
-	a.pageHeader("连接", is("云端实例、GPU 留多久、服务地址和接入地址。"))
+	a.pageHeader("连接", is("申请哪种机器、留多久，以及可选的接法。"))
 	a.runtimeCard()
 	a.keepCard()
 	a.serverCard()
-	a.urlsCard()
+	a.devicesCard()
+	a.bridgeCard()
 }
 
 // option is one of a choice: its name, and what there is to know of it, if anything.
@@ -160,23 +161,71 @@ func (a *App) serverCard() {
 	})
 }
 
-func (a *App) urlsCard() {
-	card(4, "接入地址", "网页对话与 API 走 Tailscale Service；MCP 桥在本机", nil, func() {
-		input := func(label, hint string, v *ui.Signal[string]) {
-			ui.Column().Style(s.Gap(6)).Children(func() {
-				words(label, 12, pal.Text3)
-				ui.TextInput(v).Placeholder(hint).Style(field).Label(label)
-			})
-		}
-		input("Tailscale Service 地址", "http://qwen.<tailnet>.ts.net:443", a.tsURL)
-		input("本机 MCP 桥", "http://127.0.0.1:3426", a.mcpURL)
-		input("工作目录", `C:\Users\…\Documents`, a.mcpRoot)
+// devicesCard is for a phone or another PC. This PC needs none of it.
+func (a *App) devicesCard() {
+	card(4, "从其他设备访问", "可选。这台电脑不用配置，手机和别的电脑要经过 Tailscale 私有网络。", nil, func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.TextInput(a.tsURL).Placeholder("http://qwen.<你的网络>.ts.net:443").OnSubmit(a.on(a.saveAccessURLs)).
+				Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(120)).Label("Tailscale 地址")
 			a.button("保存", button{do: func() {
 				a.saveAccessURLs()
-				a.flash("已保存接入地址")
+				a.flash("已保存 Tailscale 地址")
 			}})
-			a.button("打开工作目录", button{do: func() { a.openFolder(a.mcpRoot.Peek()) }})
+			a.button("怎么配置", button{look: is(ghost), do: func() { a.openURL(tailscaleGuide) }})
+		})
+	})
+}
+
+const tailscaleGuide = llmServicePage + "/blob/main/references/tailscale-serve.md"
+
+// bridgeCard is the other direction: the model in the cloud working on this PC.
+func (a *App) bridgeCard() {
+	card(5, "让云端的模型用这台电脑", "可选。网页对话里的模型可以读写文件、运行命令，权限和你自己一样，只在信得过模型时打开。", nil, func() {
+		ui.Column().Style(s.Gap(6)).Children(func() {
+			words("默认文件夹", 12, pal.Text3)
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.TextInput(a.mcpRoot).Placeholder(`C:\Users\…\Documents`).OnSubmit(a.on(a.saveMCPRoot)).
+					Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(120)).Label("默认文件夹")
+				a.button("保存", button{off: func() string {
+					if a.mcpStarting {
+						return "正在启动，稍等"
+					}
+					return ""
+				}, do: a.saveMCPRoot})
+				a.button("打开", button{look: is(ghost), do: func() { a.openFolder(a.mcpRoot.Peek()) }})
+			})
+		})
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			state := func() (s.Color, string) {
+				switch {
+				case a.mcpStarting:
+					return pal.Warning, "正在处理…"
+				case a.mcpStartErr != "":
+					return pal.Danger, a.mcpStartErr
+				case a.access.MCPUp:
+					return pal.Success, "本机这一头在运行"
+				}
+				return pal.Muted, "没有打开"
+			}
+			a.dot(func() s.Color { col, _ := state(); return col }, 7)
+			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2, s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Pretty(true)).ContentTransition(crossfade)
+			a.button(a.follow(func() string {
+				if a.access.MCPUp {
+					return "停止"
+				}
+				return "启动"
+			}), button{off: func() string {
+				if a.mcpStarting {
+					return "稍等"
+				}
+				return ""
+			}, do: func() {
+				if a.access.MCPUp {
+					a.stopMCP()
+				} else {
+					a.startMCP()
+				}
+			}})
 		})
 	})
 }
