@@ -40,6 +40,7 @@ type Paths struct {
 	Keep      string // how long each machine is kept (keep.go)
 	Reminders string // what the keeper has to say
 	Ledger    string // the official balance as the keeper samples it (colab_yoga_bridge.py ledger_observe)
+	History   string // past sessions, written only by the bridge
 	Token     string // the server's control token, written by the bridge (wake, discover_url)
 	Hotswap   string // one-shot non-secret UI state passed across a console hot-swap
 	// Runner scripts with real keys, exported by colab-gpu-llm-service's colab_kernel.py.
@@ -128,6 +129,7 @@ func pathsForOS(goos, local, appDir string) Paths {
 		Keep:      filepath.Join(cfg, "keep.json"),
 		Reminders: filepath.Join(cfg, "reminders.json"),
 		Ledger:    filepath.Join(cfg, "ledger.json"),
+		History:   filepath.Join(cfg, "history.json"),
 		Token:     filepath.Join(cfg, "server_token.json"),
 		Hotswap:   filepath.Join(cfg, "hotswap.json"),
 		Runners:   runnersCandidates(local, appDir, cfg),
@@ -289,6 +291,8 @@ func (b *MCPBridge) forwards() bool {
 }
 
 type LLMServer struct {
+	State         modelState `json:"state,omitempty"`
+	unknownState  bool
 	Online        bool       `json:"online"`
 	Alias         string     `json:"alias"`
 	ModelID       string     `json:"model_id"`
@@ -300,33 +304,52 @@ type LLMServer struct {
 }
 
 type Status struct {
-	ServerVersion  string     `json:"server_version"`
-	RunnersSHA     string     `json:"runners_sha"`
-	GPUName        string     `json:"gpu_name"`
-	VRAMUsed       float64    `json:"vram_used_gb"`
-	VRAMTotal      float64    `json:"vram_total_gb"`
-	RAMUsed        float64    `json:"ram_used_gb"`
-	RAMTotal       float64    `json:"ram_total_gb"`
-	DiskUsed       float64    `json:"disk_used_gb"`
-	DiskTotal      float64    `json:"disk_total_gb"`
-	Uptime         float64    `json:"uptime_seconds"`
-	SessionCU      float64    `json:"session_cu_used"`
-	Burn           float64    `json:"cu_burn_rate_per_hour"`
-	IdleTimeoutMin float64    `json:"idle_timeout_minutes"`
-	IdleRemaining  float64    `json:"idle_remaining_seconds"`
-	LoadedIDs      []string   `json:"loaded_model_ids"`
-	IsDownloading  bool       `json:"is_downloading"`
-	IsLoading      bool       `json:"is_loading_vram"`
-	TaskProgress   float64    `json:"task_progress"`
-	TaskMessage    string     `json:"task_message"`
-	Console        []string   `json:"console_lines"`
-	LLM            *LLMServer `json:"llm_server"`
-	ContextLength  float64    `json:"context_length"`
+	Use            *usageSeconds `json:"use,omitempty"`
+	ServerVersion  string        `json:"server_version"`
+	RunnersSHA     string        `json:"runners_sha"`
+	GPUName        string        `json:"gpu_name"`
+	VRAMUsed       float64       `json:"vram_used_gb"`
+	VRAMTotal      float64       `json:"vram_total_gb"`
+	RAMUsed        float64       `json:"ram_used_gb"`
+	RAMTotal       float64       `json:"ram_total_gb"`
+	DiskUsed       float64       `json:"disk_used_gb"`
+	DiskTotal      float64       `json:"disk_total_gb"`
+	Uptime         float64       `json:"uptime_seconds"`
+	SessionCU      float64       `json:"session_cu_used"`
+	Burn           float64       `json:"cu_burn_rate_per_hour"`
+	IdleTimeoutMin float64       `json:"idle_timeout_minutes"`
+	IdleRemaining  float64       `json:"idle_remaining_seconds"`
+	LoadedIDs      []string      `json:"loaded_model_ids"`
+	IsDownloading  bool          `json:"is_downloading"`
+	IsLoading      bool          `json:"is_loading_vram"`
+	TaskProgress   float64       `json:"task_progress"`
+	TaskMessage    string        `json:"task_message"`
+	Console        []string      `json:"console_lines"`
+	LLM            *LLMServer    `json:"llm_server"`
+	ContextLength  float64       `json:"context_length"`
 }
 
 // errUnauthorized is a 401 from the server: the control token is missing or belongs to an
 // earlier deployment. discover_url fetches the current one from the VM.
 var errUnauthorized = errors.New("HTTP 401")
+
+// A rejected load can explain what is still stopping. Keep this user-facing
+// text separate from transport errors and retain the token-recovery signal.
+type loadFailure struct {
+	code    int
+	message string
+}
+
+func (e *loadFailure) Error() string {
+	if e.message != "" {
+		return e.message
+	}
+	return fmt.Sprintf("HTTP %d", e.code)
+}
+
+func (e *loadFailure) Is(target error) bool {
+	return e.code == http.StatusUnauthorized && target == errUnauthorized
+}
 
 // Server talks to the Colab-yoga server's HTTP API. Full status and control calls
 // need the Bearer token the bridge stored in tokenPath (wake, discover_url).
@@ -364,6 +387,16 @@ func (s *Server) do(req *http.Request) (*Status, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/api/load_model") {
+		failure := &loadFailure{code: resp.StatusCode}
+		var problem struct {
+			Message string `json:"message"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&problem) == nil {
+			failure.message = strings.TrimSpace(problem.Message)
+		}
+		return nil, failure
+	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, errUnauthorized
 	}
@@ -583,7 +616,11 @@ func readLedger(path string) Ledger {
 	if err != nil || json.Unmarshal(b, &m) != nil {
 		return Ledger{}
 	}
-	l := Ledger{Balance: num(m, "balance", 0), CheckedAt: unixTime(num(m, "checked_ts", 0)),
+	balance, ok := m["balance"].(float64)
+	if !ok {
+		return Ledger{}
+	}
+	l := Ledger{Balance: balance, CheckedAt: unixTime(num(m, "checked_ts", 0)),
 		Active: int(num(m, "active", 0)), OfficialRate: num(m, "official_rate", 0),
 		PollEvery: time.Duration(num(m, "poll_s", 15) * float64(time.Second))}
 	if s, ok := m["session"].(map[string]any); ok {
@@ -812,6 +849,9 @@ func probeLlama(base string) LlamaProbe {
 }
 
 func shortErr(err error) string {
+	if load, ok := err.(*loadFailure); ok {
+		return load.Error()
+	}
 	s := err.Error()
 	switch {
 	case strings.Contains(s, "connection reset"), strings.Contains(s, "forcibly closed"):

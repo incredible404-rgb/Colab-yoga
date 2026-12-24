@@ -58,13 +58,13 @@ func (a *App) console() {
 // loadingModel reports a model being downloaded or loaded on :8081.
 func (a *App) loadingModel() bool {
 	st := a.status
-	return a.switching != "" || (st != nil && a.connected && (st.IsLoading || st.IsDownloading))
+	return a.switching != "" || (a.connected && st != nil && st.loading())
 }
 
 // busy reports a job in flight, the only time the status lights pulse.
 func (a *App) busy() bool {
 	st := a.status
-	inferring := st != nil && a.connected && st.LLM != nil && st.LLM.SlotsBusy > 0
+	inferring := st != nil && a.connected && st.LLM != nil && st.LLM.Online && st.LLM.SlotsBusy > 0
 	recovering := !a.connected && a.acct.Active > 0
 	return a.waking || a.releasing || a.discovering || a.loadingModel() || inferring || recovering
 }
@@ -584,7 +584,7 @@ func (a *App) accountChip() {
 				})
 			}).Menu(func(m *ui.Menu) {
 				m.Item("换号").Disabled(a.authBusy).OnClick(a.on(a.startBinding))
-				m.Item("刷新余额").OnClick(func() { a.once("acct", a.refreshAccount) })
+				m.Item("刷新余额").OnClick(a.requestAccount)
 				m.Separator()
 				m.Item("退出账号").Danger().OnClick(func() { a.askLogout.Set(true) })
 			})

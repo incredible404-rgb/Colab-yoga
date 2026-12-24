@@ -146,6 +146,7 @@ func (a *App) billCard() ui.Element {
 			})
 			a.metric("本次已花", 20, a.timed(a.spentReading))
 		})
+		a.usageBlock()
 		a.creditsBlock()
 		a.idleBlock()
 		ui.Row().Style(s.Gap(8)).Children(func() {
@@ -166,10 +167,14 @@ func (a *App) billCard() ui.Element {
 
 func (a *App) balanceReading() reading {
 	r := reading{value: "—", col: pal.Text, tip: "Colab 官方账本余额。账本约每 5 分钟结算一次，结算之间余额不动"}
+	now := a.now()
+	if stamp := a.balanceStamp(now); stamp != "" {
+		r.value, r.sub = thousands(a.balance())+" CU", stamp
+		return r
+	}
 	if !a.acct.Known || !a.acct.LoggedIn {
 		return r
 	}
-	now := a.now()
 	r.value = thousands(a.balance()) + " CU"
 	var sub []string
 	if burn, _, _ := a.burnRate(now); burn > 0 {
@@ -260,6 +265,8 @@ func (a *App) modelState() (string, s.Color) {
 		return "抢机器中", pal.Warning
 	case a.waking:
 		return "唤醒中", pal.Warning
+	case a.modelIs(modelStuck) && a.switching == "":
+		return "没有反应", pal.Danger
 	case a.loadingModel():
 		return "加载中", pal.Warning
 	case online && busy > 0:
@@ -289,9 +296,11 @@ func (a *App) modelHeadline() headline {
 	switch m := a.modelByID(id); {
 	case a.waking:
 		h.text, h.col, h.hint, h.timer = a.wakeTitle(), pal.Text, "", a.wakeElapsed()
+	case a.modelIs(modelStuck) && a.switching == "":
+		h.text, h.hint = "模型没有反应", "进程还在，但 30 秒没有应答。可以重新加载它，或换一个。"
 	case a.loadingModel():
 		h.text, h.col, h.hint = "正在装载模型", pal.Text, "" // a load some other client began names no model
-		if a.switching != "" {
+		if a.switching != "" && !a.modelIs(modelStarting) {
 			h.text = "正在装载 " + a.modelName(a.switching)
 			if !a.switchAt.IsZero() {
 				h.timer = mmss(a.now().Sub(a.switchAt).Seconds())
