@@ -34,7 +34,7 @@ def log_tail(chars=600):
         return "no log"
 
 
-def wait_for_url(proc, wait_seconds=WAIT_SECONDS, poll_s=0.5):
+def wait_for_url(proc, wait_seconds=WAIT_SECONDS, poll_s=0.1):
     """Print WAKE_URL:<url> once the server logs it, or WAKE_ERROR: if it exits or times out.
 
     Follows the log from where the last look ended (it is rewritten from empty at launch)
@@ -44,7 +44,6 @@ def wait_for_url(proc, wait_seconds=WAIT_SECONDS, poll_s=0.5):
     deadline = time.time() + wait_seconds
     pos, seen = 0, ""
     while time.time() < deadline:
-        time.sleep(poll_s)
         try:
             with open(LOG, "rb") as f:
                 f.seek(pos)
@@ -61,6 +60,7 @@ def wait_for_url(proc, wait_seconds=WAIT_SECONDS, poll_s=0.5):
         if proc.poll() is not None:
             print("WAKE_ERROR: 服务进程已退出 (exit=%s)，日志尾部: %s" % (proc.returncode, log_tail()), flush=True)
             return
+        time.sleep(poll_s)
     print("WAKE_ERROR: 启动超时，日志尾部: " + log_tail(), flush=True)
 
 
@@ -82,15 +82,14 @@ def main():
     # forwarder: they must outlive a redeploy. frpc is the old server's gradio tunnel,
     # orphaned when its python is killed.
     # A pre-rename EasyColab app.py (same :7860, its own watchdog) counts as an older server.
-    subprocess.run(["pkill", "-f", "python.*/content/colab_yoga_server.py"], check=False)
-    subprocess.run(["pkill", "-f", "python.*/content/app.py"], check=False)
-    for _ in range(20):
-        if subprocess.run(["pgrep", "-f", "python.*/content/(colab_yoga_server|app).py"],
-                          capture_output=True).returncode != 0:
-            break
-        time.sleep(0.5)
+    killed = [subprocess.run(["pkill", "-f", "python.*/content/colab_yoga_server.py"]).returncode == 0,
+              subprocess.run(["pkill", "-f", "python.*/content/app.py"]).returncode == 0]
+    if any(killed):  # it holds the port until it is gone
+        deadline = time.time() + 10
+        while time.time() < deadline and subprocess.run(
+                ["pgrep", "-f", "python.*/content/(colab_yoga_server|app).py"], capture_output=True).returncode == 0:
+            time.sleep(0.1)
     subprocess.run(["pkill", "-f", "frpc_linux"], check=False)
-    time.sleep(1)
 
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     with open(LOG, "w", encoding="utf-8", newline="\n") as out:
