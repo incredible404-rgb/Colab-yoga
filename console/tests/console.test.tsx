@@ -15,12 +15,13 @@ async function seen(app: App): Promise<Calls & { settings: Record<string, unknow
   return JSON.parse(app.storage().seen!);
 }
 const button = (name: string) => `role:button[${name}]`;
+const barButton = (name: string) => `role:toolbar >> role:button[${name}]`;
 
 describe("a session", () => {
   test("wakes, loads the last model, chats, and releases", async () => {
     const app = await start("none");
     expect(app.shows("还没有实例")).toBe(true);
-    await app.press(button("唤醒 G4"));
+    await app.press(barButton("唤醒 G4"));
     await app.waitFor("正在唤醒 G4");
     await app.waitFor("成功分配 G4 云端虚拟机！正在等待容器内核就绪…");
     await app.waitFor("实例已就绪，还没有模型", { timeout: 15_000 });
@@ -60,7 +61,7 @@ describe("a session", () => {
 
   test("a failed wake stays on its stage with the reason", async () => {
     const app = await start("wakeFails");
-    await app.press(button("唤醒 G4"));
+    await app.press(barButton("唤醒 G4"));
     await app.waitFor("Colab 暂时没有可用的 G4，请稍后再试", { timeout: 10_000 });
     expect((await seen(app)).notified).toEqual(["唤醒失败：Colab 暂时没有可用的 G4，请稍后再试"]);
     await app.press(button("知道了"));
@@ -90,23 +91,22 @@ describe("grabbing a machine", () => {
   test("asks until Colab gives one, says so, and goes on to deploy", async () => {
     const app = await start("none");
     await app.press(button("选择 GPU 型号"));
-    await app.press("role:menuitem[/^抢 G4/]");
+    await app.press("role:menuitem[/^一直抢 G4/]");
     await app.waitFor("正在抢 G4");
-    await app.waitFor("Colab：没有可用的后端（503）", { timeout: 10_000 });
-    await app.waitFor("label:4 次", { timeout: 10_000 });
-    await app.waitFor("正在唤醒 G4", { timeout: 10_000 });
+    await app.waitFor("第 1 次没抢到：没有可用的后端（503）。已接着申请。", { timeout: 10_000 });
+    await app.waitFor("正在唤醒 G4", { timeout: 15_000 });
     expect((await seen(app)).notified).toEqual(["抢到 G4 了：第 4 次分到，已开始计费，正在部署服务端。"]);
     await app.waitFor("实例已就绪，还没有模型", { timeout: 15_000 });
     expect((await seen(app)).bridge).toContain("wake --gpu G4 --grab --stdin-cancel");
   });
   test("a failed wake offers it, and stopping is no failure", async () => {
     const app = await start("scarce");
-    await app.press(button("唤醒 G4"));
+    await app.press(barButton("唤醒 G4"));
     await app.waitFor("唤醒失败", { timeout: 10_000 });
-    await app.press(button("抢 G4"));
-    await app.waitFor("label:3 次", { timeout: 10_000 });
+    await app.press(button("一直抢 G4"));
+    await app.waitFor("第 2 次没抢到：没有可用的后端（503）。已接着申请。", { timeout: 10_000 });
     await app.press(button("停止"));
-    await app.waitFor("已停止抢 G4，共试了 3 次");
+    await app.waitFor("已停止抢 G4，共试了 2 次");
     expect(app.shows("还没有实例")).toBe(true);
     expect((await seen(app)).notified.filter((n) => n.startsWith("抢到"))).toEqual([]);
   });
@@ -122,13 +122,17 @@ describe("what cannot be used now", () => {
     expect((await seen(app)).posts.length).toBe(0);
     expect(app.accessibility(button("续时"))!.description).toBe("没有连上的实例，不需要续时");
   });
-  test("an empty library says how to fill it", async () => {
+  test("an empty library offers the export steps popover", async () => {
     const app = await start("noRunners");
     expect(app.texts().some((t) => t.includes("还没有模型"))).toBe(true);
+    await app.press(button("怎么导出"));
+    await app.waitFor("导出模型清单");
+    await app.press(button("复制命令"));
+    expect((await seen(app)).copied).toContain("python -X utf8 scripts/colab_kernel.py --all");
   });
 });
 
-describe("idle release", () => {
+describe("keep policy and idle release", () => {
   test("the last five minutes count down on the button, warn once, and a press resets them", async () => {
     const app = await start("urgent");
     expect(app.count("label:/^3:1\\d$/")).toBe(1);
@@ -138,14 +142,111 @@ describe("idle release", () => {
     await app.waitFor("已续时：闲置倒计时重新开始");
     expect(app.count("label:/^\\d:\\d\\d$/")).toBe(0);
   });
-  test("the choice reaches the server and the settings", async () => {
+  test("keep card sets idle minutes, until time, and hold cap through the bridge", async () => {
     const app = await start("empty", { page: "connection" });
-    await app.press("role:tab[60 分钟]");
+    await app.press(button("闲置 60 分钟"));
     await app.clock!.runFor(500);
+    expect((await seen(app)).bridge.some((b) => b.startsWith("keep idle") && b.includes("--minutes=60"))).toBe(true);
     expect((await seen(app)).posts[0]).toEqual({ path: "/api/config_idle", body: { idle_timeout_minutes: 60 } });
     expect((await seen(app)).settings).toMatchObject({ idleTimeoutMinutes: 60, unknownKey: "kept" });
-    await app.press("role:tab[关闭]");
-    await app.waitFor("关闭后会一直计费直到你手动释放（后台保活最多撑 24 小时）。");
+
+    // Switch to `until` mode: top bar button becomes `续 1 小时`
+    await app.press("role:tab[留到几点]");
+    await app.press(button("再留 2 小时"));
+    await app.clock!.runFor(500);
+    expect(app.shows("续 1 小时")).toBe(true);
+
+    // Switch to `hold` mode: top bar keep button explains why it is disabled
+    await app.press("role:tab[一直留着]");
+    await app.press(button("一直留着"));
+    await app.clock!.runFor(500);
+    expect(app.accessibility(button("续时"))!.description).toBe("已设为一直留着，不需要续时");
+  });
+  test("keeper reminder banner shows on dashboard and can be dismissed", async () => {
+    const app = await start("reminder");
+    await app.waitFor("GPU 将在约 10 分钟后释放");
+    await app.press(button("继续留着"));
+    await app.clock!.runFor(300);
+    expect(app.shows("GPU 将在约 10 分钟后释放")).toBe(false);
+  });
+});
+
+describe("model rail: groups, folding, pinning, hiding, and manager", () => {
+  test("groups multi-version models, folds with active status line, pins, and restores hidden versions", async () => {
+    const app = await start("grouped");
+    // Atlas-32B has 2 visible versions (q8 and strata; q4 is hidden)
+    expect(app.shows("Atlas-32B")).toBe(true);
+    expect(app.shows("2 个版本")).toBe(true);
+    expect(app.shows("已隐藏 1 个版本")).toBe(true);
+
+    // Fold the group: active Strata version stays visible in a single compact row
+    await app.press(button("折叠 Atlas-32B"));
+    await app.clock!.runFor(400);
+    expect((await seen(app)).settings.collapsedGroups).toEqual(["atlas/atlas-32b-base"]);
+    expect(app.shows("运行中")).toBe(true);
+
+    // Unfold again
+    await app.press(button("展开 Atlas-32B"));
+    await app.clock!.runFor(400);
+
+    // Open hidden tray and restore hidden Q4 version
+    await app.press(button("查看已隐藏的模型"));
+    await app.press(button("显示 Atlas-32B (Q4_K_M)"));
+    await app.clock!.runFor(400);
+    expect(app.shows("3 个版本")).toBe(true);
+    expect((await seen(app)).settings.hiddenModels).toEqual([]);
+
+    // Pin Cedar 14B via star button
+    await app.press(button("置顶 Cedar 14B"));
+    await app.clock!.runFor(400);
+    expect((await seen(app)).settings.pinnedGroups).toContain(" cedar-14b");
+
+    // Drag Birch-70B Q5 onto Cedar 14B -> reorders groups and adopts Cedar's pinned state
+    await app.drag("text:Birch-70B Q5", "text:Cedar 14B");
+    await app.clock!.runFor(400);
+    const afterDrag = await seen(app);
+    expect(afterDrag.settings.groupOrder).toEqual(["atlas/atlas-32b-base", "birch/birch-70b", " cedar-14b"]);
+    expect(afterDrag.settings.pinnedGroups).toContain("birch/birch-70b");
+  });
+
+  test("model manager inspects a Hugging Face link, adds a variant, and restores a removed built-in model", async () => {
+    const app = await start("grouped");
+    await app.press(button("管理"));
+    await app.waitFor("管理模型");
+    await app.waitFor("Oak 9B");
+
+    // Inspect a Hugging Face link and add the recommended Q8_0 variant
+    await app.type("label:模型链接", "https://huggingface.co/Community/Delta-24B-GGUF");
+    await app.press(button("检查"));
+    await app.waitFor("按 G4 的 96 GB 显存算");
+    await app.press(button("添加"));
+    await app.waitFor("已加入 Delta-24B Q8_0，在左栏加载");
+    const calls = await seen(app);
+    expect(calls.bridge.some((b) => b.startsWith("model_add --choice=q8_0"))).toBe(true);
+    expect(app.shows("Delta-24B Q8_0")).toBe(true);
+
+    // Reopen manager and restore removed built-in model Oak 9B
+    await app.press(button("管理"));
+    await app.waitFor("管理模型");
+    await app.press(button("放回 Oak 9B"));
+    await app.waitFor("已放回 Oak 9B");
+    expect(app.shows("Oak 9B")).toBe(true);
+  });
+});
+
+describe("credits expiry and arrivals", () => {
+  test("bill card shows expiry summary, opens 每一批, and saves new arrival dates", async () => {
+    const app = await start("grouped");
+    expect(app.texts().some((t) => t.includes("最先到期 210.50 CU"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("想在到期前全部用完"))).toBe(true);
+
+    await app.press(button("每一批"));
+    await app.waitFor("每一批算力的到期日");
+    await app.press(button("写到账日"));
+    await app.waitFor("保存到账日");
+    await app.press(button("保存到账日"));
+    await app.waitFor("已记下到账日");
+    expect((await seen(app)).bridge.some((b) => b.startsWith("credits --lot="))).toBe(true);
   });
 });
 
@@ -170,7 +271,7 @@ describe("account", () => {
     const app = await start("signedOut");
     await app.press(button("先不登录，进入控制台"));
     await app.waitFor("仪表盘");
-    expect(app.accessibility(button("唤醒 G4"))!.description).toBe("先登录 Google 账号");
+    expect(app.accessibility(barButton("唤醒 G4"))!.description).toBe("先登录 Google 账号");
   });
   test("signing out asks first", async () => {
     const app = await start("none");
@@ -230,7 +331,7 @@ describe("the rest of the window", () => {
 test("a window with nothing going on does no work", async () => {
   const app = await start("none");
   await app.clock!.runFor(3000);
-  const shown = () => app.workCounts().commits; // changes that reached the screen
+  const shown = () => app.workCounts().commits;
   const before = shown();
   await app.clock!.runFor(20_000);
   expect(shown()).toBe(before);

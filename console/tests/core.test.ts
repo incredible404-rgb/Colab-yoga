@@ -246,3 +246,46 @@ test("quitting stops a grab and waits for it, and asks before it cuts off a depl
   expect(gone).toBe(2);
   expect(calls.bridge.filter((b) => b.startsWith("wake"))).toEqual(["wake --gpu G4 --grab --stdin-cancel", "wake --gpu G4"]);
 });
+
+test("quitting while a GPU bills offers release-and-quit or keep-and-quit", async () => {
+  const { host, calls } = fakeHost("serving");
+  const c = await createConsole(host);
+  await c.refreshAccount();
+  let gone = 0;
+  await c.quit(() => void gone++);
+  expect(gone).toBe(0);
+  expect(c.quitAsk()).not.toBeNull();
+  c.quitAsk()!.onKeepAndQuit();
+  expect(gone).toBe(1);
+  expect(calls.bridge).not.toContain("stop_all");
+
+  await c.quit(() => void gone++);
+  c.quitAsk()!.onReleaseAndQuit();
+  await until(() => gone === 2);
+  expect(calls.bridge).toContain("stop_all");
+});
+
+test("redeploying a live instance keeps its existing GPU instead of the next-GPU choice", async () => {
+  const { host, calls } = fakeHost("lost");
+  const c = await createConsole(host);
+  await c.refreshAccount();
+  c.setGpu("H100");
+  await c.startWake();
+  expect(calls.bridge.find((b) => b.startsWith("wake"))).toBe("wake --gpu G4");
+});
+
+test("loading a model pushes an updated runners list first when server runners_sha differs", async () => {
+  const { host, calls } = fakeHost("empty");
+  const c = await createConsole(host);
+  await c.start();
+  await until(() => c.connected());
+  // Simulate local runners file changing while VM still has an older sha
+  const path = host.paths.runners[1]!;
+  const orig = JSON.parse((await host.readFile(path))!.text);
+  orig["extra-7b"] = { slug: "extra-7b", alias: "extra-7b-q4", name: "Extra 7B", files: [{ size: 4e9 }] };
+  await host.writeFile(path, JSON.stringify(orig));
+  await c.recheckModels();
+  c.loadModel("atlas-32b");
+  await until(() => calls.posts.some((p) => p.path === "/api/load_model"));
+  expect(calls.bridge).toContain("push_runners");
+});

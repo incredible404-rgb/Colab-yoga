@@ -4,6 +4,8 @@
 
 import { effect, mount, signal } from "nsh";
 import { Application, Tray, Window } from "nsh/desktop";
+import process from "process";
+import trayHeldIcon from "./resources/tray-held.png";
 import trayIcon from "./resources/tray.png";
 import { Store } from "./src/context";
 import { thousands } from "./src/core/format";
@@ -18,30 +20,35 @@ function trayTip(c: Console): string {
   if (!a.known) return name;
   if (!a.loggedIn) return `${name} · 未绑定 Google 账号`;
   const billing = a.active > 0 ? `计费中 ${c.rate().rate.toFixed(2)} CU/h` : "不在计费";
-  return `${name} · ${billing} · 余额 ${thousands(c.balance())} CU`;
+  const held = a.active > 0 && c.kept().mode === "hold" ? " · 一直留着" : "";
+  return `${name} · ${billing} · 余额 ${thousands(c.balance())} CU${held}`;
 }
 
 /** The tray, and what brings the window back or ends the app. */
 function live(c: Console): void {
   const show = () => {
-    c.shown.set(true); // a window that opens comes to the front by itself
+    c.shown.set(true);
     Window.get("main")?.focus();
   };
   const quit = () => void c.quit(() => Application.quit());
-  Application.on("reopen", show); // a second launch, from the Start menu or a shortcut
+  Application.on("reopen", show);
   Application.on("quitRequest", quit);
   effect(() => {
+    const held = c.account().active > 0 && c.kept().mode === "hold";
     Tray.set({
-      icon: trayIcon,
+      icon: held ? trayHeldIcon : trayIcon,
       tooltip: trayTip(c),
       onClick: show,
       menu: [
         { label: "打开 Colab-yoga", onSelect: show },
         { label: "打开网页对话", disabled: !c.tsURL(), onSelect: c.openWeb },
-        { label: "续时", disabled: !c.connected(), onSelect: () => void c.touch() },
+        {
+          label: c.kept().mode === "until" && c.machine() ? "续 1 小时" : "续时",
+          disabled: (c.kept().mode === "hold" && !!c.machine()) || (!c.connected() && c.kept().mode !== "until"),
+          onSelect: () => (c.kept().mode === "until" ? c.extendUntilHour() : void c.touch()),
+        },
         {
           label: "释放全部实例…",
-          // Never from the tray directly: it shows the window and its confirmation.
           onSelect: () => {
             show();
             c.askRelease();
@@ -61,13 +68,10 @@ function App() {
     const c = ready();
     if (c) live(c);
   });
-  // Declared from the start and closed until there is something to show: a root that declares no
-  // window is given an empty one.
   return (
     <Window
       id="main"
       title="Colab-yoga"
-      // Here rather than in nsh.json, whose window settings hold for the first opening only.
       defaultSize={{ width: 1360, height: 860 }}
       minSize={{ width: 1000, height: 640 }}
       defaultMode="maximized"
@@ -86,8 +90,7 @@ function App() {
 mount(App);
 
 const c = await createConsole(await systemHost(import.meta.url));
-// Where this copy runs from, so colab-gpu-llm-service can find an unzipped package.
-// Best effort: the console works without it.
+if (process.env.COLAB_YOGA_BACKGROUND === "1") c.shown.set(false);
 await c.host.writeFile(`${c.host.paths.configDir}/install.json`, `${JSON.stringify({ appDir: c.host.paths.appDir }, null, 2)}\n`)
   .catch((e: unknown) => console.warn(`install.json: ${String(e)}`));
 ready.set(c);

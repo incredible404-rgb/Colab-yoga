@@ -7,13 +7,11 @@ import { Button } from "../ui/controls";
 import { atOnce, follow, spring } from "../ui/motion";
 import { Connection } from "./Connection";
 import { Dashboard } from "./Dashboard";
+import { ModelManager } from "./ModelManager";
 import { Nav } from "./Nav";
 import { SignIn } from "./SignIn";
 import { TopBar } from "./TopBar";
 
-/** The whole window: a top bar that never scrolls (status and the session's steps), a left rail
- * (pages, model library, account), the page, and a log drawer. Until a Google account is bound
- * it is the sign-in page alone. */
 export function Shell() {
   const c = useConsole();
   return (
@@ -21,13 +19,13 @@ export function Shell() {
       <If when={c.signingIn()} else={<Main />}><SignIn /></If>
       <Toasts />
       <Ask />
+      <QuitDialog />
+      <ModelManager />
       <ThemeCurtain />
     </View>
   );
 }
 
-// The new theme's ground opens out from the button that asked for it, at the foot of the left
-// rail, its edge lit; once it covers the window the theme changes under it and it lifts.
 const CURTAIN = /* wgsl */ `
 struct Uniforms { ground: vec4f, edge: vec4f, open: f32, veil: f32 }
 fn shade(uv: vec2f) -> vec4f {
@@ -58,7 +56,7 @@ function ThemeCurtain() {
         ground.set(theme.cssVars[next].background);
         await opening.timing(1, { duration: 380, easing: Easing.bezier(0.45, 0, 0.35, 1) });
       }
-      if (next !== c.theme()) return; // asked back on the way: the later run has the curtain
+      if (next !== c.theme()) return;
       atOnce(() => setColorScheme(next));
       if (!ground()) return;
       await veil.timing(0, { duration: 240, easing: "easeOut" });
@@ -88,7 +86,6 @@ function Main() {
   function Page() {
     return (
       <View class="min-w-0 flex-1">
-        {/* Each page keeps a scroll place of its own and brings its cards in one after another. */}
         <If when={c.page() === "dashboard"}><PageScroll><Dashboard /></PageScroll></If>
         <If when={c.page() === "connection"}><PageScroll><Connection /></PageScroll></If>
       </View>
@@ -106,7 +103,6 @@ function PageScroll(props: { children: JSX.Element }) {
 
 const DRAWER = 400;
 
-/** The log drawer: it slides in from the right edge and the page narrows in step. */
 function Logs() {
   const c = useConsole();
   const at = follow(() => (c.logsOpen() ? 1 : 0), "glide");
@@ -191,11 +187,8 @@ function ToastCard(props: { toast: Toast }) {
   );
 }
 
-/** The questions that stop everything else: what cuts every way in at once, and what was picked
- * from a menu, which leaves nothing on screen to anchor a panel to. */
 function Ask() {
   const c = useConsole();
-  // Kept while the dialog fades out, so its words do not vanish before it does.
   const last = signal(c.ask());
   effect(() => {
     const now = c.ask();
@@ -227,6 +220,38 @@ function Ask() {
             run?.();
           }}
         />
+      </View>
+    </Dialog>
+  );
+}
+
+/** Three-button quit dialog when a GPU is billing (aligned with main@931fb38 keep.go). */
+function QuitDialog() {
+  const c = useConsole();
+  const body = () => {
+    const r = c.rate().rate;
+    const cost = r > 0 ? `每小时约 ${r.toFixed(1)} CU。` : "";
+    return `${cost}退出只是关掉这个程序，GPU 照旧：${c.keepText()}。`;
+  };
+  return (
+    <Dialog
+      open={c.quitAsk() !== null}
+      onOpenChange={(e) => !e.open && c.quitAsk.set(null)}
+      role="alertdialog"
+      animation="fade"
+      accessibilityLabel="GPU 还在计费，确定退出？"
+      accessibilityDescription={body()}
+      backdropClass="bg-black/35"
+      class="m-auto w-[440px] gap-5 rounded-(--radius-card) border border-border-strong bg-popover p-6 shadow-lg"
+    >
+      <View class="gap-2">
+        <Text role="header" class="font-serif text-title text-popover-foreground">GPU 还在计费，确定退出？</Text>
+        <Text class="text-lead text-foreground-2">{body()}</Text>
+      </View>
+      <View class="flex-row justify-end gap-2">
+        <Button kind="ghost" label="取消" onPress={() => c.quitAsk.set(null)} />
+        <Button kind="danger" label="释放并退出" onPress={() => c.quitAsk()?.onReleaseAndQuit()} />
+        <Button kind="outline" label="留着，只退出" onPress={() => c.quitAsk()?.onKeepAndQuit()} />
       </View>
     </Dialog>
   );

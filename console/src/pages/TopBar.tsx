@@ -12,10 +12,6 @@ import { popping } from "../ui/live";
 import { feel, glideLayout, tint } from "../ui/motion";
 import { Roll, Swap } from "../ui/text";
 
-// The buttons follow a session from left to right: wake, load a model, chat, keep alive,
-// release. At any time the one filled button is the step that comes next; a step that is done
-// keeps its place, dimmed and ticked; what cannot be used now is gray and says why under the
-// pointer. Money is not here: the bill card and the tray's tooltip show it.
 export function TopBar() {
   const c = useConsole();
   const line = computed(() => runtimeLine(c));
@@ -49,7 +45,6 @@ export function TopBar() {
 
 type Step = "wake" | "load" | "chat";
 
-/** The step a session is at: the one that comes next, or the one whose job is running. */
 export function stepOf(c: ReturnType<typeof useConsole>): { at: Step; busy: boolean } | null {
   if (c.wake()) return { at: "wake", busy: true };
   if (c.loadingModel()) return { at: "load", busy: true };
@@ -58,12 +53,10 @@ export function stepOf(c: ReturnType<typeof useConsole>): { at: Step; busy: bool
   return !wakeOff(c) && c.account().active === 0 ? { at: "wake", busy: false } : null;
 }
 
-/** The one filled face of the bar, behind its buttons. As the session goes on it slides from the
- * step it was at to the one it has come to, dim while a job runs and filled when it is your turn. */
 function StepFace(props: { places: Record<Step, () => Bounds | null> }) {
   const c = useConsole();
   const step = computed(() => stepOf(c));
-  const last = signal<Step>("wake"); // it fades where it stood
+  const last = signal<Step>("wake");
   let face: ViewRef | undefined;
   effect(() => {
     const now = step();
@@ -81,8 +74,6 @@ function StepFace(props: { places: Record<Step, () => Bounds | null> }) {
   );
 }
 
-/** The runtime in one line, with the longer text its hint shows. The state comes first: in a
- * narrow window the line is cut at its end, which then costs the region or the GPU's name. */
 export function runtimeLine(c: ReturnType<typeof useConsole>): { tone: Tone; text: string; tip: string } {
   const say = (tone: Tone, text: string, tip = text) => ({ tone, text, tip });
   const acct = c.account();
@@ -90,7 +81,11 @@ export function runtimeLine(c: ReturnType<typeof useConsole>): { tone: Tone; tex
   const where = [acct.accel, model && shortGPU(model), regionOf(acct.endpoint)].filter(Boolean).map((s) => ` · ${s}`).join("");
   const w = c.wake();
   if (c.releasing()) return say("warning", "正在释放实例…");
-  if (w?.grab) return say("warning", `正在抢 ${w.gpu} · 第 ${w.grab.attempt} 次`, w.grab.reason || "Colab 有空闲机器就会分到");
+  if (w?.grab) {
+    if (w.grab.stopping) return say("warning", "正在停止抢机器…");
+    const text = w.grab.tries > 0 ? `正在抢 ${w.gpu} · ${w.grab.tries} 次` : `正在抢 ${w.gpu}…`;
+    return say("warning", text, w.grab.reason || "Colab 有空闲机器就会分到");
+  }
   if (w) return say("warning", WAKE_DOING[w.stage]!, w.line || WAKE_DOING[w.stage]);
   if (c.connected()) return say("success", `在线${where}`);
   if (acct.active > 0) return say("warning", `实例在计费，正在找回服务地址${where}`);
@@ -98,15 +93,20 @@ export function runtimeLine(c: ReturnType<typeof useConsole>): { tone: Tone; tex
   return say("idle", "没有实例 · 不计费", "账号下没有运行中的 Colab 实例，不在计费");
 }
 
-/** Why a wake cannot start now, or "" when it can. */
 export function wakeOff(c: ReturnType<typeof useConsole>): string {
   if (c.releasing()) return "正在释放实例，完成后再唤醒";
   if (!c.account().known) return "正在查询 Colab 账号…";
   return c.account().loggedIn ? "" : "先登录 Google 账号";
 }
 
-/** The first step of every session: a split button that wakes the remembered GPU (its arrow
- * picks another), the wake in flight, or a redeploy when a runtime bills without its server. */
+export function grabOff(c: ReturnType<typeof useConsole>): string {
+  if (c.wake()) return "正在唤醒或抢机器";
+  const w = wakeOff(c);
+  if (w) return w;
+  if (c.account().active > 0) return "已经有一台实例在计费；要换型号，先释放再抢";
+  return "";
+}
+
 function WakeSlot() {
   const c = useConsole();
   const state = computed(() => (c.wake() ? "waking" : c.connected() ? "done" : c.account().active > 0 ? "redeploy" : "wake"));
@@ -124,8 +124,6 @@ function WakeSlot() {
 
 function WakeButton() {
   const c = useConsole();
-  // Filled only as the next step: a model already answering on the tailnet makes the chat the
-  // next step and this a plain button.
   const off = () => wakeOff(c);
   const filled = () => stepOf(c)?.at === "wake";
   const ink = (): Ink => (off() ? "off" : filled() ? "primary-foreground" : "foreground");
@@ -150,7 +148,7 @@ function WakeButton() {
         align="end"
         offset={6}
         {...popup}
-        popupClass={`${popup.popupClass} min-w-32 p-1`}
+        popupClass={`${popup.popupClass} min-w-40 p-1`}
         accessibilityLabel="GPU 型号"
         trigger={
           <View class={`w-[30px] items-center justify-center ${tint()} ${wash()}`} role="button" accessibilityLabel="选择 GPU 型号" tooltip={hint(() => off() || "选择唤醒时申请的 GPU 型号")}>
@@ -162,8 +160,8 @@ function WakeButton() {
           {(g) => <CheckItem label={g()} checked={g() === c.gpu()} onSelect={() => c.setGpu(g())} />}
         </Each>
         <MenuSeparator class="my-1 h-px bg-border-strong" />
-        <MenuItem class={`rounded-md px-2.5 py-2 ${tint()} hover:bg-lift focus:bg-lift`} disabled={!!off()} onSelect={() => void c.startGrab()}>
-          <Text class="text-body font-semibold text-popover-foreground">{`抢 ${c.gpu()}`}</Text>
+        <MenuItem class={`rounded-md px-2.5 py-2 ${tint()} hover:bg-lift focus:bg-lift`} disabled={!!grabOff(c)} onSelect={() => void c.startGrab()}>
+          <Text class="text-body font-semibold text-popover-foreground">{`一直抢 ${c.gpu()}，直到分到`}</Text>
           <Text class="text-note text-muted-foreground">没有空机就一直重试，分到为止</Text>
         </MenuItem>
       </Menu>
@@ -171,7 +169,6 @@ function WakeButton() {
   );
 }
 
-/** A choice in a menu, ticked when it is the one in use. */
 export function CheckItem(props: { label: string; checked: boolean; detail?: string; onSelect: () => void }) {
   return (
     <MenuItem
@@ -189,7 +186,6 @@ export function CheckItem(props: { label: string; checked: boolean; detail?: str
   );
 }
 
-/** The second step: choose a model and load it, then the load in flight. */
 function LoadSlot() {
   const c = useConsole();
   const state = computed(() =>
@@ -212,10 +208,6 @@ function LoadSlot() {
   );
 }
 
-/** A first model is chosen every session and is most often the one that ran last, so the first
- * click opens the library with that model chosen and turns the button into the confirmation: two
- * clicks on the same spot load what ran before. Nothing runs yet for a load to interrupt, so
- * there is no dialog. */
 function LoadPicker() {
   const c = useConsole();
   const open = signal(false);
@@ -266,7 +258,6 @@ function PickRow(props: { model: Model; on: boolean; last: boolean; onPick: () =
   );
 }
 
-/** The third step: open the chat with the model that serves. */
 function ChatSlot() {
   const c = useConsole();
   const off = () => {
@@ -279,23 +270,36 @@ function ChatSlot() {
   return <Button kind={c.served() ? "next" : "outline"} label="打开网页对话" off={off()} onPress={c.openWeb} />;
 }
 
-/** Resets the idle countdown. In the last five minutes before the automatic release it turns to
- * the warning color and counts down itself. */
+/** Resets the idle countdown, extends an `until` deadline by 1 hour, or disables when held. */
 function KeepButton() {
   const c = useConsole();
-  const urgent = computed(() => (c.live()?.idle_timeout_minutes ?? 0) > 0 && c.idleRemaining() <= 300);
+  const mode = () => c.kept().mode;
+  const isUntil = () => mode() === "until" && !!c.machine();
+  const isHold = () => mode() === "hold" && !!c.machine();
+  const urgent = computed(() => !isUntil() && !isHold() && (c.live()?.idle_timeout_minutes ?? 0) > 0 && c.idleRemaining() <= 300);
   const left = () => `${Math.floor(c.idleRemaining() / 60)}:${String(c.idleRemaining() % 60).padStart(2, "0")}`;
+  const label = () => (isUntil() ? "续 1 小时" : "续时");
+  const off = () => {
+    if (isHold()) return "已设为一直留着，不需要续时";
+    if (!c.connected() && !isUntil()) return "没有连上的实例，不需要续时";
+    return "";
+  };
+  const tip = () => {
+    if (isUntil()) return "在原定时间上多留 1 小时";
+    if (urgent()) return "快被自动释放了：点一下重置闲置倒计时";
+    return "重置闲置自动释放倒计时";
+  };
   return (
     <Button
       class="min-w-[90px]"
-      label="续时"
+      label={label()}
       kind={urgent() ? "warn" : "outline"}
-      off={c.connected() ? "" : "没有连上的实例，不需要续时"}
-      tip={urgent() ? "快被自动释放了：点一下重置闲置倒计时" : "重置闲置自动释放倒计时"}
-      onPress={() => void c.touch()}
+      off={off()}
+      tip={tip()}
+      onPress={() => (isUntil() ? c.extendUntilHour() : void c.touch())}
     >
       <View class="flex-row items-center gap-1.5">
-        <Text class={`text-body font-semibold ${!c.connected() ? "text-off" : urgent() ? "text-warning" : "text-foreground"}`}>续时</Text>
+        <Text class={`text-body font-semibold ${off() ? "text-off" : urgent() ? "text-warning" : "text-foreground"}`}>{label()}</Text>
         <If when={urgent()}><Roll down text={left()} line={20} class="text-body font-semibold text-warning" /></If>
       </View>
     </Button>

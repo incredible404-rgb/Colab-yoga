@@ -2,15 +2,18 @@ import { computed, type JSX, Text, View, type ViewRef } from "nsh";
 import { Menu } from "nsh/base";
 import { useConsole } from "../context";
 import { ago, agoMinutes, clockTime, hms, mmss, thousands } from "../core/format";
+import { GRAB_HINT, grabLine, keepLine } from "../core/keep";
 import { lastSettle, spent } from "../core/ledger";
 import { LOAD_STAGES, WAKE_STAGES } from "../core/wake";
 import { BusyStep, Button, Chip, Confirm, Dot, hint, Pill, popup, type Tone, toneText } from "../ui/controls";
+import { GrabRing } from "../ui/grabRing";
 import { Aura, Gauge, Spark, StageTrack } from "../ui/live";
 import { drift, glideOn, tint } from "../ui/motion";
 import { Card, Metric, PageHeader } from "../ui/page";
 import { Roll, Swap } from "../ui/text";
 import { mcpSummary, type WayIn, waysIn } from "../ways";
-import { CheckItem, wakeOff } from "./TopBar";
+import { CreditsSection } from "./CreditsSection";
+import { CheckItem, grabOff, wakeOff } from "./TopBar";
 
 export function Dashboard() {
   const c = useConsole();
@@ -21,17 +24,35 @@ export function Dashboard() {
   return (
     <>
       <PageHeader title="仪表盘" sub={sub()} />
-      {/* Side by side, wrapping under each other when the window is narrow. The model card comes
-          first: a wake and a load show their progress in it, and in a small window the second
-          card is below the fold. */}
+      <ReminderBar />
       <View class="flex-row flex-wrap items-stretch gap-5">
         <ModelCard />
         <BillCard />
       </View>
-      {/* Charts of nothing say nothing: the hardware card shows once a server reports. */}
       <If when={c.live()}><HardwareCard /></If>
       <AccessCard />
     </>
+  );
+}
+
+// ─── Keeper reminder banner ──────────────────────────────────────────────────
+
+function ReminderBar() {
+  const c = useConsole();
+  return (
+    <If when={c.reminder() && c.machine()}>
+      <View class="flex-row flex-wrap items-center gap-3.5 rounded-(--radius-tile) border border-warning/50 bg-warning/10 px-[18px] py-3.5">
+        <View class="min-w-[260px] flex-1 gap-0.5">
+          <Text class="text-lead font-semibold text-foreground">{c.reminder()!.title}</Text>
+          <Text class="text-body text-foreground-2">{c.reminder()!.body}</Text>
+        </View>
+        <View class="flex-row items-center gap-2">
+          <Button small label="继续留着" onPress={c.dismissReminder} />
+          <Button small kind="ghost" label="改留多久" onPress={() => c.page.set("connection")} />
+          <Button small kind="danger" label="释放" onPress={c.askRelease} />
+        </View>
+      </View>
+    </If>
   );
 }
 
@@ -43,14 +64,14 @@ function ModelCard() {
   const c = useConsole();
   let rows: ViewRef | undefined;
   const state = computed<ModelState>(() => {
-    if (c.wake()) return c.wake()!.grab ? "grabbing" : "waking";
+    if (c.grabWon() || c.wake()?.grab) return "grabbing";
+    if (c.wake()) return "waking";
     if (c.loadingModel()) return "loading";
     if (c.served()) return "serving";
     if (c.wakeFailure() && !c.connected()) return "failed";
     if (c.connected()) return "empty";
     return c.account().active > 0 ? "lost" : "none";
   });
-  // A job in flight adds rows and takes them away: every row below glides to its new place.
   glideOn(state, () => rows);
   const badge = (): [string, Tone] => {
     switch (state()) {
@@ -63,13 +84,11 @@ function ModelCard() {
       default: return ["未连接", "idle"];
     }
   };
-  // One headline that changes with the state. Under it is what that state needs: a line pointing
-  // at the next step in the top bar, the stages of the job in flight, or the model being served.
   const headline = () => {
     switch (state()) {
-      case "grabbing": return `正在抢 ${c.wake()!.gpu}`;
+      case "grabbing": return `正在抢 ${c.wake()?.gpu ?? c.gpu()}`;
       case "waking": return c.wake()?.redeploying ? "正在重新部署服务端" : `正在唤醒 ${c.wake()!.gpu}`;
-      case "loading": return c.switching() ? `正在装载 ${c.modelName(c.switching()!.id)}` : "正在装载模型"; // begun by another client, it names no model
+      case "loading": return c.switching() ? `正在装载 ${c.modelName(c.switching()!.id)}` : "正在装载模型";
       case "serving": return c.served()!.model?.name ?? c.served()!.alias;
       case "failed": return "唤醒失败";
       case "empty": return "实例已就绪，还没有模型";
@@ -79,9 +98,12 @@ function ModelCard() {
   };
   const advice = () => {
     switch (state()) {
-      case "empty": return "点顶栏的「加载模型」，默认选中上次用的那个，再点一次就开始。";
+      case "empty":
+        return c.catalog().models.length
+          ? "点顶栏的「加载模型」，默认选中上次用的那个，再点一次就开始。"
+          : "清单是空的。点左栏的「管理」添加，或把移除过的放回来；还没导出过清单就点「怎么导出」。";
       case "lost": return "正在自动找回服务地址；找不回就点顶栏的「重新部署」，会复用这台机器。";
-      case "none": return `点顶栏的「唤醒 ${c.gpu()}」申请一台，几分钟后在这里加载模型。`;
+      case "none": return "唤醒一台，几分钟后就能加载模型。没有空闲机器时，可以一直抢。";
       default: return "";
     }
   };
@@ -101,16 +123,21 @@ function ModelCard() {
           <View class="min-w-15 flex-1" tooltip={hint(headline)}>
             <Swap text={headline()} class={`font-serif text-title ${state() === "none" || state() === "empty" || state() === "lost" ? "text-foreground-2" : "text-foreground"}`} />
           </View>
-          <If when={startedAt()}>{(at) => <Roll text={mmss((c.now() - at()) / 1000)} line={22} class="text-body text-muted-foreground" />}</If>
+          <If when={startedAt()}>{(at) => <Text class="font-mono text-body tabular-nums text-muted-foreground">{mmss((c.now() - at()) / 1000)}</Text>}</If>
         </View>
         <If when={advice()}><Text class="-mt-2 text-body text-muted-foreground">{advice()}</Text></If>
+        <If when={state() === "none"}>
+          <View class="flex-row flex-wrap gap-2">
+            <Button label={`唤醒 ${c.gpu()}`} off={wakeOff(c)} onPress={() => void c.startWake()} />
+            <Button label={`一直抢 ${c.gpu()}`} tip="没有空机就一直重试，分到为止" off={grabOff(c)} onPress={() => void c.startGrab()} />
+          </View>
+        </If>
         <If when={state() === "grabbing"}><GrabProgress /></If>
         <If when={state() === "waking"}><WakeProgress /></If>
         <If when={state() === "failed"}><WakeFailure /></If>
         <If when={state() === "loading"}><LoadProgress /></If>
         <If when={state() === "serving"}><ServedModel /></If>
         <If when={(c.live()?.vram_total_gb ?? 0) > 0}><Vram /></If>
-        {/* With no server and no model answering there is nothing to count: no row of dashes. */}
         <If when={!!c.live() || c.access().llama.ok}><Serving /></If>
         <If when={state() === "serving"}><ModelActions /></If>
       </View>
@@ -118,25 +145,49 @@ function ModelCard() {
   );
 }
 
-/** Asking again and again for a machine Colab has none of: how often, how long until the next
- * try, what the last answer was, and the way out. */
+/** Asking again and again for a machine Colab has none of: 52px GrabRing, live status line,
+ * what happens after it lands (`抢到后`), and the stop button. */
 function GrabProgress() {
   const c = useConsole();
-  const grab = () => c.wake()?.grab;
-  const next = () => Math.max(0, Math.ceil(((grab()?.nextAt ?? 0) - c.now()) / 1000));
+  const grab = () => c.wake()?.grab ?? null;
+  const won = () => c.grabWon();
   const line = () => {
-    if (grab()?.stopping) return "正在停止，等手上这次申请返回（最多 45 秒）";
-    return next() > 0 ? `${next()} 秒后再申请` : "正在等 Colab 答复，没有空机时一次约 30 秒";
+    const g = grab();
+    if (won() || !g) return "抢到了，开始部署。";
+    return grabLine({ stopping: g.stopping, tries: g.tries, reason: g.reason, nextAtMs: g.nextAt, nowMs: c.now() });
+  };
+  const note = () => {
+    const g = grab();
+    if (won() || !g) return "已开始计费。";
+    if (g.stopping) return "这一刻刚好抢到的也会退回，不会留下计费。";
+    return GRAB_HINT;
   };
   return (
     <View class="gap-3.5">
-      <View class="flex-row items-end gap-3">
-        <View class="flex-1"><Metric size="figure" label="第几次" value={`${grab()?.attempt ?? 1} 次`} /></View>
-        <View class="mb-2"><Button kind="danger" label="停止" off={grab()?.stopping ? "正在停止…" : ""} onPress={c.stopGrab} /></View>
+      <View class="flex-row items-center gap-4">
+        <GrabRing
+          askedAt={grab()?.askedAt ?? c.now()}
+          tries={grab()?.tries ?? 0}
+          stopping={!!grab()?.stopping}
+          won={won()}
+          now={c.now()}
+        />
+        <View class="min-w-0 flex-1 gap-1">
+          <Swap text={line()} class="text-body text-foreground-2" />
+          <Text class="text-note text-muted-foreground">{note()}</Text>
+          <If when={!!grab() && !grab()!.stopping}>
+            <View class="mt-0.5 flex-row flex-wrap items-center gap-1.5">
+              <Text class="text-note font-semibold text-foreground-2">{`抢到后：${c.keepText()}`}</Text>
+              <Button small kind="ghost" label="改" name="改抢到后留多久" onPress={() => c.page.set("connection")} />
+            </View>
+          </If>
+        </View>
       </View>
-      <Gauge value={-1} tone="warning" label="抢机器" />
-      <Swap text={line()} class="text-body text-foreground-2" />
-      <Text class="text-note text-muted-foreground">{grab()?.reason ? `Colab：${grab()!.reason}` : "分到机器后会自动部署并开始计费，同时发系统通知。关窗口不影响。"}</Text>
+      <If when={!!grab()}>
+        <View class="flex-row">
+          <Button kind="danger" label="停止" off={grab()?.stopping ? "正在停止…" : ""} onPress={c.stopGrab} />
+        </View>
+      </If>
     </View>
   );
 }
@@ -154,12 +205,15 @@ function WakeProgress() {
 
 function WakeFailure() {
   const c = useConsole();
+  const atAssign = () => (c.wakeFailure()?.stage ?? 0) === 0 && c.account().active === 0;
   return (
     <View class="gap-3">
       <StageTrack names={WAKE_STAGES} at={c.wakeFailure()?.stage ?? 0} failed />
       <Text class="text-body text-destructive select-text">{c.wakeFailure()?.reason}</Text>
       <View class="flex-row gap-2">
-        <If when={c.account().active === 0}><Button small label={`抢 ${c.gpu()}`} tip="一直重试，分到为止" off={wakeOff(c)} onPress={() => void c.startGrab()} /></If>
+        <If when={atAssign()}>
+          <Button small label={`一直抢 ${c.gpu()}`} tip="一直重试，分到为止" off={grabOff(c)} onPress={() => void c.startGrab()} />
+        </If>
         <Button small label="查看日志" onPress={() => {
           c.logsOpen.set(true);
           c.logsAlert.set(false);
@@ -176,7 +230,6 @@ function LoadProgress() {
   return (
     <View class="gap-3">
       <StageTrack names={LOAD_STAGES} at={st()?.is_loading_vram && !st()?.is_downloading ? 1 : 0} />
-      {/* Nothing to measure yet: it sweeps instead of sitting at zero. */}
       <Gauge value={st()?.task_progress || -1} tone="clay" label="装载进度" />
       <If when={st()?.task_message}>
         {(m) => <View tooltip={hint(() => m())}><Text class="text-note tabular-nums text-muted-foreground line-clamp-1">{m()}</Text></View>}
@@ -238,8 +291,6 @@ function Serving() {
   );
 }
 
-/** Loading the first model and opening the chat are steps of the top bar; what is left here is
- * what is done to a model that runs. */
 function ModelActions() {
   const c = useConsole();
   const off = () => (c.connected() ? "" : "云端服务端没连上");
@@ -329,10 +380,15 @@ function BillCard() {
       <Metric size="figure" down label="账户余额" value={known() ? `${thousands(c.balance())} CU` : "—"} sub={under()} tip="Colab 官方账本余额。账本约每 5 分钟结算一次，结算之间余额不动" />
       <View class="flex-row flex-wrap items-start gap-x-9 gap-y-3.5">
         <Metric size="big" label="扣费速率" value={`${c.rate().rate.toFixed(2)} CU/h`} sub={c.rate().steps ? "账本实测" : c.rate().rate > 0 ? "官方报价" : ""} tone={c.rate().rate > 0 ? "clay" : undefined} tip={rateTip()} />
-        <Metric size="big" label="本次运行" value={c.live() ? hms(c.uptime()) : "—"} tip={c.live() ? "从这台 GPU 分配给你（开始计费）算起" : ""} />
+        {/* Clocks change in place to keep connected redraw rate low (6dd7cdb). */}
+        <View class="gap-[3px]" tooltip={hint(() => (c.live() ? "从这台 GPU 分配给你（开始计费）算起" : ""))}>
+          <Text class="text-note text-muted-foreground">本次运行</Text>
+          <Text class={`font-mono text-[20px] tabular-nums leading-[28px] ${c.live() ? "text-foreground" : "text-muted-foreground"}`}>{c.live() ? hms(c.uptime()) : "—"}</Text>
+        </View>
         <Metric size="big" label="本次已花" value={bill().value} sub={bill().sub} tip={bill().tip} />
       </View>
-      <IdleBlock />
+      <CreditsSection />
+      <KeepBlock />
       <View class="flex-row items-center gap-2">
         <Dot tone={keeper()[0]} size={7} />
         <Swap text={keeper()[1]} class="text-body text-foreground-2" />
@@ -341,24 +397,28 @@ function BillCard() {
   );
 }
 
-function IdleBlock() {
+function KeepBlock() {
   const c = useConsole();
-  const limit = () => c.live()?.idle_timeout_minutes ?? 0;
-  const share = () => (limit() > 0 ? c.idleRemaining() / (limit() * 60) : 0);
-  const still = () => {
-    if (c.live() ? limit() <= 0 : c.idleMinutes() <= 0) return "自动释放已关闭，用完记得手动释放";
-    return `连上后闲置 ${c.idleMinutes()} 分钟自动释放`;
-  };
+  const kl = computed(() =>
+    keepLine({
+      machine: c.machine(),
+      choice: c.kept(),
+      nowMs: c.now(),
+      reporting: !!c.live(),
+      serverIdleMin: c.live()?.idle_timeout_minutes ?? 0,
+      idleRemainingSec: c.idleRemaining(),
+      ledgerLive: c.billingLive(),
+      ledgerSpent: spent(c.ledger()),
+    }));
   return (
-    <View class="gap-2 rounded-(--radius-tile) bg-raised p-3.5">
-      <If when={limit() > 0} else={<Text class="text-body text-foreground-2">{still()}</Text>}>
-        <View class="flex-row items-center" tooltip={hint(() => "网页 / Magpie / MCP 里的对话都算在用，会重新计时")}>
-          <Text class="text-body text-foreground-2">再闲置 </Text>
-          <Roll down text={mmss(c.idleRemaining())} line={20} class="text-body text-foreground" />
-          <Text class="text-body text-foreground-2"> 就自动释放</Text>
-        </View>
+    <View class="gap-2 border-t border-border-strong/70 pt-4">
+      <View class="flex-row items-center gap-2">
+        <Text class="min-w-0 flex-1 text-body tabular-nums text-foreground-2">{kl().text}</Text>
+        <Button small kind="ghost" label="改" name="改留多久" onPress={() => c.page.set("connection")} />
+      </View>
+      <If when={kl().progress >= 0}>
+        <Gauge value={kl().progress} tone={kl().tone} label="留多久进度" />
       </If>
-      <Gauge value={share()} tone={limit() > 0 && share() < 0.2 ? "destructive" : "clay"} label="距离自动释放" />
     </View>
   );
 }
@@ -391,7 +451,6 @@ function SparkTile(props: { label: string; value: string; color: "chart-vram" | 
   );
 }
 
-/** A tile rises a hair under the pointer and lets a soft shadow grow beneath it. */
 function Tile(props: { class: string; children: JSX.Element }) {
   return (
     <View class={`group flex-1 rounded-(--radius-tile) bg-raised px-4 py-3.5 ${drift()} hover:-translate-y-0.5 hover:shadow-md motion-reduce:hover:translate-y-0 ${props.class}`}>
@@ -407,24 +466,25 @@ function AccessCard() {
   const ways = computed(() => waysIn(c));
   return (
     <Card nth={4} title="接入" sub="对话在这些入口里进行；绿灯 = 从这台电脑实测可用" badge={<Button kind="ghost" label="修改地址" onPress={() => c.page.set("connection")} />}>
-      <View class="flex-row flex-wrap items-stretch gap-3">
-        <Each of={ways()} key={(w) => w.title}>{(w) => <Way way={w()} />}</Each>
+      <View class="gap-3">
+        <Each of={ways()} key={(w) => w.title}>{(w, i) => <Way way={w()} first={i() === 0} />}</Each>
       </View>
     </Card>
   );
 }
 
-function Way(props: { way: WayIn }) {
+function Way(props: { way: WayIn; first: boolean }) {
   let tile: ViewRef | undefined;
   const works = () => props.way.tone === "success";
   glideOn(works, () => tile);
   return (
-    <Tile class="min-w-[320px] basis-[440px]">
-      <View ref={(v) => (tile = v)} class="gap-2">
-        <View class="h-7 flex-row items-center gap-2.5">
-          <Dot tone={props.way.tone} />
-          {/* A way in that works needs no sentence: its note waits under the pointer. */}
-          <View tooltip={hint(() => (works() ? props.way.note : ""))}><Text class="text-lead font-semibold text-foreground">{props.way.title}</Text></View>
+    <View class={`group ${props.first ? "" : "border-t border-border-strong/70 pt-3"}`}>
+      <View ref={(v) => (tile = v)} class="gap-1.5">
+        <View class="h-7 flex-row items-center gap-3">
+          <View class="min-w-[124px] flex-row items-center gap-2.5" tooltip={hint(() => (works() ? props.way.note : ""))}>
+            <Dot tone={props.way.tone} />
+            <Text class="text-lead font-semibold text-foreground">{props.way.title}</Text>
+          </View>
           <View class="min-w-10 flex-1" tooltip={hint(() => props.way.value)}>
             <Text class={`font-mono text-note text-muted-foreground ${tint()} group-hover:text-foreground-2 line-clamp-1`}>{props.way.value}</Text>
           </View>
@@ -441,6 +501,6 @@ function Way(props: { way: WayIn }) {
         </View>
         <If when={!works()}><Text class={`text-note ${props.way.tone === "destructive" ? toneText.destructive : "text-muted-foreground"}`}>{props.way.note}</Text></If>
       </View>
-    </Tile>
+    </View>
   );
 }
