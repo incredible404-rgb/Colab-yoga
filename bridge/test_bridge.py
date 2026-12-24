@@ -17,6 +17,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Ensure bundled site-packages and bridge dir are in sys.path
 BRIDGE_DIR = Path(__file__).resolve().parent
@@ -678,9 +679,11 @@ class KeeperLoopTests(unittest.TestCase):
 
         sync, gone = cb._safe_sync_sessions, self.now + 26 * 3600
         cb._safe_sync_sessions = lambda with_status=False: sync(with_status) if self.now < gone else ({}, [], True)
+        to_disk = cb._keeper_save
         tracemalloc.start()
         try:
-            cb.cmd_keeper()
+            with mock.patch.object(cb, "_keeper_save", lambda st: to_disk(st) if st["beats"] <= 100 or st["exit_reason"] else None):
+                cb.cmd_keeper()
         finally:
             tracemalloc.stop()
         st = json.loads((self.tmp / "keeper.json").read_text(encoding="utf-8"))

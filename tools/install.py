@@ -607,6 +607,26 @@ _BRIDGE_TEST_PRIORITY = (
     "test_generic_repo.py",
 )
 
+# These simulate days of the keeper and would hold up everything else: each of their tests runs
+# in one of so many processes.
+_BRIDGE_TEST_PARTS = {"test_keep.py": 3, "test_bridge.py": 2}
+
+_TEST_PART_CODE = r"""
+import importlib.util, sys, unittest
+path, part, parts = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+spec = importlib.util.spec_from_file_location("part", path)
+sys.modules["part"] = module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+def each(suite):
+    for t in suite:
+        yield from each(t) if isinstance(t, unittest.TestSuite) else [t]
+
+tests = list(each(unittest.defaultTestLoader.loadTestsFromModule(module)))[part::parts]
+result = unittest.TextTestRunner().run(unittest.TestSuite(tests))
+sys.exit(not (tests and result.wasSuccessful()))
+"""
+
 _BRIDGE_SMOKE_CODE = r"""
 import contextlib
 import glob
@@ -915,13 +935,16 @@ def run_all_checks(
         py = find_python(paths)
         for bf in bridge_files:
             rel = bf.relative_to(paths.repo).as_posix()
+            parts = _BRIDGE_TEST_PARTS.get(bf.name, 1)
+            for part in range(parts):
+                def _bf_job(rel: str = rel, path: Path = bf, part: int = part, parts: int = parts) -> tuple[str, bool, float, str]:
+                    label = rel if parts == 1 else f"{rel} {part + 1}/{parts}"
+                    cmd = [str(path)] if parts == 1 else ["-c", _TEST_PART_CODE, str(path), str(part), str(parts)]
+                    lbl, passed, dt, out = _run_py_test(label, [py, "-X", "utf8", *cmd])
+                    bridge_per_file[rel] = max(bridge_per_file.get(rel, 0.0), dt * 1000.0)
+                    return lbl, passed, dt, out
 
-            def _bf_job(label: str = rel, path: Path = bf) -> tuple[str, bool, float, str]:
-                lbl, passed, dt, out = _run_py_test(label, [py, "-X", "utf8", str(path)])
-                bridge_per_file[label] = dt * 1000.0
-                return lbl, passed, dt, out
-
-            check_futs[pool.submit(_bf_job)] = rel
+                check_futs[pool.submit(_bf_job)] = rel
 
         if not (dry_run and not bundled_python(paths.target_install).is_file()):
             def _smoke_job() -> tuple[str, bool, float, str]:

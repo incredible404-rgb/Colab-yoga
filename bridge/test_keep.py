@@ -169,11 +169,17 @@ class Case(unittest.TestCase):
 
         def opened():
             self.opened += 1
+
+        to_disk = cb._keeper_save
+
+        def keeper_save(st):  # of a day's three thousand beats the disk sees the first hundred and the last
+            if st["beats"] + st["beat_fails"] <= 100 or st["exit_reason"]:
+                to_disk(st)
         for name, value in {
             "_colab_yoga_config_dir": lambda: str(self.dir), "_has_valid_token": lambda: True, "_safe_sync_sessions": sync,
             "_track_a_covers": lambda ep: False, "_exec_on_session": execute, "_tfe_keep_alive": lambda ep: None,
             "local_mcp_script_path": lambda: None, "local_mcp_tunnel_configured": lambda: False, "ledger_poll": lambda ep="": None,
-            "ensure_keeper": lambda: self.keepers.append(1) or "running", "_open_console_in_tray": opened, "guard_install": lambda: self.guards.append("set"), "guard_remove": lambda: self.guards.append("gone"),
+            "ensure_keeper": lambda: self.keepers.append(1) or "running", "_open_console_in_tray": opened, "_keeper_save": keeper_save, "guard_install": lambda: self.guards.append("set"), "guard_remove": lambda: self.guards.append("gone"),
             "state": types.SimpleNamespace(store=types.SimpleNamespace(add=lambda s: None), prune_session=lambda n: None,
                                            client=types.SimpleNamespace(unassign=unassign)),
         }.items():
