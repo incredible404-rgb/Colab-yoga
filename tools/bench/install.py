@@ -279,71 +279,23 @@ def _run_check_pass(
     paths: install.InstallPaths, go_exe: str, env: dict[str, str],
     *, embed_zip: Path | None, skip_tray: bool,
 ) -> dict[str, float | dict[str, float]]:
-    """Execute every stage of tools/install.py --check cleanly and time each stage."""
+    """Execute tools/install.py --check via its real parallel DAG and return stage timings."""
     devnull = open(os.devnull, "w", encoding="utf-8")
+    timings: dict[str, float | dict[str, float]] = {}
+    go_extra = ["-skip", TRAY_SKIP_REGEX] if (skip_tray and sys.platform == "win32") else None
     try:
         with _quiet_subprocesses(), contextlib.redirect_stdout(devnull):
-            # 1. ensure_runtime
-            t0 = time.perf_counter()
-            install.ensure_runtime(paths, dry_run=False, embed_zip=str(embed_zip) if embed_zip else None)
-            rt_ms = (time.perf_counter() - t0) * 1000.0
-
-            # 2. ensure_site_packages
-            t0 = time.perf_counter()
-            install.ensure_site_packages(paths, dry_run=False)
-            sp_ms = (time.perf_counter() - t0) * 1000.0
-
-            # 3. check_ast
-            t0 = time.perf_counter()
-            if not install.check_ast(paths.repo):
-                raise RuntimeError("AST check failed")
-            ast_ms = (time.perf_counter() - t0) * 1000.0
-
-            # 4. server_test_python (runs sequentially before the thread pool in install.py:508!)
-            t0 = time.perf_counter()
-            spy = install.server_test_python(paths)
-            venv_ms = (time.perf_counter() - t0) * 1000.0
-            if spy is None:
-                raise RuntimeError("server_test_python returned None")
-
-        # 5-8. Parallel check phase (exactly mirrors install.run_all_checks ThreadPoolExecutor)
-        py = install.find_python(paths)
-        bridge_files = sorted((paths.repo / "bridge").glob("test_*.py"))
-        server_file = paths.repo / "server" / "test_server.py"
-
-        t_par0 = time.perf_counter()
-        go_vet_ms, go_test_ms = 0.0, 0.0
-        bridge_per_file: dict[str, float] = {}
-        server_ms = 0.0
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(bridge_files) + 2)) as pool:
-            f_go = pool.submit(_run_stage_go, go_exe, env, skip_tray=skip_tray, no_test_cache=False)
-            f_srv = pool.submit(_run_py_test_file, spy, server_file, env)
-            f_bridges = [pool.submit(_run_py_test_file, py, bf, env) for bf in bridge_files]
-
-            go_vet_ms, go_test_ms = f_go.result()
-            _, server_ms = f_srv.result()
-            for fb in f_bridges:
-                rel, dt_ms = fb.result()
-                bridge_per_file[rel] = dt_ms
-
-        par_wall_ms = (time.perf_counter() - t_par0) * 1000.0
-        bridge_wall_ms = max(bridge_per_file.values()) if bridge_per_file else 0.0
-        total_ms = rt_ms + sp_ms + ast_ms + venv_ms + par_wall_ms
-        return {
-            "ensure_runtime": rt_ms,
-            "ensure_site_packages": sp_ms,
-            "ast": ast_ms,
-            "server_dev_venv": venv_ms,
-            "go_vet": go_vet_ms,
-            "go_test": go_test_ms,
-            "bridge_tests_wall": bridge_wall_ms,
-            "bridge_tests_sum": sum(bridge_per_file.values()),
-            "bridge_per_file": bridge_per_file,
-            "server_tests": server_ms,
-            "parallel_phase": par_wall_ms,
-            "total": total_ms,
-        }
+            ok = install.run_all_checks(
+                paths,
+                prepare=True,
+                dry_run=False,
+                embed_zip=str(embed_zip) if embed_zip else None,
+                go_test_extra_args=go_extra,
+                timings=timings,
+            )
+        if not ok:
+            raise RuntimeError("install.run_all_checks failed during benchmark")
+        return timings
     finally:
         devnull.close()
 
@@ -474,9 +426,9 @@ def _analyze_package_zip(zip_path: Path, staged_install: Path, env: dict[str, st
         d = file_to_dist.get(rel_low)
         if d:
             loaded_dists.add(d)
-    # On Windows prod, keyring loads WinVaultKeyring -> pywin32_ctypes (skipped in bench via null backend).
-    # Keep track of it explicitly so it is never misclassified as dead on Windows!
-    prod_extra_dists = {"pywin32-ctypes"} if sys.platform == "win32" else set()
+    # On Windows prod, keyring loads WinVaultKeyring -> pywin32_ctypes -> cffi -> pycparser
+    # (skipped in bench via null backend). Keep them explicit so they are never misclassified as dead!
+    prod_extra_dists = {"pywin32-ctypes", "pycparser"} if sys.platform == "win32" else set()
     loaded_or_prod_dists = loaded_dists | prod_extra_dists
 
     # Transitive imports loaded ONLY as unused side-effects of colab_cli.auth / colab_cli.utils /
@@ -637,18 +589,20 @@ def measure(args) -> list[dict]:
                 os.environ.clear()
                 os.environ.update(orig_env)
 
+            pin_count = len(install.locked_pins(common.ROOT / "bridge" / "requirements.txt"))
             cold_src = "network download" if args.cold_network else "cached embed-zip + host pip cache"
             tray_note = "skipping tray_windows_test.go (TestTrayRemovedOnQuit, TestKeeperOutlivesTheConsole)" if skip_tray else "all Go tests"
             results.extend([
                 common.result("check.cold.total", [cold["total"]], "ms", note=f"fresh --root + empty GOCACHE ({cold_src}; {tray_note})"),
                 common.result("check.cold.ensure_runtime", [cold["ensure_runtime"]], "ms", note=cold_src),
-                common.result("check.cold.ensure_site_packages", [cold["ensure_site_packages"]], "ms", note="57 pinned wheels -> site-packages"),
+                common.result("check.cold.ensure_site_packages", [cold["ensure_site_packages"]], "ms", note=f"{pin_count} pinned wheels -> site-packages"),
                 common.result("check.cold.ast", [cold["ast"]], "ms"),
-                common.result("check.cold.server_dev_venv", [cold["server_dev_venv"]], "ms", note="python -m venv + pip install fastapi/httpx (sequential before thread pool)"),
+                common.result("check.cold.server_dev_venv", [cold["server_dev_venv"]], "ms", note="python -m venv + pip install fastapi/httpx (in parallel worker)"),
                 common.result("check.cold.go_vet", [cold["go_vet"]], "ms", note="empty GOCACHE"),
                 common.result("check.cold.go_test", [cold["go_test"]], "ms", note=tray_note),
                 common.result("check.cold.bridge_tests", [cold["bridge_tests_wall"]], "ms",
-                              note=f"8 files parallel wall (sum={cold['bridge_tests_sum']:.0f}ms)"),
+                              note=f"{len(cold['bridge_per_file'])} files parallel wall (sum={cold['bridge_tests_sum']:.0f}ms)"),
+                common.result("check.cold.bridge_smoke", [cold["bridge_smoke"]], "ms", note="bundled runtime import/construct + OS keyring backend"),
                 common.result("check.cold.server_tests", [cold["server_tests"]], "ms", note="server/test_server.py"),
             ])
 
@@ -663,7 +617,7 @@ def measure(args) -> list[dict]:
                     w = _run_check_pass(paths, go_exe, env, embed_zip=embed_zip, skip_tray=skip_tray)
                     for k in ("total", "ensure_runtime", "ensure_site_packages", "ast",
                               "server_dev_venv", "go_vet", "go_test", "bridge_tests_wall",
-                              "bridge_tests_sum", "server_tests"):
+                              "bridge_tests_sum", "bridge_smoke", "server_tests"):
                         warm_buckets[k].append(w[k])
                     for bf, ms in w["bridge_per_file"].items():
                         warm_bridge_files[bf].append(ms)
@@ -679,12 +633,13 @@ def measure(args) -> list[dict]:
                 common.result("check.warm.ensure_runtime", warm_buckets["ensure_runtime"], "ms", note="no-op file check"),
                 common.result("check.warm.ensure_site_packages", warm_buckets["ensure_site_packages"], "ms", note="dist-info pin comparison"),
                 common.result("check.warm.ast", warm_buckets["ast"], "ms"),
-                common.result("check.warm.server_dev_venv", warm_buckets["server_dev_venv"], "ms", note="subprocess probe: vpy -c 'import fastapi, httpx'"),
+                common.result("check.warm.server_dev_venv", warm_buckets["server_dev_venv"], "ms", note="requirements-dev.txt sha256 stamp check (0 subprocesses)"),
                 common.result("check.warm.go_vet", warm_buckets["go_vet"], "ms", note="warm GOCACHE"),
                 common.result("check.warm.go_test", warm_buckets["go_test"], "ms", note=f"Go test cache hit ({tray_note})"),
                 common.result("check.warm.go_test_nocache", go_test_nocache_vals, "ms", note=f"go test -count=1 (warm build cache, real test run; {tray_note})"),
                 common.result("check.warm.bridge_tests", warm_buckets["bridge_tests_wall"], "ms",
-                              note=f"8 files parallel wall (median sum={sorted(warm_buckets['bridge_tests_sum'])[len(warm_buckets['bridge_tests_sum']) // 2]:.0f}ms)"),
+                              note=f"{len(warm_bridge_files)} files parallel wall (median sum={sorted(warm_buckets['bridge_tests_sum'])[len(warm_buckets['bridge_tests_sum']) // 2]:.0f}ms)"),
+                common.result("check.warm.bridge_smoke", warm_buckets["bridge_smoke"], "ms", note="bundled runtime import/construct + OS keyring backend"),
                 common.result("check.warm.server_tests", warm_buckets["server_tests"], "ms", note="server/test_server.py"),
             ])
             for bf in sorted(warm_bridge_files):
@@ -743,7 +698,7 @@ def measure(args) -> list[dict]:
             results.extend([
                 common.result("pkg.time.total", pkg_total_vals, "ms", note="build_console + stage + zip(level=9) + audit + sha256"),
                 common.result("pkg.time.build_console", pkg_build_vals, "ms", note="go tool mygo build -skip-installer (warm GOCACHE)"),
-                common.result("pkg.time.stage", pkg_stage_vals, "ms", note="ensure_runtime + pip 57 wheels + layout + verify_bridge + skills"),
+                common.result("pkg.time.stage", pkg_stage_vals, "ms", note=f"parallel ensure_runtime + pip {pin_count} wheels + layout + verify_bridge + skills"),
                 common.result("pkg.time.zip", pkg_zip_vals, "ms", note="zipfile ZIP_DEFLATED compresslevel=9"),
                 common.result("pkg.time.audit", pkg_audit_vals, "ms", note="read every non-binary entry <=8MB and scan 6-7 secret regexes"),
                 common.result("pkg.time.sha256", pkg_sha_vals, "ms", note="SHA-256 of final zip"),
