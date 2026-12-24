@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import platform
@@ -51,6 +52,7 @@ FORBIDDEN_NAMES = {
     "keeper.json",
     "install.json",
     "local_mcp_bridge.json",
+    "hotswap.json",
 }
 FORBIDDEN_PATTERNS = (
     re.compile(r"(^|/)\.env($|\.)", re.I),
@@ -171,8 +173,15 @@ def forbidden(rel: str) -> str | None:
 
 def stage(paths: install.InstallPaths, exe: Path, embed_zip: str | None, version: str) -> Path:
     """Lay out the package in the sandbox install dir and return it."""
-    install.ensure_runtime(paths, False, embed_zip)
-    install.ensure_site_packages(paths, False)
+    if install.find_pip_python(None) is not None:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_rt = pool.submit(install.ensure_runtime, paths, False, embed_zip)
+            f_sp = pool.submit(install.ensure_site_packages, paths, False, capture=True)
+            f_rt.result()
+            f_sp.result()
+    else:
+        install.ensure_runtime(paths, False, embed_zip)
+        install.ensure_site_packages(paths, False)
     install.layout_install_dir(paths, exe, False, write_bytecode=False)
     target = paths.target_install
     readme_tpl = README_MACOS if sys.platform == "darwin" else README
@@ -192,15 +201,31 @@ def stage(paths: install.InstallPaths, exe: Path, embed_zip: str | None, version
     return target
 
 
+def _skip_site_packages_entry(rel_parts: tuple[str, ...], *, is_dir: bool) -> bool:
+    """Drop test suites and typing stubs under site-packages/ from the release zip.
+    *.dist-info metadata is always preserved (lock checks and keyring entry points rely on it)."""
+    if len(rel_parts) < 2 or rel_parts[0] != "site-packages":
+        return False
+    if any(p.endswith(".dist-info") for p in rel_parts[1:]):
+        return False
+    name = rel_parts[-1]
+    if is_dir:
+        return name in ("test", "tests")
+    return name.endswith(".pyi") or name == "py.typed"
+
+
 def zip_tree(src: Path, dest: Path) -> list[str]:
-    """Zip src as ROOT_NAME/..., skipping caches and bytecode while preserving POSIX symlinks
-    and executable permissions. Returns the entry names."""
+    """Zip src as ROOT_NAME/..., skipping caches, bytecode, and site-packages test/stub files
+    while preserving *.dist-info, POSIX symlinks, and executable permissions. Returns the entry names."""
     entries: list[Path] = []
     for root, dirs, files in os.walk(src, followlinks=False):
         root_p = Path(root)
+        rel_root = root_p.relative_to(src).parts
         kept_dirs: list[str] = []
         for d in sorted(dirs):
             if d == "__pycache__":
+                continue
+            if _skip_site_packages_entry((*rel_root, d), is_dir=True):
                 continue
             dp = root_p / d
             if dp.is_symlink():
@@ -210,6 +235,8 @@ def zip_tree(src: Path, dest: Path) -> list[str]:
         dirs[:] = kept_dirs
         for fn in sorted(files):
             if fn.endswith((".pyc", ".pyo")):
+                continue
+            if _skip_site_packages_entry((*rel_root, fn), is_dir=False):
                 continue
             entries.append(root_p / fn)
     entries.sort(key=lambda p: p.relative_to(src).as_posix())

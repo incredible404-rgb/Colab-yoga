@@ -32,7 +32,7 @@ const (
 	keepHold  = "hold"
 
 	defaultCap     = "150"
-	keeperRev      = 2 // the oldest keeper that follows keep.json (KEEPER_REV in the bridge)
+	keeperRev      = 3 // the first keeper that records history (KEEPER_REV in the bridge)
 	backgroundFlag = "--background"
 )
 
@@ -192,13 +192,18 @@ func (a *App) nextKeep() {
 		if why == "" && connected {
 			st, _ = a.server.Post(url, "/api/config_idle", map[string]any{"idle_timeout_minutes": order.minutes})
 		}
-		a.apply(func() { a.keepDone(order, st, why) })
+		a.apply(func() {
+			if url != a.serverURL {
+				st = nil
+			}
+			a.keepDone(order, st, why)
+		})
 	}()
 }
 
 func (a *App) keepDone(order keepOrder, st *Status, why string) {
 	if st != nil {
-		a.applyStatus(st)
+		a.applyControlStatus(st)
 	}
 	if a.keepWant != nil {
 		a.nextKeep()
@@ -264,7 +269,7 @@ func (a *App) keepCard() {
 				}
 				return pal.Success
 			}, 7)
-			words(a.follow(func() string {
+			words(a.timed(func() string {
 				if a.machine() == "" {
 					return "下一台：" + a.keepText()
 				}
@@ -364,7 +369,7 @@ func (a *App) keepHoldPanel() {
 			a.setKeep(keepChoice{Mode: keepHold, Cap: v})
 		}}, smallButton)
 	})
-	words(a.follow(func() string {
+	words(a.timed(func() string {
 		v, ok := line()
 		if !ok || v == 0 {
 			return "不设提醒线也会提醒：1 小时没人用时说一声，之后越隔越久。"
@@ -448,7 +453,7 @@ func (a *App) passOn(all []reminder) {
 		a.notify(r.Title, r.Body)
 		if r.Kind == "ended" {
 			a.reminder = reminder{}
-			a.once("acct", a.refreshAccount)
+			a.requestAccount()
 		} else if r.Endpoint == a.machine() {
 			a.reminder = r
 		}

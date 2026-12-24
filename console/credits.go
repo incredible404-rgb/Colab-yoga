@@ -119,6 +119,9 @@ func (a *App) creditText() (first, pace string) {
 		return first, ""
 	}
 	pace = fmt.Sprintf("想在到期前全部用完，平均每天要用 %.0f CU", math.Ceil(perDay))
+	if len(a.history.sessions) > 0 && !a.history.since.After(now.Add(-historyWeek)) {
+		pace += fmt.Sprintf("（近 7 天平均 %.0f CU）", a.week(now).spent/7)
+	}
 	if burn, _, _ := a.burnRate(now); burn > 0 {
 		if hours := perDay / burn; hours <= 24 {
 			pace += fmt.Sprintf("，按当前速率 %.1f 小时", hours)
@@ -134,13 +137,13 @@ func (a *App) creditsBlock() {
 		open := ui.NewSignal(false)
 		ui.Row().Style(s.Gap(12), s.PaddingTop(16), s.Align(s.Center), hairline, themeMotion).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(4)).Children(func() {
-				words(a.follow(func() string { text, _ := a.creditText(); return text }), 13, a.follow(func() s.Color {
+				words(a.timed(func() string { text, _ := a.creditText(); return text }), 13, a.follow(func() s.Color {
 					if lots := a.creditLots(); len(lots) > 0 && daysTo(lots[0].Expires, a.now()) <= creditsSoon {
 						return pal.Warning
 					}
 					return pal.Text2
 				}), s.FontFeatures("tnum"), s.Pretty(true), colorMotion)
-				words(a.follow(func() string { _, text := a.creditText(); return text }), 12, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
+				words(a.timed(func() string { _, text := a.creditText(); return text }), 12, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
 			})
 			all := a.button("每一批", button{look: is(ghost), do: func() { open.Set(!open.Peek()) }}, s.Padding(4, 12), s.FontSize(12), s.NoShrink(true))
 			ui.Popover(all, open, func(ui.Element) { a.creditsPanel() })

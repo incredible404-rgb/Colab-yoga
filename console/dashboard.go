@@ -135,7 +135,7 @@ func (a *App) billCard() ui.Element {
 			return "未计费", pal.Muted
 		})
 	}, func() {
-		a.metric("账户余额", 38, a.balanceReading)
+		a.metric("账户余额", 38, a.timed(a.balanceReading))
 		ui.Row().Style(s.Wrap(true), s.GapX(36), s.GapY(14), s.Align(s.Start)).Children(func() {
 			a.metric("扣费速率", 20, a.rateReading)
 			a.clock("本次运行", 20, func() reading {
@@ -144,8 +144,9 @@ func (a *App) billCard() ui.Element {
 				}
 				return reading{value: hms(a.uptimeAt(a.now())), col: pal.Text, tip: "从这台 GPU 分配给你（开始计费）算起"}
 			})
-			a.metric("本次已花", 20, a.spentReading)
+			a.metric("本次已花", 20, a.timed(a.spentReading))
 		})
+		a.usageBlock()
 		a.creditsBlock()
 		a.idleBlock()
 		ui.Row().Style(s.Gap(8)).Children(func() {
@@ -166,10 +167,14 @@ func (a *App) billCard() ui.Element {
 
 func (a *App) balanceReading() reading {
 	r := reading{value: "—", col: pal.Text, tip: "Colab 官方账本余额。账本约每 5 分钟结算一次，结算之间余额不动"}
+	now := a.now()
+	if stamp := a.balanceStamp(now); stamp != "" {
+		r.value, r.sub = thousands(a.balance())+" CU", stamp
+		return r
+	}
 	if !a.acct.Known || !a.acct.LoggedIn {
 		return r
 	}
-	now := a.now()
 	r.value = thousands(a.balance()) + " CU"
 	var sub []string
 	if burn, _, _ := a.burnRate(now); burn > 0 {
@@ -228,7 +233,7 @@ func (a *App) idleBlock() {
 		return math.Ceil(200*max(0, f)) / 200
 	}
 	ui.Column().Style(s.Gap(10), s.PaddingTop(16), hairline, themeMotion).Children(func() {
-		words(a.follow(text), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true))
+		words(a.timed(text), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true))
 		ui.Show(a.follow(func() bool { _, f := a.keepLine(); return f >= 0 }), func() {
 			a.gauge(frac, func() s.Color {
 				switch held := a.kept().Mode == keepHold; {
@@ -260,6 +265,8 @@ func (a *App) modelState() (string, s.Color) {
 		return "抢机器中", pal.Warning
 	case a.waking:
 		return "唤醒中", pal.Warning
+	case a.modelIs(modelStuck) && a.switching == "":
+		return "没有反应", pal.Danger
 	case a.loadingModel():
 		return "加载中", pal.Warning
 	case online && busy > 0:
@@ -289,6 +296,8 @@ func (a *App) modelHeadline() headline {
 	switch m := a.modelByID(id); {
 	case a.waking:
 		h.text, h.col, h.hint, h.timer = a.wakeTitle(), pal.Text, "", a.wakeElapsed()
+	case a.modelIs(modelStuck) && a.switching == "":
+		h.text, h.hint = "模型没有反应", "进程还在，但 30 秒没有应答。可以重新加载它，或换一个。"
 	case a.loadingModel():
 		h.text, h.col, h.hint = "正在装载模型", pal.Text, "" // a load some other client began names no model
 		if a.switching != "" {
@@ -316,7 +325,7 @@ func (a *App) modelHeadline() headline {
 func (a *App) modelCard() ui.Element {
 	return card(1, "当前模型", "云端 :8081 正在为网页、Magpie 和 MCP 服务的模型", func() { a.pill(a.modelState) }, func() {
 		// One headline that morphs letter by letter as the state changes (Magic Move).
-		h := ui.NewMemo(a.follow(a.modelHeadline))
+		h := ui.NewMemo(a.timed(a.modelHeadline))
 		ui.Row().Style(s.Gap(12), s.Align(s.End)).Children(func() {
 			// A model's name morphs into the next model's. A state's line only crossfades,
 			// which is over well within the second a finished job has to come to rest.
@@ -639,9 +648,22 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 			}), 12, pal.Text, digits, s.NoWrap(true)).ContentTransition(numeric)
 		})
 		plot := ui.Box().Style(s.Height(64), s.Width(s.Fill))
-		a.redrawOn(plot, func() time.Time { return a.histAt })
+		ui.OnCleanup(func() { a.plotVisible[n] = false })
+		ui.Watch(a.follow(func() time.Time { return a.histAt }), func(time.Time, time.Time) {
+			if a.plotVisible[n] {
+				plot.Repaint()
+			}
+		})
 		line, axis := steady(plot, color), steady(plot, pal.BorderStrong)
 		plot.Draw(func(pt *ui.Painter, r ui.Rect) {
+			// The ripple is outside the path clip. Visible also tells MyGo to
+			// repaint on scroll, picking up the slide at the current frame time.
+			const ripple = 12
+			bounds := ui.Rect{X: r.X - ripple, Y: r.Y - ripple, W: r.W + 2*ripple + 1, H: r.H + 2*ripple}
+			a.plotVisible[n] = !bounds.Intersect(pt.Visible()).Empty()
+			if !a.plotVisible[n] {
+				return
+			}
 			samples, col := a.hist[n], line()
 			pt.Line(r.X, r.Y+r.H, r.X+r.W, r.Y+r.H, 1, axis())
 			if len(samples) < 2 {
@@ -652,7 +674,7 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 			// newest point. Computed from the clock, repainted without running a binding,
 			// and only for the first 900 ms after a sample: still in between.
 			k := float32(1)
-			if dt := pt.Now().Sub(a.histAt); dt >= 0 && dt < sparkSlide {
+			if dt := pt.Now().Sub(a.histAt); !pt.ReduceMotion() && dt >= 0 && dt < sparkSlide {
 				k = float32(dt) / float32(sparkSlide)
 				pt.AnimationFrame()
 			}
@@ -675,9 +697,9 @@ func (a *App) sparkTile(label string, n int, color s.Color, read func(*Status) (
 			if hx > r.X+r.W+1 {
 				return
 			}
-			if k < 1 && !pt.ReduceMotion() {
+			if k < 1 {
 				e := ui.EaseOut(k)
-				rr := 3 + 9*e
+				rr := 3 + (ripple-3)*e
 				pt.Fill(ui.Rect{X: hx - rr, Y: hy - rr, W: 2 * rr, H: 2 * rr}, col.Alpha(0.35*(1-e)), rr)
 			}
 			pt.Fill(ui.Rect{X: hx - 3, Y: hy - 3, W: 6, H: 6}, col, 3)
@@ -778,7 +800,7 @@ func (a *App) waysIn() []wayIn {
 		web.state, web.note = "idle", "没有实例。唤醒并加载模型后可用。"
 		apiW.state, apiW.note = web.state, web.note
 	case acc.Llama.OK:
-		web.state, web.note = "ok", "浏览器直接打开 llama-server 网页界面；只在 tailnet 内可见，免密钥。首次打开要下载约 3 MB 页面资源，之后走缓存。"
+		web.state, web.note = "ok", "浏览器直接打开模型网页界面；只在 tailnet 内可见，免密钥。首次打开要下载约 3 MB 页面资源，之后走缓存。"
 		apiW.state, apiW.note = "ok", "模型名 "+alias+"；tailnet 内无需 API Key。"
 	default:
 		web.state, web.note = "down", down

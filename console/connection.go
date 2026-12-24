@@ -57,7 +57,7 @@ func (a *App) choice(label string, options []option, at func() int, choose func(
 				})
 				ui.Text(o.name).Style(s.FontSize(13), s.FontWeight(600), s.NoWrap(true))
 				if o.note != "" {
-					words(o.note, 11, pal.Text3, s.When(chosen, s.TextColor(pal.Accent)), s.NoWrap(true), colorMotion)
+					words(o.note, 11, pal.Text3, s.When(chosen, s.TextColor(pal.Accent)), s.MaxWidth(300), s.SingleLine(true), colorMotion).Tooltip(o.note)
 				}
 			})
 		}
@@ -95,6 +95,7 @@ func (a *App) runtimeCard() {
 			a.choice("GPU 型号", gpuOptions, func() int { return max(0, slices.Index(gpuChoices, a.gpu)) },
 				func(i int) { a.setGPU(gpuChoices[i]) })
 		})
+		a.wakeLoadChoice()
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 			a.button(a.follow(func() string {
 				switch {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +10,30 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestLoadFailureDisplaysServerMessage(t *testing.T) {
+	const why = "上一次卸载或取消还没停下来，请等它结束后再加载模型。"
+	for _, tc := range []struct {
+		code       int
+		body, want string
+	}{
+		{409, `{"ok":false,"message":"` + why + `"}`, why},
+		{409, `{"ok":false}`, "HTTP 409"},
+		{409, `{"message":" "}`, "HTTP 409"},
+		{503, "<html>unavailable</html>", "HTTP 503"},
+		{401, `{"message":"令牌过期"}`, "令牌过期"},
+	} {
+		hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.code)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		_, err := newServer("").Post(hs.URL, "/api/load_model", map[string]string{"model_id": "sample"})
+		hs.Close()
+		if err == nil || shortErr(err) != tc.want || errors.Is(err, errUnauthorized) != (tc.code == 401) {
+			t.Errorf("HTTP %d: %v, want %q", tc.code, err, tc.want)
+		}
+	}
+}
 
 func TestStatusCarriesTheCurrentControlToken(t *testing.T) {
 	var expected atomic.Value
@@ -73,7 +98,7 @@ func TestStatusPollRecoversAStaleControlToken(t *testing.T) {
 	defer hs.Close()
 	a := fakeApp(t)
 	a.serverURL = hs.URL
-	a.pollStatus(hs.URL)
+	a.pollStatus(hs.URL, nil)
 	if !a.tokenStale || !a.discovering {
 		t.Fatalf("status 401 must trigger token discovery: stale=%v discovering=%v", a.tokenStale, a.discovering)
 	}

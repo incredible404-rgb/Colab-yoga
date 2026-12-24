@@ -268,6 +268,18 @@ func init() {
 // fakeBridge is what the test binary does when run in the bridge's place.
 func fakeBridge(mode string) int {
 	say := func(lines ...string) { _, _ = os.Stdout.WriteString(strings.Join(lines, "\n") + "\n") }
+	if mode == "rebind" && slices.Contains(os.Args, "auth_status") {
+		calls, _ := os.ReadFile("calls")
+		if os.WriteFile("calls", append(calls, 'x'), 0o600) != nil {
+			return 1
+		}
+		if len(calls) == 0 {
+			say(`{"ok":true,"logged_in":true,"email":"old@example.com","paid_balance":77}`)
+		} else {
+			say(`{"ok":false,"error":"offline"}`)
+		}
+		return 0
+	}
 	if mode == "slow account" {
 		switch grab := slices.Contains(os.Args, "--grab"); {
 		case slices.Contains(os.Args, "auth_status"):

@@ -12,6 +12,7 @@ import itertools
 import json
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -23,6 +24,7 @@ import colab_yoga_bridge as cb  # noqa: E402
 import keep_policy as kp  # noqa: E402
 
 NOW = 1_800_000_000.0
+REAL_LEDGER_POLL = cb.ledger_poll
 HOLD = {"mode": "hold", "cap_cu": None, "set_at": NOW}
 IDLE = {"mode": "idle", "minutes": 30, "set_at": NOW}
 
@@ -167,11 +169,17 @@ class Case(unittest.TestCase):
 
         def opened():
             self.opened += 1
+
+        to_disk = cb._keeper_save
+
+        def keeper_save(st):  # of a day's three thousand beats the disk sees the first hundred and the last
+            if st["beats"] + st["beat_fails"] <= 100 or st["exit_reason"]:
+                to_disk(st)
         for name, value in {
             "_colab_yoga_config_dir": lambda: str(self.dir), "_has_valid_token": lambda: True, "_safe_sync_sessions": sync,
             "_track_a_covers": lambda ep: False, "_exec_on_session": execute, "_tfe_keep_alive": lambda ep: None,
             "local_mcp_script_path": lambda: None, "local_mcp_tunnel_configured": lambda: False, "ledger_poll": lambda ep="": None,
-            "ensure_keeper": lambda: self.keepers.append(1) or "running", "_open_console_in_tray": opened, "guard_install": lambda: self.guards.append("set"), "guard_remove": lambda: self.guards.append("gone"),
+            "ensure_keeper": lambda: self.keepers.append(1) or "running", "_open_console_in_tray": opened, "_keeper_save": keeper_save, "guard_install": lambda: self.guards.append("set"), "guard_remove": lambda: self.guards.append("gone"),
             "state": types.SimpleNamespace(store=types.SimpleNamespace(add=lambda s: None), prune_session=lambda n: None,
                                            client=types.SimpleNamespace(unassign=unassign)),
         }.items():
@@ -341,6 +349,101 @@ class KeeperTests(Case):
         self.assertEqual(self.revived, [])
 
 
+class HistoryTests(Case):
+    """What a keeper leaves in history.json, with the ledger read for real."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.use = {"busy_s": 0, "loading_s": 60, "idle_s": 0}
+        self.vm = lambda t: {"app_alive": True, "idle_remaining": max(0, 1800 - t), "idle_timeout": 30, "idle_seconds": t,
+                             "use": {**self.use, "idle_s": int(t)}}
+        self.reads = 0
+
+        def info():
+            self.reads += 1
+            here = self.now < self.gone_at
+            settled = int(min(self.now, self.gone_at) - NOW) // 300
+            return types.SimpleNamespace(paid_compute_units_balance=500 - settled * 10.05 / 12, assignments_count=int(here),
+                                         consumption_rate_hourly=10.05 if here else 0)
+        cb.state.client.get_consumption_user_info = info
+        unassign = cb.state.client.unassign
+
+        def takes_a_second(endpoint):
+            unassign(endpoint)
+            self.now += 1
+        cb.state.client.unassign = takes_a_second
+        p = mock.patch.object(cb, "ledger_poll", REAL_LEDGER_POLL)
+        p.start()
+        self.addCleanup(p.stop)
+        cb.ledger_record(500.0, 0, 0.0, now=NOW - 1)
+
+    def row(self) -> dict:
+        rows = json.loads((self.dir / "history.json").read_text(encoding="utf-8"))["sessions"]
+        self.assertEqual(len(rows), 1, rows)
+        return rows[0]
+
+    def test_a_machine_it_released(self) -> None:
+        self.keep(IDLE)
+        self.run_keeper()
+        row = self.row()
+        self.assertEqual((row["why"], row["end"]), ("idle_release", NOW + self.released[0][1] + 1))
+        self.assertTrue(1700 <= row["use"]["idle_s"] <= 1830, row)
+        self.assertGreater(row["spent"], 4)
+
+    def test_a_machine_that_went_by_itself(self) -> None:
+        for choice, slept, why in ((IDLE, 0, "idle_release"), (HOLD, 0, "no_assignment"), (HOLD, 3 * 3600, "")):
+            with self.subTest(why=why):
+                self.setUp()
+                self.keep(choice)
+                self.gone_at = NOW + 1750
+                beat = self.vm
+
+                def vm(t):
+                    if t > 1700 and slept:
+                        self.now += slept
+                        raise OSError("the PC slept, and the line is gone")
+                    return beat(t)
+                self.vm = vm
+                self.run_keeper()
+                self.assertEqual((self.row()["why"], self.released), (why, []))
+
+    def test_an_old_server_counts_nothing_and_the_rest_is_as_ever(self) -> None:
+        self.keep(IDLE)
+        beat = self.vm
+        self.vm = lambda t: {k: v for k, v in beat(t).items() if k != "use"}
+        self.assertEqual(self.run_keeper()["exit_reason"], "idle_release")
+        self.assertNotIn("use", self.row())
+
+    def test_use_no_server_can_have_counted_is_not_written(self) -> None:
+        for use in ({"busy_s": -1, "loading_s": 0, "idle_s": 0}, {"busy_s": "9", "loading_s": 0, "idle_s": 0}, {"busy_s": 9}):
+            with self.subTest(use=use):
+                self.setUp()
+                self.keep(IDLE)
+                beat = self.vm
+                self.vm = lambda t: {**beat(t), "use": use}
+                self.assertEqual((self.run_keeper()["exit_reason"], self.row()["why"]), ("idle_release", "idle_release"))
+                self.assertNotIn("use", self.row())
+                self.assertNotIn("busy_s", (self.dir / "book.json").read_text(encoding="utf-8"))
+
+    def test_an_hour_without_news_writes_little(self) -> None:
+        self.keep(HOLD)
+        self.gone_at = NOW + 3600
+        self.vm = lambda t: {"app_alive": True, "idle_remaining": -1, "idle_timeout": 0,
+                             "idle_seconds": t * 0.99}  # two clocks never run alike
+        stored, writes, real = [], [], cb.json_file.replace
+        cb.state.store.add = stored.append
+
+        def replace(path, *args, **kw):
+            writes.append(Path(path).name)
+            real(path, *args, **kw)
+        with mock.patch.object(cb.json_file, "replace", replace):
+            self.run_keeper()
+        self.assertGreaterEqual(self.reads, 235, "the balance is asked for as often as ever")
+        self.assertLessEqual(writes.count("ledger.json"), 3600 / 45 + 12)  # and the twelve charges
+        self.assertLessEqual(writes.count("reminders.json"), 6)
+        self.assertEqual(len(stored), 1)
+
+
 class ChoosingTests(Case):
     def cli(self, *argv) -> dict:
         out = io.StringIO()
@@ -385,7 +488,15 @@ class WakeTests(Case):
         self.uploads, self.boots, self.kept_alive = {}, [], 0
         self.fresh = types.SimpleNamespace(name="easycolab", endpoint="new", accelerator="G4", url="u", token="t", kernel_id=None, session_id=None)
 
+        self.refused, self.on_upload, self.at_boot = set(), lambda dst: None, set()
+        runners = self.dir / "colab_kernel_runners.json"  # never the one of this PC
+        runners.write_text("{}", encoding="utf-8")
+        self.enterContext(mock.patch.object(cb, "resolve_runners_path", lambda: str(runners)))
+
         def upload(src, dst):
+            self.on_upload(dst)
+            if dst in self.refused:
+                raise OSError("reset")
             self.uploads[dst] = Path(src).read_text(encoding="utf-8", errors="replace")[:80]
         test = self
 
@@ -394,6 +505,7 @@ class WakeTests(Case):
                 pass
 
             def execute_code(self, code, allow_stdin, output_hook, timeout):
+                test.at_boot = set(test.uploads)
                 step = test.boots.pop(0)
                 if step != "dies first":
                     output_hook({"text": "WAKE_URL:https://x"})
@@ -415,11 +527,11 @@ class WakeTests(Case):
             self.addCleanup(p.stop)
         cb.state.history = None
 
-    def wake(self, *boots, gpu="G4") -> tuple[bool, str]:
+    def wake(self, *boots, gpu="G4", **kw) -> tuple[bool, str]:
         self.boots = list(boots)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            ok = cb.cmd_wake(gpu)
+            ok = cb.cmd_wake(gpu, **kw)
         return ok, out.getvalue()
 
     def alone(self) -> None:
@@ -470,8 +582,77 @@ class WakeTests(Case):
         sess.accelerator, sess.kernel_id, sess.session_id = "G4", None, None
         self.vm = lambda t: {"app_alive": True, "idle_remaining": -1, "idle_timeout": 0, "url": "https://old"}  # woken by 0.8.0
         ok, _ = self.wake("up")
-        self.assertEqual((ok, cb._choice_of("vm1")["mode"], self.uploads["content/colab_yoga_idle"], self.told), (True, "hold", "0", [0]))
+        self.assertEqual((ok, cb._choice_of("vm1")["mode"], self.uploads["content/colab_yoga_idle"], self.told), (True, "hold", "0", []))
         self.assertGreaterEqual(self.kept_alive, 1, "a keeper that knows of it is there before the server goes down")
+
+    def test_a_server_that_could_not_be_told_beforehand_is_told_once_it_runs(self) -> None:
+        self.alone()
+        self.refused = {"content/colab_yoga_idle"}
+        cb.cmd_keep("hold")
+        ok, said = self.wake("up")
+        self.assertEqual((ok, self.told, self.boots), (True, [0], []))
+        self.assertIn("启动后再设", said)
+
+    def test_nothing_is_started_before_everything_it_reads_is_there(self) -> None:
+        self.alone()
+        together, order = threading.Barrier(4, timeout=5), []  # opens only when all but the token are under way at once
+
+        def on_upload(dst):
+            order.append(dst)
+            if dst != "content/colab_yoga_token.new":
+                together.wait()
+        self.on_upload = on_upload
+        ok, _ = self.wake("up", load="my-model")
+        want = {"content/colab_yoga_server.py", "content/colab_yoga_token.new", "content/colab_yoga_idle", "content/colab_yoga_load",
+                "content/colab_kernel_runners.json"}
+        self.assertEqual((ok, self.at_boot & want, order[-1]), (True, want, "content/colab_yoga_token.new"))
+        self.on_upload = lambda dst: None
+        for missing in ("content/colab_yoga_server.py", "content/colab_yoga_token.new"):
+            self.refused = {missing}
+            ok, said = self.wake("up")
+            self.assertEqual((ok, self.boots), (False, ["up"]), missing)
+            self.assertIn("WAKE_ERROR", said)
+
+    def test_a_failed_upload_does_not_tell_the_proxy_token(self) -> None:
+        self.alone()
+
+        def refuse(dst):
+            raise OSError(f"500 Server Error for url: https://vm.invalid/api/contents/{dst}?authuser=0&colab-runtime-proxy-token=s3cret")
+        self.on_upload = refuse
+        ok, said = self.wake("up")
+        self.assertFalse(ok)
+        self.assertIn("WAKE_ERROR: 500 Server Error for url: https://vm.invalid/api/contents/content/colab_yoga_server.py", said)
+        self.assertNotIn("s3cret", said)
+
+    def test_only_a_new_machine_loads_a_model_by_itself(self) -> None:
+        self.alone()
+        self.assertTrue(self.wake("up", load="my-model")[0])
+        self.assertEqual(self.uploads["content/colab_yoga_load"], "my-model")
+        self.uploads.clear()
+        self.wake("up")
+        self.assertNotIn("content/colab_yoga_load", self.uploads)
+        self.refused = {"content/colab_yoga_load"}
+        ok, said = self.wake("up", load="my-model")
+        self.assertEqual((ok, said.count("请手动加载模型")), (True, 1), "a machine that runs is worth more than this")
+
+    def test_a_machine_that_was_there_keeps_what_it_runs(self) -> None:
+        sess = cb._safe_sync_sessions()[0]["easycolab"]
+        sess.accelerator, sess.kernel_id, sess.session_id = "G4", None, None
+        ok, said = self.wake("up", load="my-model")
+        self.assertEqual((ok, "content/colab_yoga_load" in self.uploads), (True, False))
+        self.assertEqual([x for x in said.splitlines() if "不自动加载" in x], ["WAKE_LOG: 用的是原有的机器，不自动加载模型。"])
+
+    def test_the_address_does_not_wait_for_the_local_mcp(self) -> None:
+        self.alone()
+        out = []
+
+        def slow_start():
+            out.append(sys.stdout.getvalue())
+            return {"state": "started", "error": ""}
+        with mock.patch.object(cb, "local_mcp_tunnel_configured", lambda: True), mock.patch.object(cb, "ensure_local_mcp", slow_start):
+            ok, said = self.wake("up")
+        self.assertIn("WAKE_URL:https://x", out[0])
+        self.assertEqual((ok, said.count("WAKE_URL:")), (True, 1))
 
     def test_a_machine_that_never_had_a_server_was_not_set_to_stay(self) -> None:
         sess = cb._safe_sync_sessions()[0]["easycolab"]

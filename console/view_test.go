@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,8 +42,8 @@ func fakeApp(t *testing.T) *App {
 			SlotsTotal: 1, NCtx: 262144, LastActiveAge: 190, MCP: &MCPBridge{Listening: true, Owner: "proc", Reachable: &yes}},
 		Console: []string{"[01:13:04] Running on public URL", "[01:13:05] [MCP 桥] 已在 127.0.0.1:3426 常驻"},
 	})
-	for i := 0; i < 40; i++ {
-		a.applyStatus(a.status)
+	for i := range a.hist {
+		a.hist[i] = slices.Repeat(a.hist[i], 41) // under two minutes of samples, on a clock that stands still
 	}
 	up := true
 	a.access = Access{At: time.Now(), Llama: LlamaProbe{OK: true, Alias: "Gemma-4-31B-it-ARA-Heretic-Q8_0", NCtx: 262144, SlotsTotal: 1},
@@ -126,6 +128,67 @@ func TestTrayOnlyPollsSlowlyAndNeverProbes(t *testing.T) {
 	}
 	if d := schedule(4, false, true, 1); !d.status || !d.access {
 		t.Errorf("shown and connected must poll status and probe: %+v", d)
+	}
+}
+
+func TestIdleChecksLeaveBindingsAlone(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	clock := a.now()
+	a.now = func() time.Time { return clock }
+	a.ledger = Ledger{CheckedAt: clock, Balance: a.acct.Balance}
+	tt := show(t, a, 1440, 900)
+	tt.Advance(2 * time.Second)
+	before := tt.Stats().Bindings
+	for tick := 1; tick <= 32; tick++ {
+		clock = clock.Add(2500 * time.Millisecond)
+		led := a.ledger
+		led.CheckedAt = clock
+		if a.step(tick, led) || a.clockChanged() {
+			t.Fatalf("idle tick %d requested a redraw", tick)
+		}
+	}
+	if n := tt.Stats().Bindings - before; n != 0 {
+		t.Errorf("idle checks ran %d bindings", n)
+	}
+	led := a.ledger
+	led.Balance = 123
+	if !a.step(33, led) {
+		t.Fatal("a corrected balance with the same timestamp did not request a redraw")
+	}
+	tt.Frame()
+	if !hasTextPart(tt, "123.00 CU") {
+		t.Fatal("corrected balance did not reach the window")
+	}
+}
+
+func TestSecondHandFollowsOnlyMountedClocks(t *testing.T) {
+	a := fakeApp(t)
+	clock := a.now()
+	a.now = func() time.Time { return clock }
+	tt := show(t, a, 1440, 900)
+	tt.Advance(2 * time.Second)
+	clock = clock.Add(time.Second)
+	if !a.clockChanged() {
+		t.Fatal("uptime did not advance")
+	}
+	tt.Frame()
+	if a.clockChanged() {
+		t.Fatal("the clock already shows this second")
+	}
+	if err := tt.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	clock = clock.Add(time.Second)
+	if a.clockChanged() {
+		t.Fatal("dashboard clocks are still running on the connection page")
+	}
+	a.status.IdleRemaining = 301
+	tt.Frame()
+	clock = clock.Add(time.Second)
+	if !a.clockChanged() {
+		t.Fatal("urgent countdown in the top bar stopped on the connection page")
 	}
 }
 
@@ -425,6 +488,63 @@ func TestSnapshots(t *testing.T) {
 			stateIdle(a)
 			a.mcpStarting = true
 		}},
+		{"groups_folded_dark_1440", 1440, 900, func(a *App) {
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.folded = map[string]bool{"zai-org/glm-5.3-flash": true}
+		}},
+		{"groups_folded_active_dark_1440", 1440, 900, func(a *App) {
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+			a.folded = map[string]bool{"qwen/qwen4-35b-a3b": true, "zai-org/glm-5.3-flash": true}
+		}},
+		{"groups_folded_active_light_1440", 1440, 900, func(a *App) {
+			a.themeName = "light"
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+			a.folded = map[string]bool{"qwen/qwen4-35b-a3b": true}
+		}},
+		{"groups_hidden_tray_dark_1440", 1440, 900, func(a *App) {
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.hidden = map[string]bool{"qwen/qwen4-35b-a3b": true, "zai-org/glm-5.3-flash": true}
+			a.hiddenOpen = true
+		}},
+		{"groups_hidden_tray_light_1440", 1440, 900, func(a *App) {
+			a.themeName = "light"
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.catalog = append(a.catalog,
+				Model{ID: "glm-a", Name: "GLM-5.3-Flash (320B-A18B)", Alias: "GLM-5.3-Flash-A", SizeGB: 138, Tags: []string{"320B-A18B MoE", "GSQ-RCO-Q4"}, Base: "zai-org/GLM-5.3-Flash"},
+				Model{ID: "glm-b", Name: "GLM-5.3-Flash Huihui UD-IQ3_XXS", Alias: "GLM-5.3-Flash-B", SizeGB: 122, Tags: []string{"320B-A18B MoE", "视觉"}, Base: "zai-org/GLM-5.3-Flash"},
+			)
+			a.hidden = map[string]bool{"qwen/qwen4-35b-a3b": true, "zai-org/glm-5.3-flash": true}
+			a.hiddenOpen = true
+		}},
+		{"manage_hidden_dark_1440", 1440, 900, func(a *App) {
+			writeRunners(t, a.paths.ConfigDir, family())
+			a.reloadCatalog()
+			a.hidden = map[string]bool{"qwen/qwen4-35b-a3b": true}
+			a.add.open.Set(true)
+		}},
 	}
 	for _, s := range shots {
 		a := fakeApp(t)
@@ -593,6 +713,41 @@ func TestLessMotionIsStill(t *testing.T) {
 	}
 }
 
+func TestSparkMotion(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		width, height   int
+		reduce, visible bool
+	}{
+		{"shown", 1440, 1040, false, true},
+		{"below fold", 1024, 640, false, false},
+		{"reduced", 1440, 1040, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fakeApp(t)
+			tt := show(t, a, tc.width, tc.height)
+			tt.SetReduceMotion(tc.reduce)
+			tt.Advance(2 * time.Second)
+			if label, ok := tt.Find("GPU 显存"); !ok || (label.Y < float32(tc.height)) != tc.visible {
+				t.Fatalf("unexpected chart position: %+v (found %t)", label, ok)
+			}
+			a.hist[0][len(a.hist[0])-1] = 0.1
+			a.histAt = a.now().Add(2 * time.Second)
+			tt.Frame()
+			if got := tt.FrameRequested(); got != (tc.visible && !tc.reduce) {
+				t.Errorf("requested another frame: %t", got)
+			}
+			if tc.reduce {
+				first := tt.Image()
+				tt.Advance(time.Second)
+				if !bytes.Equal(first.Pix, tt.Image().Pix) {
+					t.Error("the new sample should be at its final position immediately")
+				}
+			}
+		})
+	}
+}
+
 func TestColorsBlendBetweenTheThemes(t *testing.T) {
 	if between(pal.Bg, 0) != darkPalette.Bg || between(pal.Bg, 1) != lightPalette.Bg {
 		t.Error("the blend must land exactly on each theme")
@@ -644,6 +799,22 @@ func TestMotionSnapshots(t *testing.T) {
 	tt2 := show(t, b, 1440, 900)
 	tt2.Advance(1200 * time.Millisecond)
 	save(tt2, "mid_loading_sweep")
+
+	c := fakeApp(t)
+	writeRunners(t, c.paths.ConfigDir, family())
+	c.reloadCatalog()
+	tt3 := show(t, c, 1440, 900)
+	tt3.Advance(2 * time.Second)
+	if r, ok := tt3.Find("收起 Qwen4-35B-A3B"); ok {
+		tt3.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+		tt3.Advance(250 * time.Millisecond)
+		save(tt3, "group_header_hover")
+	}
+	_ = tt3.Click("收起 Qwen4-35B-A3B")
+	tt3.Advance(40 * time.Millisecond)
+	save(tt3, "mid_group_fold_40ms")
+	tt3.Advance(2 * time.Second)
+	save(tt3, "group_folded_hover")
 }
 
 func hasTextPart(tt *window, part string) bool {

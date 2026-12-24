@@ -25,11 +25,19 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	if slices.Contains(os.Args[1:], hotswapFlag) {
+		return // nothing was running to hand off
+	}
 	app := newApp(findPaths())
 	app.live = true
 	app.setVersion(mygo.App.Version())
 	writeInstallAnchor(app.paths) // only the real start: tests build Paths of their own
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		if slices.Contains(args, hotswapFlag) {
+			app.writeHotswap()
+			app.leave()
+			return
+		}
 		if slices.Contains(args, backgroundFlag) { // the keeper has a reminder, and here is who shows it
 			go app.ensureKeeper()
 			return
@@ -52,23 +60,9 @@ func main() {
 }
 
 func (a *App) makeTray() {
-	item := func(label string, fn func()) *mygo.MenuItem {
-		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { a.apply(fn) }}
-	}
-	menu := mygo.NewMenu([]*mygo.MenuItem{
-		item("打开 Colab-yoga", a.showWindow),
-		item("打开网页对话", a.openWeb),
-		item("续时", a.touch),
-		item("释放全部实例…", func() {
-			// Never release from the tray directly: show the window and its confirmation.
-			a.showWindow()
-			a.page = "dashboard"
-			a.askRelease.Set(true)
-		}),
-		mygo.Separator(),
-		item("退出", a.quit),
-	})
-	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: trayIcon, ToolTip: a.name(), Menu: menu})
+	state := a.trayState()
+	a.menu = a.newTrayMenu(state)
+	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: trayIcon, ToolTip: a.trayTip(state.text), Menu: a.menu.snapshot()})
 	if err != nil {
 		log.Printf("tray: %v", err)
 		return

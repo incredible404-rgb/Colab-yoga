@@ -5,15 +5,11 @@ description: Run and manage a paid Google Colab GPU that serves your own LLMs wi
 
 # Colab-yoga
 
-Colab-yoga is a tray / menu-bar console (`Colab-yoga.exe` on Windows, `Colab-yoga.app` on macOS) plus a command-line bridge that manage one Colab GPU runtime: what it costs, which model runs on llama-server `:8081`, whether each way in works, and releasing it when idle. Conversations never pass through it.
+Colab-yoga is a tray / menu-bar console (`Colab-yoga.exe` on Windows, `Colab-yoga.app` on macOS) plus a command-line bridge that manage one Colab GPU runtime: what it costs, which model runs on `:8081` (`llama-server` or `Strata`), whether each way in works, and releasing it when idle. Conversations never pass through it.
 
 Division of labour with **colab-gpu-llm-service**: that project owns the kernel and the models (first boot, adding or archiving a model, its `start`, exporting `colab_kernel_runners.json`). Colab-yoga (tray and bridge) owns waking the runtime and deploying its management server (`wake`), switching between the models already exported (`load_model`), extending the idle timer (续时), viewing, and releasing. To start a fresh instance for a new model, or to register one with settings of its own in code, use colab-gpu-llm-service; a GGUF model from a Hugging Face link is added here with `model_add`, which has that project do it. The tray's model list is read from `colab_kernel_runners.json`, so colab-gpu-llm-service must first export it: `python -X utf8 scripts/colab_kernel.py --all` writes it, together with `local_mcp_bridge.json`, into `%LOCALAPPDATA%\Colab-yoga\` (Windows) or `~/Library/Application Support/Colab-yoga/` (macOS), where the tray finds it wherever it was unpacked (a copy next to `Colab-yoga.exe` / `Colab-yoga.app` takes precedence). Without it the tray lists no models, but still binds, wakes, keeps alive and releases.
 
 `<app>` below is the folder holding `Colab-yoga.exe` / `Colab-yoga.app`, `runtime/` and `bridge/` (the release zip also holds this skill under `skills/colab-yoga/`): `%LOCALAPPDATA%\Programs\Colab-yoga` (Windows) or `~/Library/Application Support/Programs/Colab-yoga` (macOS) for an install, or wherever the release zip was unpacked. Settings and state live in `%LOCALAPPDATA%\Colab-yoga\` (Windows) or `~/Library/Application Support/Colab-yoga/` (macOS).
-
-## Money gate
-
-Waking a runtime starts billing; switching models interrupts live chats; releasing ends every chat on it; `keep hold` turns the automatic release off, so the runtime bills until someone releases it. Before `wake`, `stop_all`, `load_model`, `unload_model`, `disconnect`, `keep` or `config_idle`, state the action and its cost or effect to the user and wait for a clear yes. Reads (`auth_status`, `discover_url`, `GET /api/status`) and `touch` need no confirmation.
 
 ## Install
 
@@ -39,16 +35,17 @@ The console does the same with a button: its sign-in page when no account is bou
 |---|---|---|
 | Account, balance, billing | `auth_status` | `logged_in`, `paid_balance` (CU), `burn_rate_hourly`, `active_assignments`, `sessions[].accelerator`, `credits[]` (soonest to expire first: `left` CU, `expires` as Unix time; worked out, not reported by Colab, and with `after` 0 only the latest it can be) |
 | Say when the units on the account arrived, when `credits[]` has a lot with `after` 0 | `credits --lot 2026-01-31=500`, one `--lot` for every arrival since the oldest named (plan renewals, purchases) | `ok`, `credits[]`. Local record only |
-| Start a GPU and deploy the server (money gate) | `wake --gpu G4` (or `H100`, `A100`, `L4`, `T4`) | streams `WAKE_LOG:` lines; match by prefix: success is a line starting `WAKE_URL:` (the URL follows it, no space) and exit code 0, failure one starting `WAKE_ERROR:` and a non-zero exit code |
-| The same when Colab has no free machine: keep asking until it has (money gate) | `wake --gpu G4 --grab` | as `wake`, plus one `WAKE_GRAB: {…}` line per refusal; runs up to 6 hours |
+| Start a GPU and deploy the server | `wake --gpu G4` (or `H100`, `A100`, `L4`, `T4`) | streams `WAKE_LOG:` lines; match by prefix: success is a line starting `WAKE_URL:` (the URL follows it, no space) and exit code 0, failure one starting `WAKE_ERROR:` and a non-zero exit code |
+| The same when Colab has no free machine: keep asking until it has | `wake --gpu G4 --grab` | as `wake`, plus one `WAKE_GRAB: {…}` line per refusal; runs up to 6 hours |
+| The same, with a model loaded as soon as the machine is there | `wake --gpu G4 --load=<slug>` | as `wake`; a machine that is reused ignores it. Progress is in `GET /api/status` |
 | Add a model from a Hugging Face link | `model_inspect <link>`, then `model_add <link> --choice=<id>` | `choices[]` with `fits` and `context`, `recommended`; then `slug`, `name`. Starts and downloads nothing |
 | Take a model off the list | `model_remove <slug>` | `ok`. One that came with colab-gpu-llm-service can be put back: `model_list` (`removed[]`), `model_restore <slug>` |
 | Give a running instance the new list, before loading an added model | `push_runners` | `state`: `sent`, or `idle` without an instance |
-| How long the machine is kept | `keep idle --minutes=30`, `keep until --until=<unix time>` or `keep hold --cap=<CU>`, with `--endpoint=<sessions[].endpoint>`; without it, for the next machine | `ok`, `choice`. `hold` never releases (money gate); `--cap` only reminds |
+| How long the machine is kept | `keep idle --minutes=30`, `keep until --until=<unix time>` or `keep hold --cap=<CU>`, with `--endpoint=<sessions[].endpoint>`; without it, for the next machine | `ok`, `choice`. `hold` never releases; `--cap` only reminds |
 | Find a lost server URL and token | `discover_url` | `url`, `app_alive`, `token_saved` |
-| Release every runtime (money gate) | `stop_all` | `active_assignments` back to 0, `burn_rate_hourly` 0 |
+| Release every runtime | `stop_all` | `active_assignments` back to 0, `burn_rate_hourly` 0 |
 
-Every current model needs a G4 (about 96 GB of VRAM); T4 and L4 are for testing only. `wake` keeps an instance of the requested type and reuses it, but if the account already holds an instance of a different type it first releases that one (ending its chats) and then allocates the requested type; that release is part of the money gate, so say so before running it. If `wake` allocated a new instance and the deployment then fails, it releases that instance again before printing `WAKE_ERROR:`; a reused instance is never released on failure.
+Every current model needs a G4 (about 96 GB of VRAM); T4 and L4 are for testing only. `wake` keeps an instance of the requested type and reuses it, but if the account already holds an instance of a different type it first releases that one (ending its chats) and then allocates the requested type. If `wake` allocated a new instance and the deployment then fails, it releases that instance again before printing `WAKE_ERROR:`; a reused instance is never released on failure.
 
 A wake takes minutes; run it in the background and watch for the `WAKE_URL:` prefix. By the time that line shows, `wake` has also started a detached keeper if none was alive, so the runtime stays up without the console.
 
@@ -61,6 +58,8 @@ A detached keeper (`colab_yoga_bridge.py keeper`) keeps the runtime alive with a
 ## What a session actually cost
 
 Colab deducts about every 5 minutes, so the balance moves in steps. While a runtime runs, the keeper records each step in `%LOCALAPPDATA%\Colab-yoga\ledger.json`: `session.start_balance` minus `balance` is what this session has been charged (`session.exact` false means the balance before it started was not seen, so the real figure is at least that), and `session.points` are `[unix time, balance]` per step. A rate is only meaningful across three or more steps. Quote these, not `session_cu_used` (an uptime × price estimate).
+
+Past sessions are in `history.json` beside it: `sessions[]` with `start`, `end`, `gpu`, `spent` (CU), `exact`, `why` (`idle_release`, `until_release`, `released`, `no_assignment`, or empty when nobody saw it end) and, when known, `use` (seconds of inference, loading and idling). What the running session's time went to is `use` in `GET /api/status`. The files are the bridge's: read them, never write them.
 
 ## Verify
 

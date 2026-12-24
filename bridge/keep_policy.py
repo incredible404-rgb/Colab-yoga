@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import time
+
+import json_file
 
 IDLE_MINUTES = (15, 30, 60)
 DEFAULT_MINUTES = 30
@@ -46,10 +47,7 @@ def load(path: str) -> dict:
 
 
 def save(path: str, data: dict) -> None:
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    json_file.replace(path, data, indent=1)
 
 
 def choice(mode: str, now: float, minutes: int | None = None, until: float | None = None,

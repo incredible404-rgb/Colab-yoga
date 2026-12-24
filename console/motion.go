@@ -29,6 +29,11 @@ var (
 	springEnter  = ui.Animation{Spring: ui.SpringOptions{Duration: 620 * time.Millisecond, Bounce: 0.1}}  // cards arriving
 	springSize   = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond, Bounce: 0.08}} // widths that follow text
 	springText   = ui.Animation{Spring: ui.SpringOptions{Duration: 350 * time.Millisecond}}               // digits and letters
+	// Apple SwiftUI .smooth curves: critically damped (Bounce: 0) so pinned/reordered items
+	// lift immediately, glide over siblings, and touch down cleanly with zero bounce.
+	springApple   = ui.Animation{Spring: ui.SpringOptions{Duration: 440 * time.Millisecond, Bounce: 0}}
+	springFlyLift = ui.Animation{Spring: ui.SpringOptions{Duration: 180 * time.Millisecond, Bounce: 0}}
+	springFlyLand = ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0}}
 
 	fadeColor = ui.Animation{Duration: 220 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 	fadeTheme = ui.Animation{Duration: 360 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
@@ -81,6 +86,39 @@ var (
 		s.Enter(s.Opacity(0), s.Collapse(true), s.Y(-6)),
 		s.Exit(s.Opacity(0), s.Collapse(true)),
 	)
+	// Collapsible panels open on the same spring as their disclosure arrow and close on the
+	// standard curve so the cards below glide rather than snap.
+	foldMotion = s.Of(
+		ui.Animate(&ui.Transition{
+			Animation:    springSize,
+			Colors:       true,
+			ExitDuration: 220 * time.Millisecond,
+			ExitEase:     easeStandard,
+		}),
+		s.Enter(s.Opacity(0), s.Collapse(true), s.Y(-6)),
+		s.Exit(s.Opacity(0), s.Collapse(true)),
+	)
+	// Rail model cards and in-group versions glide along Apple's critically-damped spring
+	// (Bounce: 0) while flyLift gives immediate Z-axis scale elevation and soft touchdown.
+	reorderMotion = s.Of(
+		ui.Animate(&ui.Transition{
+			Animation: springApple,
+			Position:  true,
+			Colors:    true,
+			Shadow:    true,
+			Opacity:   true,
+		}),
+		s.When(switchingTheme, themeMotion),
+	)
+	flySurface    = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#30302E"))
+	flyCardShadow = s.Shadow(
+		s.BoxShadow{Y: 14, Blur: 30, Spread: -6, Color: s.LightDark(s.RGBA(0, 0, 0, 0.18), s.RGBA(0, 0, 0, 0.58))},
+		s.BoxShadow{Y: 3, Blur: 10, Spread: -2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(0, 0, 0, 0.32))},
+	)
+	flyRowShadow = s.Shadow(
+		s.BoxShadow{Y: 10, Blur: 22, Spread: -4, Color: s.LightDark(s.RGBA(0, 0, 0, 0.16), s.RGBA(0, 0, 0, 0.54))},
+		s.BoxShadow{Y: 2, Blur: 6, Spread: -1, Color: s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(0, 0, 0, 0.28))},
+	)
 	numeric   = ui.ContentTransition{Numeric: true, Animation: springText} // rolls up as a number grows, down as it shrinks
 	morph     = ui.ContentTransition{Morph: true, Animation: springText}
 	crossfade = ui.ContentTransition{Animation: springText}
@@ -122,6 +160,20 @@ func liftOnHover(el ui.Element, y *ui.Animated) {
 
 var liftShadow = s.Of(colorMotion, s.Hover(s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Spread: -6,
 	Color: s.LightDark(s.RGBA(0, 0, 0, 0.14), s.RGBA(0, 0, 0, 0.45))})))
+
+// flyLift scales an elevated rail card or version row upward right away on click and
+// settles it softly onto its destination slot, independent of its Position FLIP glide.
+func flyLift(el ui.Element, lifted func() bool) ui.Element {
+	scale := ui.NewAnimated(1, springFlyLift)
+	ui.Watch(lifted, func(on, _ bool) {
+		if on {
+			scale.Animate(1.028, springFlyLift)
+		} else {
+			scale.Animate(1, springFlyLand)
+		}
+	})
+	return el.Style(ui.LivePose(ui.AnimatedPose{Scale: scale}))
+}
 
 // hoverLift raises a tile under the pointer and lets a soft shadow grow beneath it.
 func hoverLift(el ui.Element) ui.Element {

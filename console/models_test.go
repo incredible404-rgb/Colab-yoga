@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -158,6 +159,452 @@ func TestTheRailShowsAGroupAsOneCard(t *testing.T) {
 	}
 	if err := tt.Click("确认切换"); err != nil || a.switching != "qwen4-unbound" {
 		t.Errorf("each version loads from its own row: %v, %q", err, a.switching)
+	}
+}
+
+func TestGroupCardFoldsAndRemembers(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1100, 760)
+	tt.Advance(2 * time.Second)
+
+	belowBefore, ok := tt.Find("Gemma-4-31B (ARA Heretic Q8_0)")
+	if !ok {
+		t.Fatalf("card below group not found; texts %q", tt.Texts())
+	}
+
+	// Fold the group: its version rows disappear, the card below glides up, and the fold persists.
+	if err := tt.Click("收起 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	mid, midOK := tt.Find("Gemma-4-31B (ARA Heretic Q8_0)")
+	tt.Advance(2 * time.Second)
+	if tt.moving() {
+		t.Error("folding a group must come to rest")
+	}
+	for _, want := range []string{"Qwen4-35B-A3B", "2 个版本"} {
+		if !tt.HasText(want) {
+			t.Errorf("folded group header lacks %q: %q", want, tt.Texts())
+		}
+	}
+	for _, hidden := range []string{"UD-Q8_K_XL", "Unbound v1.4 (Q8_0)"} {
+		if tt.HasText(hidden) {
+			t.Errorf("folded group still shows %q: %q", hidden, tt.Texts())
+		}
+	}
+	belowAfter, ok := tt.Find("Gemma-4-31B (ARA Heretic Q8_0)")
+	if !ok || belowAfter.Y >= belowBefore.Y-60 {
+		t.Errorf("folding should reclaim the rows' height: before=%.1f after=%.1f (found %v)", belowBefore.Y, belowAfter.Y, ok)
+	}
+	if !midOK || mid.Y >= belowBefore.Y-5 || mid.Y <= belowAfter.Y+5 {
+		t.Errorf("folding should glide between open and closed: before=%.1f mid=%.1f after=%.1f", belowBefore.Y, mid.Y, belowAfter.Y)
+	}
+	if got := strSlice(a.set.Load(), "collapsedGroups"); len(got) != 1 || got[0] != "qwen/qwen4-35b-a3b" {
+		t.Errorf("folded group not persisted in settings.json: %v", got)
+	}
+
+	// A new console reads the persisted fold and opens with the group already folded.
+	restarted := newApp(a.paths)
+	if !restarted.groupFolded("qwen/qwen4-35b-a3b") {
+		t.Error("a restarted console must remember folded groups")
+	}
+
+	// While folded, a version that runs still shows a one-line status under the header.
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Unbound v1.4 (Q8_0)") || tt.HasText("UD-Q8_K_XL") {
+		t.Errorf("folded group with a running version should show only that version: %q", tt.Texts())
+	}
+
+	// Switching to another version in the folded group surfaces the loading version instead.
+	a.switching = "qwen4-35b-a3b"
+	tt.Frame()
+	tt.Advance(time.Second)
+	if !tt.HasText("UD-Q8_K_XL") || !tt.HasText("加载中") || tt.HasText("Unbound v1.4 (Q8_0)") {
+		t.Errorf("folded group with a loading version should show it: %q", tt.Texts())
+	}
+	a.switching = ""
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Gemma-4-31B-it-ARA-Heretic-Q8_0", "gemma4-31b"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+
+	// Expand again: rows return and settings.json clears the fold.
+	if err := tt.Click("展开 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if tt.moving() {
+		t.Error("expanding a group must come to rest")
+	}
+	for _, want := range []string{"UD-Q8_K_XL", "Unbound v1.4 (Q8_0)"} {
+		if !tt.HasText(want) {
+			t.Errorf("expanded group lacks %q: %q", want, tt.Texts())
+		}
+	}
+	if got := strSlice(a.set.Load(), "collapsedGroups"); len(got) != 0 {
+		t.Errorf("expanding should clear collapsedGroups: %v", got)
+	}
+
+	// Under reduce motion, folding settles immediately.
+	tt.SetReduceMotion(true)
+	if err := tt.Click("收起 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if tt.moving() || tt.HasText("UD-Q8_K_XL") {
+		t.Errorf("reduce motion fold: moving=%v texts=%q", tt.moving(), tt.Texts())
+	}
+
+	// If a folded group drops to one version, that sole model is shown normally, not hidden.
+	writeRunners(t, a.paths.ConfigDir, []fixtureRunner{family()[0], shippedRunners[1]})
+	later := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(filepath.Join(a.paths.ConfigDir, "colab_kernel_runners.json"), later, later)
+	a.reloadCatalog()
+	tt.Frame()
+	tt.Advance(time.Second)
+	if !tt.HasText("Qwen4-35B-A3B (UD-Q8_K_XL)") {
+		t.Errorf("a group narrowed to one version must not stay hidden: %q", tt.Texts())
+	}
+}
+
+func TestHideSeriesInRailAndRestore(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1200, 800)
+	tt.Advance(2 * time.Second)
+
+	// Right-clicking a multi-version group header hides the whole series at once with an Undo.
+	if err := tt.RightClick("收起 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("在侧栏隐藏这个系列"); err != nil {
+		t.Fatalf("%v; menu %q", err, tt.Menu())
+	}
+	tt.Advance(2 * time.Second)
+	if tt.moving() {
+		t.Error("hiding a series must come to rest")
+	}
+	if tt.HasText("UD-Q8_K_XL") || tt.HasText("Unbound v1.4 (Q8_0)") {
+		t.Errorf("hidden series versions must leave the rail: %q", tt.Texts())
+	}
+	if !tt.HasText("已隐藏 1 个系列") {
+		t.Errorf("hidden tray must appear: %q", tt.Texts())
+	}
+
+	// Undo toast brings the just-hidden series right back.
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("UD-Q8_K_XL") || tt.HasText("已隐藏") {
+		t.Errorf("undo toast should restore the hidden series: %q", tt.Texts())
+	}
+
+	// Hide both the multi-version series and a base-less solo model (leading-space key), and verify persistence.
+	if err := tt.RightClick("收起 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("在侧栏隐藏这个系列"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.RightClick("GLM-5.3-Flash (320B-A18B)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("在侧栏隐藏"); err != nil {
+		t.Fatalf("%v; menu %q", err, tt.Menu())
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("已隐藏 2 个系列") || tt.HasExactText("GLM-5.3-Flash (320B-A18B)") {
+		t.Errorf("both hidden series should move to tray: %q", tt.Texts())
+	}
+	restarted := newApp(a.paths)
+	if !restarted.groupHidden("qwen/qwen4-35b-a3b") || !restarted.groupHidden(" glm53-flash") {
+		t.Errorf("restarted console must keep both base-keyed and solo hidden groups: %+v", restarted.hidden)
+	}
+
+	// A running model cannot be hidden from the rail.
+	if a.cannotHide(modelGroup{Key: " gemma4-31b", Models: []Model{*a.modelByID("gemma4-31b")}}) == "" {
+		t.Error("a running model must not be hideable")
+	}
+
+	// If a version inside a hidden series starts running, the series surfaces in the rail automatically.
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Unbound v1.4 (Q8_0)") || !tt.HasText("已隐藏 1 个系列") {
+		t.Errorf("a hidden series whose version runs must surface in the rail: %q", tt.Texts())
+	}
+	// Switching back returns it cleanly to the hidden tray.
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Gemma-4-31B-it-ARA-Heretic-Q8_0", "gemma4-31b"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("已隐藏 2 个系列") {
+		t.Errorf("switching away should leave the hidden preference intact: %q", tt.Texts())
+	}
+
+	// Expanding the tray lets the user bring hidden series back in one click.
+	if err := tt.Click("查看已隐藏的模型"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if err := tt.Click("显示 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("UD-Q8_K_XL") || !tt.HasText("已隐藏 1 个系列") {
+		t.Errorf("restoring one series should bring it back: %q", tt.Texts())
+	}
+	if err := tt.Click("显示 GLM-5.3-Flash (320B-A18B)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if tt.HasText("已隐藏") || a.hiddenOpen || tt.moving() {
+		t.Errorf("restoring the last hidden series must close and hide the tray cleanly: open=%v moving=%v texts=%q",
+			a.hiddenOpen, tt.moving(), tt.Texts())
+	}
+	if got := readGroupSet(a.set.Load(), "hiddenGroups"); len(got) != 0 {
+		t.Errorf("restoring all series should clear hiddenGroups: %+v", got)
+	}
+}
+
+func TestHideSingleVersionInGroupAndRestore(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1200, 800)
+	tt.Advance(2 * time.Second)
+
+	// Right-clicking one version inside a multi-version group hides only that version.
+	if err := tt.RightClick("Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("隐藏这个版本"); err != nil {
+		t.Fatalf("%v; menu %q", err, tt.Menu())
+	}
+	tt.Advance(2 * time.Second)
+	if tt.HasExactText("Unbound v1.4 (Q8_0)") {
+		t.Errorf("individually hidden version must leave the rail: %q", tt.Texts())
+	}
+	if !tt.HasText("Qwen4-35B-A3B (UD-Q8_K_XL)") || !tt.HasText("已隐藏 1 个版本") {
+		t.Errorf("sibling should remain visible and tray should count the version: %q", tt.Texts())
+	}
+
+	// Undo restores the version cleanly.
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Unbound v1.4 (Q8_0)") || tt.HasText("已隐藏") {
+		t.Errorf("undo should restore the version: %q", tt.Texts())
+	}
+
+	// Hide again and verify persistence across restart + auto-surface while running.
+	if err := tt.RightClick("Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("隐藏这个版本"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	restarted := newApp(a.paths)
+	if !restarted.modelHidden("qwen4-unbound") {
+		t.Errorf("restarted console must keep hiddenModels: %+v", restarted.hiddenModels)
+	}
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Qwen4-35B-A3B-Unbound-v1.4-Q8_0", "qwen4-unbound"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if !tt.HasExactText("Unbound v1.4 (Q8_0)") || tt.HasExactText("已隐藏 1 个版本") {
+		t.Errorf("hidden version that starts running must surface in the rail: %q", tt.Texts())
+	}
+	a.status.LLM.Alias, a.status.LLM.ModelID = "Gemma-4-31B-it-ARA-Heretic-Q8_0", "gemma4-31b"
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+
+	// Restore from the bottom hidden tray in one click.
+	if err := tt.Click("查看已隐藏的模型"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if err := tt.Click("显示 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("Unbound v1.4 (Q8_0)") || tt.HasText("已隐藏") {
+		t.Errorf("restoring the last hidden version must clear the tray: %q", tt.Texts())
+	}
+}
+
+func TestPinAndReorderSeriesAndVersions(t *testing.T) {
+	a := fakeApp(t)
+	writeRunners(t, a.paths.ConfigDir, family())
+	a.reloadCatalog()
+	tt := show(t, a, 1200, 800)
+	tt.Advance(2 * time.Second)
+
+	// Star-pinning a solo card elevates it immediately and glides it monotonically to the top.
+	glmBefore, _ := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	if err := tt.Click("置顶 GLM-5.3-Flash (320B-A18B)"); err != nil {
+		t.Fatal(err)
+	}
+	if a.flyingGroup != " glm53-flash" || a.flyPhase != 1 {
+		t.Errorf("pinning a card should elevate it during flight: flyingGroup=%q phase=%d", a.flyingGroup, a.flyPhase)
+	}
+	tt.Advance(60 * time.Millisecond)
+	glm60, _ := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	tt.Advance(70 * time.Millisecond)
+	glm130, _ := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	tt.Advance(90 * time.Millisecond)
+	glm220, _ := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	a.settleFlight()
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	vis := a.visibleGroups()
+	if len(vis) < 2 || vis[0].Key != " glm53-flash" {
+		t.Fatalf("pinned solo card must be first: %+v", vis)
+	}
+	glmBox, ok1 := tt.Find("GLM-5.3-Flash (320B-A18B)")
+	qwenBox, ok2 := tt.Find("Qwen4-35B-A3B")
+	if !ok1 || !ok2 || glmBox.Y >= qwenBox.Y {
+		t.Errorf("pinned card should render above unpinned: glm=%.1f qwen=%.1f", glmBox.Y, qwenBox.Y)
+	}
+	if !(glmBefore.Y > glm60.Y && glm60.Y > glm130.Y && glm130.Y > glm220.Y && glm220.Y >= glmBox.Y-2) {
+		t.Errorf("pinned card should glide monotonically along critically-damped curve: before=%.1f t60=%.1f t130=%.1f t220=%.1f after=%.1f",
+			glmBefore.Y, glm60.Y, glm130.Y, glm220.Y, glmBox.Y)
+	}
+
+	// Star-pinning a version inside a multi-version group elevates it without shifting the group box.
+	qwenHeaderBefore, _ := tt.Find("收起 Qwen4-35B-A3B")
+	uBefore, _ := tt.Find("Unbound v1.4 (Q8_0)")
+	if err := tt.Click("置顶 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	if a.flyingModel != "qwen4-unbound" || a.flyPhase != 1 {
+		t.Errorf("pinning a version should elevate it during flight: flyingModel=%q phase=%d", a.flyingModel, a.flyPhase)
+	}
+	tt.Advance(60 * time.Millisecond)
+	u60, _ := tt.Find("Unbound v1.4 (Q8_0)")
+	qwenHeader60, _ := tt.Find("收起 Qwen4-35B-A3B")
+	tt.Advance(70 * time.Millisecond)
+	u130, _ := tt.Find("Unbound v1.4 (Q8_0)")
+	qwenHeader130, _ := tt.Find("收起 Qwen4-35B-A3B")
+	a.settleFlight()
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	qg := a.visibleGroup("qwen/qwen4-35b-a3b")
+	if len(qg.Models) != 2 || qg.Models[0].ID != "qwen4-unbound" {
+		t.Fatalf("pinned version must be first in its group: %+v", qg.Models)
+	}
+	uBox, okU := tt.Find("Unbound v1.4 (Q8_0)")
+	qBox, okQ := tt.Find("UD-Q8_K_XL")
+	if !okU || !okQ || uBox.Y >= qBox.Y {
+		t.Errorf("pinned version should render above sibling: unbound=%.1f ud=%.1f", uBox.Y, qBox.Y)
+	}
+	if qwenHeader60.Y != qwenHeaderBefore.Y || qwenHeader130.Y != qwenHeaderBefore.Y {
+		t.Errorf("pinning a version must not shift the outer series box: before=%.1f t60=%.1f t130=%.1f",
+			qwenHeaderBefore.Y, qwenHeader60.Y, qwenHeader130.Y)
+	}
+	if !(uBefore.Y > u60.Y && u60.Y > u130.Y && u130.Y >= uBox.Y-2) {
+		t.Errorf("pinned version should glide monotonically without bounce: before=%.1f t60=%.1f t130=%.1f after=%.1f",
+			uBefore.Y, u60.Y, u130.Y, uBox.Y)
+	}
+
+	// Unpin both and reorder via context menu + drag helper; verify persistence across restart.
+	if err := tt.Click("取消置顶 GLM-5.3-Flash (320B-A18B)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("取消置顶 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+
+	// Pinning an item already at the top skips flight elevation while still pinning it.
+	if err := tt.Click("置顶 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	if a.flyPhase != 0 || !a.groupPinned("qwen/qwen4-35b-a3b") {
+		t.Errorf("pinning already-first card should not elevate: phase=%d pinned=%v", a.flyPhase, a.groupPinned("qwen/qwen4-35b-a3b"))
+	}
+	if err := tt.Click("取消置顶 Qwen4-35B-A3B"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+
+	if err := tt.RightClick("Unbound v1.4 (Q8_0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("上移"); err != nil {
+		t.Fatalf("%v; menu %q", err, tt.Menu())
+	}
+	a.settleFlight()
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if got := a.visibleGroup("qwen/qwen4-35b-a3b").Models[0].ID; got != "qwen4-unbound" {
+		t.Errorf("moving version up should put it first: %q", got)
+	}
+
+	a.reorderGroup(" glm53-flash", "qwen/qwen4-35b-a3b")
+	a.settleFlight()
+	tt.Frame()
+	tt.Advance(2 * time.Second)
+	if got := a.visibleGroups()[0].Key; got != " glm53-flash" {
+		t.Errorf("drag reorderGroup should move target to top: %q", got)
+	}
+
+	restarted := newApp(a.paths)
+	if restarted.visibleGroups()[0].Key != " glm53-flash" ||
+		restarted.visibleGroup("qwen/qwen4-35b-a3b").Models[0].ID != "qwen4-unbound" {
+		t.Errorf("restarted console must preserve custom groupOrder and modelOrder: groups=%+v qwen=%+v",
+			restarted.visibleGroups(), restarted.visibleGroup("qwen/qwen4-35b-a3b").Models)
+	}
+}
+
+// TestPinFlightSnapshots writes mid-flight and settled rail PNGs when SNAP_DIR is set.
+func TestPinFlightSnapshots(t *testing.T) {
+	dir := os.Getenv("SNAP_DIR")
+	if dir == "" {
+		t.Skip("set SNAP_DIR to write pin flight screenshots")
+	}
+	save := func(tt *window, name string) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, theme := range []string{"dark", "light"} {
+		a := fakeApp(t)
+		a.themeName = theme
+		writeRunners(t, a.paths.ConfigDir, family())
+		a.reloadCatalog()
+		tt := show(t, a, 1200, 800)
+		tt.Advance(2 * time.Second)
+
+		if err := tt.Click("置顶 Qwen4-35B-A3B Unbound v1.4 (Q8_0)"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(110 * time.Millisecond)
+		save(tt, "pin_version_midflight_"+theme)
+		a.settleFlight()
+		tt.Frame()
+		tt.Advance(2 * time.Second)
+
+		if err := tt.Click("置顶 GLM-5.3-Flash (320B-A18B)"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(110 * time.Millisecond)
+		save(tt, "pin_card_midflight_"+theme)
+		a.settleFlight()
+		tt.Frame()
+		tt.Advance(2 * time.Second)
+		save(tt, "pin_settled_"+theme)
 	}
 }
 

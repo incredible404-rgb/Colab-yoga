@@ -14,6 +14,7 @@ import (
 // steps), a left rail (pages, model library, account), the page, and a log
 // drawer. Until a Google account is bound it is the sign-in page alone.
 func (a *App) view() {
+	a.rail = nil // the catalog and running model can change while the tray alone shows
 	c := ui.Current()
 	// Switching themes crossfades every color of the palette rather than flashing: each
 	// element's Transition eases it (themeMotion, colorMotion), and tone what Draw paints.
@@ -57,13 +58,13 @@ func (a *App) console() {
 // loadingModel reports a model being downloaded or loaded on :8081.
 func (a *App) loadingModel() bool {
 	st := a.status
-	return a.switching != "" || (st != nil && a.connected && (st.IsLoading || st.IsDownloading))
+	return a.switching != "" || (a.connected && st != nil && st.loading())
 }
 
 // busy reports a job in flight, the only time the status lights pulse.
 func (a *App) busy() bool {
 	st := a.status
-	inferring := st != nil && a.connected && st.LLM != nil && st.LLM.SlotsBusy > 0
+	inferring := st != nil && a.connected && st.LLM != nil && st.LLM.Online && st.LLM.SlotsBusy > 0
 	recovering := !a.connected && a.acct.Active > 0
 	return a.waking || a.releasing || a.discovering || a.loadingModel() || inferring || recovering
 }
@@ -87,7 +88,7 @@ func (a *App) topBar() {
 			s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60)).
 			Tooltip(a.follow(func() string { _, _, tip := a.runtimeLine(pal); return tip })).ContentTransition(morph)
 		ui.Show(a.follow(func() bool { return a.waking }), func() {
-			words(a.follow(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true))
+			words(a.timed(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true))
 		})
 		a.wakeSlot()
 		a.loadSlot()
@@ -346,8 +347,6 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 
 func (a *App) models() []Model { return a.catalog }
 
-func (a *App) groups() []modelGroup { return groupModels(a.catalog) }
-
 func modelID(m Model) string { return m.ID }
 
 // pickRow is a model in the load button's library: a radio row that chooses it.
@@ -442,7 +441,7 @@ func (a *App) keepButton() {
 		}
 		return -1
 	}
-	a.button(a.follow(func() string {
+	a.button(a.timed(func() string {
 		if rem := left(); rem >= 0 {
 			return fmt.Sprintf("续时 %d:%02d", rem/60, rem%60)
 		}
@@ -519,7 +518,8 @@ func (a *App) navList() {
 			})
 			a.manageButton()
 		})
-		ui.For(a.follow(a.groups), groupKey, a.groupCard)
+		ui.For(a.follow(func() []groupSlot { return a.lists().slots }), groupSlotKey, a.groupCard)
+		a.hiddenTray()
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
 			a.noModels()
 		})
@@ -584,7 +584,7 @@ func (a *App) accountChip() {
 				})
 			}).Menu(func(m *ui.Menu) {
 				m.Item("换号").Disabled(a.authBusy).OnClick(a.on(a.startBinding))
-				m.Item("刷新余额").OnClick(func() { a.once("acct", a.refreshAccount) })
+				m.Item("刷新余额").OnClick(a.requestAccount)
 				m.Separator()
 				m.Item("退出账号").Danger().OnClick(func() { a.askLogout.Set(true) })
 			})
@@ -659,49 +659,396 @@ func (a *App) running(m Model) bool {
 	return online && served == m.ID
 }
 
+type dragGroup struct{ Key string }
+type dragModel struct{ GroupKey, ID string }
+
+// pinButton draws a compact 5-point star that toggles pin/favorite state in one click.
+func (a *App) pinButton(pinned func() bool, label, tip func() string, onClick func()) {
+	btn := ui.ButtonBase().Style(s.Size(20, 20), s.Radius(6), s.Cursor(s.CursorPointer),
+		s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true),
+		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.7))),
+		s.Pressed(s.Background(pal.Raised)), colorMotion).
+		Label(a.follow(label)).Tooltip(a.follow(tip)).OnClick(a.on(onClick))
+	btn.Children(func() {
+		icon := ui.Box().Style(s.Size(12, 12), s.NoShrink(true))
+		warm := steady(icon, pal.Warning)
+		muted := steady(icon, pal.Text3)
+		a.redrawOn(icon, pinned)
+		press(btn, icon, 0.85, nil)
+		icon.Draw(func(pt *ui.Painter, r ui.Rect) {
+			var p ui.Path
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			pts := [10][2]float32{
+				{0, -4.8}, {1.25, -1.65}, {4.6, -1.5}, {1.95, 0.6}, {2.85, 3.9},
+				{0, 2.05}, {-2.85, 3.9}, {-1.95, 0.6}, {-4.6, -1.5}, {-1.25, -1.65},
+			}
+			p.MoveTo(cx+pts[0][0], cy+pts[0][1])
+			for _, v := range pts[1:] {
+				p.LineTo(cx+v[0], cy+v[1])
+			}
+			p.Close()
+			if pinned() {
+				pt.FillPath(&p, warm())
+			} else {
+				pt.StrokePath(&p, 1.2, muted().Alpha(0.45))
+			}
+		})
+	})
+}
+
 // groupCard is a model of the library, or the versions of one original under its name: one
-// card, so that what belongs together shows without a word. Its outline is that of the
-// version that runs or loads.
-func (a *App) groupCard(g modelGroup) {
-	running := func() bool { return slices.ContainsFunc(g.Models, a.running) }
-	loading := func() bool { return slices.ContainsFunc(g.Models, func(m Model) bool { return a.switching == m.ID }) }
-	i := slices.IndexFunc(a.groups(), func(x modelGroup) bool { return x.Key == g.Key })
-	box := ui.Column().Style(s.Padding(10, 12), s.Radius(10), s.Gap(3), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
+// card, so that what belongs together shows without a word. Multi-version cards can be
+// folded from their header; while folded, a running or loading version still shows in one
+// line. Cards and versions can be pinned, individually hidden, and reordered by drag or menu.
+func (a *App) groupCard(slot groupSlot) {
+	key := slot.Key
+	live := func() modelGroup {
+		if cur := a.visibleGroup(key); cur.Key != "" {
+			return cur
+		}
+		return modelGroup{Key: slot.Key, Name: slot.Name}
+	}
+	full := func() modelGroup {
+		if cur := a.fullGroup(key); cur.Key != "" {
+			return cur
+		}
+		return live()
+	}
+	running := func() bool { return slices.ContainsFunc(live().Models, a.running) }
+	loading := func() bool {
+		return slices.ContainsFunc(live().Models, func(m Model) bool { return a.switching == m.ID })
+	}
+	lifted := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase == 1 })
+	onTop := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase > 0 })
+	hasFlyingRow := a.follow(func() bool {
+		return a.flyingModel != "" && a.flyPhase > 0 && slices.ContainsFunc(live().Models, func(m Model) bool { return m.ID == a.flyingModel })
+	})
+	dragging := ui.NewSignal(false)
+	dropOver := ui.NewSignal(false)
+	box := ui.Column().Style(s.Radius(10), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
 		s.BorderWidth(1.5), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
+		s.When(hasFlyingRow, s.ZIndex(10)),
+		s.When(onTop, s.ZIndex(30)),
+		s.When(lifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyCardShadow),
 		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
-		s.When(a.follow(running), s.BorderColor(pal.Success), s.Hover(s.BorderColor(pal.Success))), colorMotion)
-	arrive(box, time.Duration(i+2)*stagger, true)
-	if len(g.Models) == 1 {
-		box.Children(func() { a.modelRow(g.Models[0], g.Models[0].Name) })
+		s.When(a.follow(running), s.BorderColor(pal.Success), s.Hover(s.BorderColor(pal.Success))),
+		s.When(dragging.Get, s.Opacity(0.5)),
+		s.When(dropOver.Get, s.BorderColor(pal.Accent), s.Background(pal.Raised.Alpha(0.35))), reorderMotion).
+		OnDragOver(func(d dragGroup, over bool) { dropOver.Set(over && d.Key != key) }).
+		OnDrop(func(d dragGroup, _ ui.Point) {
+			dropOver.Set(false)
+			if d.Key != key {
+				a.on(func() { a.reorderGroup(d.Key, key) })()
+			}
+		})
+	flyLift(box, lifted)
+	if slot.Solo {
+		box.Drag(dragGroup{Key: key}).DragAxis(s.Vertical).OnDragging(func(on bool) { dragging.Set(on) })
+		box.Style(s.Padding(10, 12), s.Gap(3)).Children(func() {
+			ui.For(a.follow(func() []Model { return live().Models }), modelID, func(m Model) {
+				a.modelRow(key, m, m.Name, true)
+			})
+		})
 		return
 	}
-	box.Children(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			words(g.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).
-				Tooltip("基模 " + g.Models[0].Base)
-			words(fmt.Sprintf("%d 个版本", len(g.Models)), 12, pal.Text3, s.NoWrap(true))
-		})
-		for _, m := range g.Models {
-			ui.Column().Style(s.Margin(5, 0, 0, 0), s.Padding(8, 0, 0, 0), s.BorderWidth(1, 0, 0, 0),
-				s.BorderColor(pal.Border), themeMotion).Children(func() { a.modelRow(m, versionName(g.Name, m.Name)) })
+	folded := a.follow(func() bool { return a.groupFolded(key) })
+	active := func() (Model, bool) {
+		ms := live().Models
+		for _, m := range ms {
+			if a.switching == m.ID {
+				return m, true
+			}
 		}
+		for _, m := range ms {
+			if a.running(m) {
+				return m, true
+			}
+		}
+		return Model{}, false
+	}
+	baseTip := func() string {
+		if ms := live().Models; len(ms) > 0 && ms[0].Base != "" {
+			return " · 基模 " + ms[0].Base
+		}
+		return ""
+	}
+	box.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 0)).Children(func() {
+			ui.ButtonBase().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Padding(10, 4, 10, 12), s.Radius(9), s.Cursor(s.CursorPointer),
+				s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
+				s.Pressed(s.Background(pal.Raised.Alpha(0.75))), colorMotion).
+				Drag(dragGroup{Key: key}).DragAxis(s.Vertical).OnDragging(func(on bool) { dragging.Set(on) }).
+				Label(a.follow(func() string {
+					if a.groupFolded(key) {
+						return "展开 " + slot.Name
+					}
+					return "收起 " + slot.Name
+				})).
+				Tooltip(a.follow(func() string {
+					if a.groupFolded(key) {
+						return "点击展开 · 拖动排序" + baseTip()
+					}
+					return "点击收起 · 拖动排序" + baseTip()
+				})).
+				ContextMenu(func(menu *ui.Menu) {
+					pinLabel := "置顶这个系列"
+					if a.groupPinned(key) {
+						pinLabel = "取消置顶这个系列"
+					}
+					menu.Item(pinLabel).OnClick(a.on(func() { a.toggleGroupPin(key) }))
+					menu.Item("上移").Disabled(!a.canMoveGroup(key, -1)).OnClick(a.on(func() { a.moveGroup(key, -1) }))
+					menu.Item("下移").Disabled(!a.canMoveGroup(key, 1)).OnClick(a.on(func() { a.moveGroup(key, 1) }))
+					menu.Item("在侧栏隐藏这个系列").Disabled(a.cannotHide(full()) != "").OnClick(a.on(func() { a.hideGroup(full()) }))
+					menu.Item("管理模型").OnClick(a.on(a.openManage))
+				}).
+				OnClick(a.on(func() { a.toggleGroup(key) })).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					words(slot.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
+					words(a.follow(func() string { return fmt.Sprintf("%d 个版本", len(live().Models)) }), 12, pal.Text3, s.NoWrap(true))
+					a.foldMark(folded)
+				})
+			})
+			a.pinButton(
+				func() bool { return a.groupPinned(key) },
+				func() string {
+					if a.groupPinned(key) {
+						return "取消置顶 " + slot.Name
+					}
+					return "置顶 " + slot.Name
+				},
+				func() string {
+					if a.groupPinned(key) {
+						return "已置顶该系列，点击取消"
+					}
+					return "置顶该系列到侧栏顶部"
+				},
+				func() { a.toggleGroupPin(key) },
+			)
+		})
+		ui.Show(a.follow(func() bool { return !a.groupFolded(key) }), func() {
+			ui.Column().Style(s.Padding(0, 6, 6, 6), s.Gap(2), foldMotion).Children(func() {
+				ui.For(a.follow(func() []Model { return live().Models }), modelID, func(m Model) {
+					mDragging := ui.NewSignal(false)
+					mDropOver := ui.NewSignal(false)
+					mLifted := a.follow(func() bool { return a.flyingModel == m.ID && a.flyPhase == 1 })
+					mOnTop := a.follow(func() bool { return a.flyingModel == m.ID && a.flyPhase > 0 })
+					rowBox := ui.Column().Style(s.Padding(7, 8, 7, 8), s.Radius(8),
+						s.BorderWidth(1), s.BorderColor(pal.Border.Alpha(0)),
+						s.Background(pal.Card),
+						s.When(mOnTop, s.ZIndex(30)),
+						s.When(mLifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyRowShadow),
+						s.When(mDragging.Get, s.Opacity(0.5)),
+						s.When(mDropOver.Get, s.BorderColor(pal.Accent)), reorderMotion).
+						Drag(dragModel{GroupKey: key, ID: m.ID}).DragAxis(s.Vertical).
+						OnDragging(func(on bool) { mDragging.Set(on) }).
+						OnDragOver(func(d dragModel, over bool) { mDropOver.Set(over && d.GroupKey == key && d.ID != m.ID) }).
+						OnDrop(func(d dragModel, _ ui.Point) {
+							mDropOver.Set(false)
+							if d.GroupKey == key && d.ID != m.ID {
+								a.on(func() { a.reorderModel(key, d.ID, m.ID) })()
+							}
+						})
+					flyLift(rowBox, mLifted)
+					rowBox.Children(func() {
+						ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(6), s.Right(6), s.Height(1),
+							s.Background(pal.Border), s.When(mLifted, s.Opacity(0)), colorMotion).IgnoreInput(true)
+						a.modelRow(key, m, versionName(slot.Name, m.Name), false)
+					})
+				})
+			})
+		})
+		ui.Show(a.follow(func() bool { _, ok := active(); return a.groupFolded(key) && ok }), func() {
+			ui.Column().Style(s.Padding(0, 12, 10, 12), foldMotion).Children(func() {
+				ui.Column().Style(s.Padding(8, 0, 0, 0), s.Gap(3), s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(pal.Border), themeMotion).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						words(a.follow(func() string {
+							if m, ok := active(); ok {
+								return versionName(slot.Name, m.Name)
+							}
+							return ""
+						}), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).
+							Tooltip(a.follow(func() string {
+								if m, ok := active(); ok {
+									return m.Name
+								}
+								return ""
+							}))
+						a.pill(func() (string, s.Color) {
+							if m, ok := active(); ok && a.switching == m.ID {
+								return "加载中", pal.Warning
+							}
+							return "运行中", pal.Success
+						})
+					})
+					ui.Show(a.follow(loading), func() {
+						band(1, s.Height(2), s.Width(s.Fill), s.Margin(4, 0, 0, 0), rowMotion)
+					})
+				})
+			})
+		})
+	})
+}
+
+// foldMark draws the disclosure chevron of a collapsible group card: pointing down while
+// folded (click to expand) and turning smoothly to point up while expanded.
+func (a *App) foldMark(folded func() bool) {
+	angle := ui.AnimateTo(func() float32 {
+		if folded() {
+			return 0
+		}
+		return 180
+	}, springSize)
+	mark := ui.Box().Style(s.Size(12, 12), s.NoShrink(true), ui.LivePose(ui.AnimatedPose{Rotate: angle}))
+	col := steady(mark, pal.Text3)
+	mark.Draw(func(pt *ui.Painter, r ui.Rect) {
+		pt.StrokePolyline([][2]float32{{r.X + 2, r.Y + 4}, {r.X + 6, r.Y + 8}, {r.X + 10, r.Y + 4}}, 1.5, col())
+	})
+}
+
+// hiddenTray sits quietly at the foot of the model list whenever one or more series or
+// individual versions are hidden from the rail, letting the user bring any back in a click.
+func (a *App) hiddenTray() {
+	ui.Show(a.follow(a.hasHiddenInRail), func() {
+		ui.Column().Style(s.Margin(4, 0, 6, 0), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border),
+			s.Background(pal.Raised.Alpha(0)), s.Overflow(s.Clip), foldMotion).Children(func() {
+			ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(8, 12), s.Cursor(s.CursorPointer),
+				s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
+				s.Pressed(s.Background(pal.Raised.Alpha(0.75))), colorMotion).
+				Label(a.follow(func() string {
+					if a.hiddenOpen {
+						return "收起已隐藏的模型"
+					}
+					return "查看已隐藏的模型"
+				})).
+				Tooltip("点开可随时把隐藏的模型重新放回侧栏").
+				OnClick(a.on(func() { a.hiddenOpen = !a.hiddenOpen })).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					words(a.follow(func() string {
+						r := a.lists()
+						ng, nm := len(r.hidden), len(r.hiddenModels)
+						switch {
+						case ng > 0 && nm > 0:
+							return fmt.Sprintf("已隐藏 %d 个系列、%d 个版本", ng, nm)
+						case ng > 0:
+							return fmt.Sprintf("已隐藏 %d 个系列", ng)
+						default:
+							return fmt.Sprintf("已隐藏 %d 个版本", nm)
+						}
+					}), 12, pal.Text3, s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
+					a.foldMark(a.follow(func() bool { return !a.hiddenOpen }))
+				})
+			})
+			ui.Show(a.follow(func() bool { return a.hiddenOpen }), func() {
+				ui.Column().Style(s.Padding(0, 10, 8, 10), s.Gap(4), foldMotion).Children(func() {
+					ui.For(a.follow(func() []modelGroup { return a.lists().hidden }), groupKey, func(g modelGroup) {
+						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
+							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
+							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Gap(1)).Children(func() {
+								words(g.label(), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).Tooltip(g.label())
+								if len(g.Models) > 1 {
+									words(fmt.Sprintf("%d 个版本", len(g.Models)), 11, pal.Text3, s.NoWrap(true))
+								}
+							})
+							a.button("显示", button{look: is(ghost), do: func() { a.setGroupHidden(g.Key, false) }},
+								s.Padding(3, 8), s.FontSize(12)).Label("显示 " + g.label())
+						})
+					})
+					ui.For(a.follow(func() []hiddenModelItem { return a.lists().hiddenModels }), func(it hiddenModelItem) string { return it.Model.ID }, func(it hiddenModelItem) {
+						m := it.Model
+						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
+							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
+							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Gap(1)).Children(func() {
+								words(m.Name, 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).Tooltip(m.Name)
+								if it.Group.Name != "" && len(it.Group.Models) > 1 {
+									words(it.Group.Name, 11, pal.Text3, s.SingleLine(true))
+								}
+							})
+							a.button("显示", button{look: is(ghost), do: func() { a.setModelHidden(m.ID, false) }},
+								s.Padding(3, 8), s.FontSize(12)).Label("显示 " + m.Name)
+						})
+					})
+				})
+			})
+		})
 	})
 }
 
 // modelRow is one model in its card, under the name given. While some model is being served,
 // loading this one is a switch.
-func (a *App) modelRow(m Model, name string) {
+func (a *App) modelRow(gKey string, m Model, name string, solo bool) {
 	running := func() bool { return a.running(m) }
 	loading := func() bool { return a.switching == m.ID }
 	ask := ui.NewSignal(false)
 	row := ui.Column().Style(s.Gap(3), s.Width(s.Fill)).ContextMenu(func(menu *ui.Menu) {
+		fg := a.fullGroup(gKey)
+		if solo {
+			pinLabel := "置顶"
+			if a.groupPinned(gKey) {
+				pinLabel = "取消置顶"
+			}
+			menu.Item(pinLabel).OnClick(a.on(func() { a.toggleGroupPin(gKey) }))
+			menu.Item("上移").Disabled(!a.canMoveGroup(gKey, -1)).OnClick(a.on(func() { a.moveGroup(gKey, -1) }))
+			menu.Item("下移").Disabled(!a.canMoveGroup(gKey, 1)).OnClick(a.on(func() { a.moveGroup(gKey, 1) }))
+			if len(fg.Models) > 1 {
+				menu.Item("隐藏这个版本").Disabled(a.cannotHideModel(m) != "").OnClick(a.on(func() { a.hideModel(m) }))
+				menu.Item("在侧栏隐藏这个系列").Disabled(a.cannotHide(fg) != "").OnClick(a.on(func() { a.hideGroup(fg) }))
+			} else {
+				menu.Item("在侧栏隐藏").Disabled(a.cannotHide(fg) != "").OnClick(a.on(func() { a.hideGroup(fg) }))
+			}
+		} else {
+			pinLabel := "置顶这个版本"
+			if a.modelPinned(m.ID) {
+				pinLabel = "取消置顶这个版本"
+			}
+			menu.Item(pinLabel).OnClick(a.on(func() { a.toggleModelPin(m.ID) }))
+			menu.Item("上移").Disabled(!a.canMoveModel(gKey, m.ID, -1)).OnClick(a.on(func() { a.moveModel(gKey, m.ID, -1) }))
+			menu.Item("下移").Disabled(!a.canMoveModel(gKey, m.ID, 1)).OnClick(a.on(func() { a.moveModel(gKey, m.ID, 1) }))
+			menu.Item("隐藏这个版本").Disabled(a.cannotHideModel(m) != "").OnClick(a.on(func() { a.hideModel(m) }))
+			menu.Item("在侧栏隐藏这个系列").Disabled(a.cannotHide(fg) != "").OnClick(a.on(func() { a.hideGroup(fg) }))
+		}
 		menu.Item("移除…").Danger().Disabled(a.cannotRemove(m) != "").OnClick(func() { ask.Set(true) })
 		menu.Item("管理模型").OnClick(a.on(a.openManage))
 	})
 	a.confirmHere(row, ask, a.removal(m))
 	row.Children(func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			words(name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
+			if solo {
+				a.pinButton(
+					func() bool { return a.groupPinned(gKey) },
+					func() string {
+						if a.groupPinned(gKey) {
+							return "取消置顶 " + m.Name
+						}
+						return "置顶 " + m.Name
+					},
+					func() string {
+						if a.groupPinned(gKey) {
+							return "已置顶，点击取消"
+						}
+						return "置顶到侧栏顶部"
+					},
+					func() { a.toggleGroupPin(gKey) },
+				)
+			} else {
+				a.pinButton(
+					func() bool { return a.modelPinned(m.ID) },
+					func() string {
+						if a.modelPinned(m.ID) {
+							return "取消置顶 " + m.Name
+						}
+						return "置顶 " + m.Name
+					},
+					func() string {
+						if a.modelPinned(m.ID) {
+							return "已置顶该版本，点击取消"
+						}
+						return "置顶到本系列最上方"
+					},
+					func() { a.toggleModelPin(m.ID) },
+				)
+			}
 			ui.Show(a.follow(func() bool { return running() || loading() }), func() {
 				a.pill(func() (string, s.Color) {
 					if running() {
@@ -780,7 +1127,7 @@ func (a *App) pageHeader(name string, sub func() string) {
 	h.Children(func() {
 		title(name, 34, s.Balance(true))
 		ui.Show(a.follow(func() bool { return sub() != "" }), func() {
-			words(a.follow(sub), 14, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
+			words(a.timed(sub), 14, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
 		})
 	})
 }
@@ -1159,7 +1506,7 @@ func (a *App) metric(label string, size float32, read func() reading) ui.Element
 // clock is a metric that changes every second. Its digits do not roll: movement that never
 // ends says nothing, and kept the window drawing for as long as a server was connected.
 func (a *App) clock(label string, size float32, read func() reading) ui.Element {
-	return a.figure(label, size, read, false)
+	return a.figure(label, size, a.timed(read), false)
 }
 
 func (a *App) figure(label string, size float32, read func() reading, roll bool) ui.Element {
