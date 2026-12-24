@@ -193,6 +193,23 @@ class UploadTests(Case):
         self.assertLessEqual(len(self.vm.connections), 5, "five files, and the connection the wait had opened")
 
 
+class ReadyTests(unittest.TestCase):
+    def ready(self, *answers) -> tuple:
+        """What the wait says to these statuses, the last of them for good, and when."""
+        clock, left = [1000.0], list(answers)
+        http_ = types.SimpleNamespace(get=lambda *a, **k: types.SimpleNamespace(
+            status_code=left.pop(0) if len(left) > 1 else left[0]))
+        sleep = mock.Mock(side_effect=lambda s: clock.__setitem__(0, clock[0] + s))
+        with mock.patch.object(cb, "_http", lambda: http_), mock.patch.object(cb, "time", types.SimpleNamespace(
+                time=lambda: clock[0], sleep=sleep)):
+            return cb._wait_for_runtime_ready(types.SimpleNamespace(url="u", token="t")), clock[0] - 1000
+
+    def test_looks_twice_a_second_and_gives_not_found_two_seconds(self) -> None:
+        self.assertEqual(self.ready(502, 502, 502, 200), (True, 1.5))
+        self.assertEqual(self.ready(404, 404, 404, 200), (True, 1.5), "a container on its way says so at first")
+        self.assertEqual(self.ready(404), (False, 2.0))
+
+
 class LocalMcpHealthTests(unittest.TestCase):
     def ask(self, body: bytes, status: int = 200, url: str = "http://127.0.0.1:%d") -> bool:
         class Mcp(http.server.BaseHTTPRequestHandler):

@@ -1530,6 +1530,13 @@ class AuthStatusLedgerTests(unittest.TestCase):
         led = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual((led["balance"], led["active"], led["session"]["start_balance"]), (80.0, 1, 80.0))
 
+    def test_a_ledger_whose_time_alone_is_broken_heals(self) -> None:
+        self._status()
+        led = json.loads(self.path.read_text(encoding="utf-8"))
+        self.path.write_text(json.dumps({**led, "checked_ts": "soon"}), encoding="utf-8")
+        self._status()
+        self.assertIsInstance(json.loads(self.path.read_text(encoding="utf-8"))["checked_ts"], float)
+
     def test_a_fresh_keeper_reading_is_left_alone_while_billing(self) -> None:
         cb.ledger_record(81.0, 1, 10.05, "vm1")
         self.active = 1

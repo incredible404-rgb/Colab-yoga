@@ -1700,7 +1700,7 @@ def ledger_record(balance: float, active: int, official_rate: float, endpoint: s
                 led = ledger_observe(old, *args)
             except Exception:
                 led = ledger_observe({}, *args)
-            if _ledger_news(old, led) or not 0 <= at - last < LEDGER_WRITE_S:
+            if not _is_num(last) or not 0 <= at - last < LEDGER_WRITE_S or _ledger_news(old, led):
                 _ledger_save(led)
         return led
     except Exception:
