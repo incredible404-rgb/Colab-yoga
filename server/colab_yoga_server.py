@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from collections import deque
@@ -219,7 +220,11 @@ class _TTLCell:
             finally:
                 self._refreshing = False
 
-        threading.Thread(target=run, daemon=True).start()
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except BaseException:
+            self._refreshing = False
+            raise
 
     def invalidate(self) -> None:
         self._entry = None
@@ -1306,6 +1311,12 @@ TASK_STATE: Dict[str, Any] = {
     "message": "等待检查模型状态...",
 }
 _LOAD_LOCK = threading.Lock()  # held by the worker thread for the whole boot
+# An unload holds this from its first look to its last word, the start of a load only while it
+# takes _LOAD_LOCK and starts the thread: so neither meets the other half done. The thread that
+# loads never takes it, since an unload waits for that thread.
+_CONTROL_LOCK = threading.Lock()
+CONTROL_WAIT_S = 10.0  # for an unload to be through, before a load is refused
+LOAD_STOP_WAIT_S = 10.0  # for a cancelled load to end
 # The boot script being waited for ("proc"), and one whose model already serves while it still
 # warms it up and gives memory back ("finishing"). Changed only under _RUNNER_LOCK, so that a
 # cancel finds the script in one of the two.
@@ -1364,10 +1375,9 @@ def _kill_llama_8081() -> None:
 
 
 def _stop_script(proc: Any) -> None:
-    """End a boot script and what it started in its group (the download pool, curl): that may
-    outlive the script, so the group is killed also when the script itself has gone quietly."""
-    if proc.poll() is not None:
-        return
+    """End a boot script and what it started in its group (the download pool, curl). That may
+    outlive the script and hold its output open, so the group is signalled also when the script
+    itself is gone; the wait is only for the script."""
     for sig in ("SIGTERM", "SIGKILL"):
         try:
             os.killpg(proc.pid, getattr(signal, sig))
@@ -1379,6 +1389,13 @@ def _stop_script(proc: Any) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
+
+
+def _end_what_a_dead_script_left() -> None:
+    """A script that died and left a child with its output would never end for who reads it."""
+    for proc in (_RUNNER["proc"], _RUNNER["finishing"]):
+        if proc is not None and proc.poll() is not None:
+            _stop_script(proc)
 
 
 def _stop_finishing_script() -> None:
@@ -1439,6 +1456,27 @@ def _bytes_on_disk(path: str) -> int:
     return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
 
 
+class LoadCancelled(Exception):
+    pass
+
+
+def _stop_if_cancelled() -> None:
+    if _RUNNER["cancelled"]:
+        raise LoadCancelled
+
+
+def _delete_tree(root: str) -> None:
+    """Delete a folder, file by file: a model is tens of GB, and a cancel need not wait for all."""
+    for folder, _, names in os.walk(root):
+        for name in names:
+            _stop_if_cancelled()
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass  # as rmtree below
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def _drop_unfinished_files(info: Dict[str, Any]) -> int:
     """Delete the files of a model that are not complete; the bytes it still has to download.
 
@@ -1451,6 +1489,7 @@ def _drop_unfinished_files(info: Dict[str, Any]) -> int:
         missing += size
         for leftover in (os.path.realpath(path), path):  # the copy on the RAM disk, then the link to it
             if os.path.lexists(leftover):
+                _stop_if_cancelled()
                 os.remove(leftover)
     return missing
 
@@ -1458,6 +1497,7 @@ def _drop_unfinished_files(info: Dict[str, Any]) -> int:
 def _make_room_for(target_id: str, runners: Dict[str, Any], served_id: str) -> None:
     """Clear what the target cannot have beside it: the other models' copies on the RAM disks
     always, their files on disk only as far as space needs it, least recently used first.
+    Raises LoadCancelled between two files once the load is cancelled.
     A model that left the list goes too. llama-dist, the engine, moves on to the target."""
     now = time.time()
     models = _read_models_on_disk()
@@ -1470,21 +1510,22 @@ def _make_room_for(target_id: str, runners: Dict[str, Any], served_id: str) -> N
     others = {slug: m for slug, m in models.items() if m["root"] != target_root}
     for slug, m in others.items():
         for base in RAM_DISKS:
-            shutil.rmtree(os.path.join(base, slug), ignore_errors=True)
+            _delete_tree(os.path.join(base, slug))
         for dist_name in ("llama-dist", "strata-dist"):
             old_dist, new_dist = os.path.join(m["root"], dist_name), os.path.join(target_root, dist_name)
             if os.path.isdir(old_dist) and not os.path.exists(new_dist):
+                _stop_if_cancelled()
                 shutil.move(old_dist, new_dist)
         if slug in runners:
             _drop_unfinished_files(runners[slug])
         else:
-            shutil.rmtree(m["root"], ignore_errors=True)
+            _delete_tree(m["root"])
     missing = _drop_unfinished_files(runners[target_id])
     for _, slug in sorted((m["used"], slug) for slug, m in others.items() if os.path.isdir(m["root"])):
         if shutil.disk_usage(target_root).free - missing >= KEEP_FREE_BYTES:
             break
         print(f"[磁盘] 空间不够，删除最久没用的 {model_display_name(slug)} 的本地文件", flush=True)
-        shutil.rmtree(models[slug]["root"], ignore_errors=True)
+        _delete_tree(models[slug]["root"])
     try:
         write_json(MODELS_FILE, {slug: m for slug, m in models.items() if os.path.isdir(m["root"])})
     except OSError as e:
@@ -1591,6 +1632,8 @@ def _run_kernel_llm_boot(target_id: str, hf_token: str = "") -> Tuple[bool, str]
         # The boot script's own MCP forwarder thread died with it; host it here.
         _ensure_mcp_bridge_soon()
         return _loaded(name, k_now)
+    except LoadCancelled:
+        return was_cancelled
     except Exception as e:
         err = f"{name} 启动异常: {e}"
         TASK_STATE["message"] = err
@@ -1601,25 +1644,48 @@ def _run_kernel_llm_boot(target_id: str, hf_token: str = "") -> Tuple[bool, str]
         touch_activity()
 
 
-def begin_model_load(target_id: str, hf_token: str) -> bool:
-    """Start loading in a thread; False when a load is already running."""
-    if not _LOAD_LOCK.acquire(blocking=False):
-        return False
-    TASK_STATE.update(is_downloading=True, is_loading_vram=True, progress=0.0, message="准备装载模型...")
+class LoadStart(Enum):
+    """What came of asking for a load."""
 
-    def worker():
+    STARTED = "started"
+    BUSY = "busy"  # another load runs, and goes on
+    STOPPING = "stopping"  # an unload is not through, or the load it cancelled has not ended
+
+
+def _end_load() -> None:
+    with _RUNNER_LOCK:
+        TASK_STATE.update(is_downloading=False, is_loading_vram=False)
+        _RUNNER["cancelled"] = False  # a cancel is for the load that runs, never for the next one
+        _LOAD_LOCK.release()
+
+
+def begin_model_load(target_id: str, hf_token: str) -> LoadStart:
+    """Start loading in a thread, once an unload under way is through."""
+    if not _CONTROL_LOCK.acquire(timeout=CONTROL_WAIT_S):
+        return LoadStart.STOPPING
+    try:
+        with _RUNNER_LOCK:  # a load ends under it: the one that holds the lock is the one asked about
+            if not _LOAD_LOCK.acquire(blocking=False):
+                return LoadStart.STOPPING if _RUNNER["cancelled"] else LoadStart.BUSY
+        TASK_STATE.update(is_downloading=True, is_loading_vram=True, progress=0.0, message="准备装载模型...")
+
+        def worker():
+            try:
+                ok, msg = _run_kernel_llm_boot(target_id, hf_token)
+                TASK_STATE["message"] = msg
+                print(("✅ " if ok else "❌ ") + msg, flush=True)
+            finally:
+                _end_load()
+
         try:
-            ok, msg = _run_kernel_llm_boot(target_id, hf_token)
-            TASK_STATE["message"] = msg
-            print(("✅ " if ok else "❌ ") + msg, flush=True)
-        finally:
-            TASK_STATE.update(is_downloading=False, is_loading_vram=False)
-            with _RUNNER_LOCK:  # a cancel is for the load that runs, never for the next one
-                _RUNNER["cancelled"] = False
-                _LOAD_LOCK.release()
-
-    threading.Thread(target=worker, daemon=True).start()
-    return True
+            threading.Thread(target=worker, daemon=True).start()
+        except BaseException as e:
+            TASK_STATE["message"] = f"装载没有开始: {e}"
+            _end_load()
+            raise
+        return LoadStart.STARTED
+    finally:
+        _CONTROL_LOCK.release()
 
 
 def _cancel_load() -> bool:
@@ -1658,24 +1724,29 @@ def load_what_the_wake_asked_for() -> None:
 def unload_model(model_id: str = "") -> str:
     """Stop :8081 and a boot still running. A model_id other than the served one is a no-op."""
     touch_activity()
+    with _CONTROL_LOCK:
+        msg = TASK_STATE["message"] = _unload(model_id)
+        print(f"[显存管理] {msg}", flush=True)
+    return msg
+
+
+def _unload(model_id: str) -> str:
     served = _sync_kernel_8081_to_loaded_runtimes()
     loading = _LOAD_LOCK.locked()
     if not loading and model_id and model_id != "all" and LLM_8081_STATE["model_id"] != model_id:
-        msg = "当前指定模型未驻留显存，无需卸载。"
-    elif not loading and served is None and _RUNNER["finishing"] is None and not _llm_8081_pids():
-        msg = "当前没有运行中的模型，无需卸载。"
-    else:
-        cancelled = _cancel_load()
-        _stop_finishing_script()
-        _kill_llama_8081()
-        # The load says its last word before this does, and the next one finds the lock free.
-        if cancelled and _LOAD_LOCK.acquire(timeout=10):
-            _LOAD_LOCK.release()
-        _sync_kernel_8081_to_loaded_runtimes()
-        msg = "已停止 :8081 上的推理服务，显存已释放。"
-    TASK_STATE["message"] = msg
-    print(f"[显存管理] {msg}", flush=True)
-    return msg
+        return "当前指定模型未驻留显存，无需卸载。"
+    if not loading and served is None and _RUNNER["finishing"] is None and not _llm_8081_pids():
+        return "当前没有运行中的模型，无需卸载。"
+    cancelled = _cancel_load()
+    _stop_finishing_script()
+    _kill_llama_8081()
+    # The load says its last word before this does, and the next one finds the lock free.
+    if cancelled:
+        if not _LOAD_LOCK.acquire(timeout=LOAD_STOP_WAIT_S):
+            return "正在停止装载，还没有停下来；停下来之后才能加载别的模型。"
+        _LOAD_LOCK.release()
+    _sync_kernel_8081_to_loaded_runtimes()
+    return "已停止 :8081 上的推理服务，显存已释放。"
 
 
 # ==============================================================================
@@ -1686,42 +1757,62 @@ MCP_BRIDGE_CHECK_TICKS = 3  # 15 s
 MCP_BRIDGE_SELFTEST_TICKS = 12  # 60 s
 
 
+WATCHDOG_REPEAT_ERROR_S = 600.0  # how long the same error is not logged again
+
+
 def _idle_watchdog_loop() -> None:
+    """Never ends but by a release: without it no chat keeps the runtime, and the keeper
+    releases it while it is used. An error costs the round it happens in."""
     tick = 0
-    _sync_kernel_8081_to_loaded_runtimes()  # a model may serve since before this server started
+    logged: Dict[str, float] = {}  # which error, by type and place -> when it was logged
     while True:
+        try:
+            if _watchdog_tick(tick):
+                return
+        except Exception as e:
+            at = traceback.extract_tb(e.__traceback__)[-1]
+            which = f"{type(e).__name__} {at.filename}:{at.lineno}"
+            if which not in logged or _mono() - logged[which] >= WATCHDOG_REPEAT_ERROR_S:
+                logged[which] = _mono()
+                print("[看门狗] 这一轮出错，下一轮继续:\n" + traceback.format_exc(), flush=True)
         time.sleep(WATCHDOG_TICK_S)
         tick += 1
-        # Download/load and any inference on :8081 (web, Magpie, MCP chats go straight to
-        # llama-server) count as use and keep the Jupyter heartbeat going.
-        llm_active = _sample_llama_8081_slots()
-        _USE.count("loading_s" if is_loading_model() else "busy_s" if llm_active else "idle_s")
-        # Slots from a model known to be ready say as much as /health would. Otherwise ask, so
-        # that a silence is timed and status is right although no console polls.
-        if not LLM_8081_STATE["slots_total"] or LLM_8081_STATE["state"] is not LlmState.READY:
-            _PROBE_CELL.get(_apply_kernel_8081_probe)
-        if llm_state() is LlmState.READY and tick % MCP_BRIDGE_CHECK_TICKS == 0:
-            try:
-                _ensure_mcp_bridge()
-                if tick % MCP_BRIDGE_SELFTEST_TICKS == 0:
-                    _mcp_bridge_selftest()
-            except Exception as e:
-                MCP_BRIDGE_STATE["error"] = str(e)[:160]
-        if llm_active or is_loading_model():
-            touch_activity()
-            continue
-        if IDLE_TIMEOUT_MINUTES <= 0:
-            _ping_local_colab_jupyter(force=False)
-            continue
-        if time.time() - LAST_ACTIVE_TIME >= IDLE_TIMEOUT_MINUTES * 60:
-            print(f"🛑 [自动省额度看门狗] 已连续闲置 {IDLE_TIMEOUT_MINUTES} 分钟，正在自动释放 Colab 虚拟机...", flush=True)
-            ok, msg = disconnect_colab_runtime()
-            print(msg, flush=True)
-            if ok:
-                break
-            time.sleep(45)  # failed: retry, but not every tick
-        else:
-            _ping_local_colab_jupyter(force=False)
+
+
+def _watchdog_tick(tick: int) -> bool:
+    """One look at what the runtime does; True once it has been released."""
+    if tick == 0:
+        _sync_kernel_8081_to_loaded_runtimes()  # a model may serve since before this server started
+        return False
+    # Download/load and any inference on :8081 (web, Magpie, MCP chats go straight to
+    # llama-server) count as use and keep the Jupyter heartbeat going.
+    llm_active = _sample_llama_8081_slots()
+    _USE.count("loading_s" if is_loading_model() else "busy_s" if llm_active else "idle_s")
+    in_use = llm_active or is_loading_model()
+    if in_use:
+        touch_activity()  # before anything below can fail
+    _end_what_a_dead_script_left()
+    # In every round, also when the slots answered: a silence that only a console's call met
+    # would otherwise seem to last until the next one.
+    _PROBE_CELL.get(_apply_kernel_8081_probe)
+    if llm_state() is LlmState.READY and tick % MCP_BRIDGE_CHECK_TICKS == 0:
+        try:
+            _ensure_mcp_bridge()
+            if tick % MCP_BRIDGE_SELFTEST_TICKS == 0:
+                _mcp_bridge_selftest()
+        except Exception as e:
+            MCP_BRIDGE_STATE["error"] = str(e)[:160]
+    if in_use:
+        return False
+    if IDLE_TIMEOUT_MINUTES <= 0 or time.time() - LAST_ACTIVE_TIME < IDLE_TIMEOUT_MINUTES * 60:
+        _ping_local_colab_jupyter(force=False)
+        return False
+    print(f"🛑 [自动省额度看门狗] 已连续闲置 {IDLE_TIMEOUT_MINUTES} 分钟，正在自动释放 Colab 虚拟机...", flush=True)
+    ok, msg = disconnect_colab_runtime()
+    print(msg, flush=True)
+    if not ok:
+        time.sleep(45)  # retry, but not every tick
+    return ok
 
 
 # ==============================================================================
@@ -1826,7 +1917,8 @@ def create_app() -> FastAPI:
         # A load already in progress keeps running; its progress shows in the status.
         if not req.model_id.strip():
             return JSONResponse({"ok": False, "message": "model_id is required"}, status_code=400)
-        begin_model_load(req.model_id.strip(), req.hf_token)
+        if begin_model_load(req.model_id.strip(), req.hf_token) is LoadStart.STOPPING:
+            return JSONResponse({"ok": False, "message": "上一个模型还没有停下来，没有开始加载，请稍后再试。"}, status_code=409)
         return get_status()
 
     @app.post("/api/unload_model")
