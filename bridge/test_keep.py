@@ -414,6 +414,17 @@ class HistoryTests(Case):
         self.assertEqual(self.run_keeper()["exit_reason"], "idle_release")
         self.assertNotIn("use", self.row())
 
+    def test_use_no_server_can_have_counted_is_not_written(self) -> None:
+        for use in ({"busy_s": -1, "loading_s": 0, "idle_s": 0}, {"busy_s": "9", "loading_s": 0, "idle_s": 0}, {"busy_s": 9}):
+            with self.subTest(use=use):
+                self.setUp()
+                self.keep(IDLE)
+                beat = self.vm
+                self.vm = lambda t: {**beat(t), "use": use}
+                self.assertEqual((self.run_keeper()["exit_reason"], self.row()["why"]), ("idle_release", "idle_release"))
+                self.assertNotIn("use", self.row())
+                self.assertNotIn("busy_s", (self.dir / "book.json").read_text(encoding="utf-8"))
+
     def test_an_hour_without_news_writes_little(self) -> None:
         self.keep(HOLD)
         self.gone_at = NOW + 3600

@@ -71,12 +71,14 @@ class Book:
 def _charge(s: Session, balance: float, at: float, rate: float = 0.0) -> None:
     """Fold a reading into a session, running or over. A drop is its charge unless it is more than
     the time it ran since the last reading can have cost (units that expired, or were used
-    elsewhere). A rise is a top-up."""
+    elsewhere); while no rate was ever read nobody can tell, and it counts. A rise is a top-up."""
     s.rate = max(s.rate, rate)
     drop = 0.0 if s.bal is None else s.bal - balance
     if drop > _EPS:
         ran_until = min(at, s.end or s.released_at or at)
-        if drop <= s.rate * (max(0.0, ran_until - s.seen) + 600) / 3600 * 1.2:
+        if s.rate <= 0:
+            s.spent, s.exact = s.spent + drop, False
+        elif drop <= s.rate * (max(0.0, ran_until - s.seen) + 600) / 3600 * 1.2:
             s.spent += drop
             s.exact = s.exact and at - s.seen <= LONG_GAP_S
         else:
@@ -229,10 +231,12 @@ def parse_use(raw) -> dict | None:
 
 
 def history(book: Book) -> dict:
-    """history.json. No account, endpoint or model in it."""
-    sessions = []
+    """history.json. No account, endpoint or model in it. Its sessions begin one after the other, as
+    the console demands: of those that began within one tick of the clock each is put 1 ms on."""
+    sessions, before = [], -math.inf
     for s in sorted(book.done, key=lambda s: s.start):
-        row = {"start": s.start, "end": s.end, "gpu": s.gpu, "spent": round(s.spent, 4),
+        before = s.start if s.start > before else before + 0.001
+        row = {"start": before, "end": max(s.end, before), "gpu": s.gpu, "spent": round(s.spent, 4),
                "exact": s.exact and not s.pending, "why": s.why}
         if s.use and len(s.eps) <= 1 and s.end - s.use_at <= CLAIM_S:
             row["use"] = s.use
