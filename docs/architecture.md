@@ -50,10 +50,10 @@ official balance as read, below), `credits.json` (which units expire when, below
 and `books.lock` beside it are the bridge's own), `server_token.json` (the control token below; per user, never
 in the repo or a package).
 
-Runner scripts (with real keys, never committed or packaged): `colab_kernel_runners.json`, where
-colab-gpu-llm-service's `colab_kernel.py` exports it. Looked up in `<install>\` first, then in
-`%LOCALAPPDATA%\Programs\Colab-yoga\` (which only differs for a package unzipped elsewhere); the
-first that exists wins.
+Runner exports may contain keys. They are never committed or packaged. The bridge and console
+use the first existing `colab_kernel_runners.json` in this order, checking the explicit
+`COLAB_YOGA_RUNNERS` file first, then `COLAB_YOGA_DIR`, the program folder, the user config
+folder and the default installation folder. The first-run exporter normally writes to the config folder.
 
 ### The console window
 
@@ -78,10 +78,12 @@ reports on `/v1/models`), `title`, `root_dir`, `files[]` (`size` in bytes) and t
 original model it was made from. Both the console and the server
 build their model list from it and know no model of their own: an entry without a `name` is
 shown by its alias, with its size summed from `files`. A served alias that is not in the file is shown as
-that alias and is never taken for one of the known models. Without the file the console lists
-no model and says to export it from colab-gpu-llm-service (`colab_kernel.py`); it re-reads the
-file when it changes. The console shows the models of one `base` (compared without case) as one
-card and keeps them next to each other in its other lists; one without `base` stands by itself.
+that alias and is never taken for one of the known models. On a fresh install `model_init`
+can build the list from the bundled scripts. The console checks the active file every 2.5 s,
+including in the tray, and on MCP list and load requests. It parses and hashes one snapshot
+when the source changes. A partial export leaves the previous list visible but blocks loads and
+uploads until a complete export arrives. The console groups versions by `base` (case-insensitive)
+and keeps them together in other lists. A model without a `base` stands alone.
 A multi-version card in the rail can be folded from its header (remembered in `settings.json` as
 `collapsedGroups`), keeping one status line visible whenever one of its versions runs or loads.
 Series and individual versions can also be hidden from the rail without leaving the catalog
@@ -106,12 +108,13 @@ fits, the boot script, the registry and finding the `base` are that project's. A
 `added` is forgotten when removed; one of its own can be put back, and is only removable when
 `model_list` answers. A model that runs or loads cannot be removed. The bridge passes the console's `hfToken` on as `HF_TOKEN`.
 
-The instance loads from the copy of the runners file it got at wake. `GET /api/status` names that
-copy as `runners_sha` (the first 16 hex digits of its SHA-256); when it is not this PC's file, the
-console runs `push_runners`, which uploads the file over it, and does so before a load that would
-otherwise miss a model. Unasked it sends each list once, so that two computers' consoles do not
-take turns. The server reads the file at every load, so nothing restarts. A server
-that reports no `runners_sha` gets the file when it changes while the console runs.
+The instance receives a snapshot of the list at deployment. Both `push_runners` and
+`GET /api/status` identify an export by `runners_sha` (the first 16 hex digits of SHA-256).
+A background upload runs once per changed list, so two consoles do not keep overwriting
+one another. A load waits for any upload and stops on failure or a changed source.
+Since 1.5.1, the server checks the requested hash and gives the loader those same bytes,
+parsed once. A mismatch or a competing model returns 409 before the current model is stopped.
+The private status reports `loading_model_id` so a second console can follow that load.
 
 ### The local address
 
@@ -154,7 +157,13 @@ by their `Origin`; pages this PC serves and apps' own schemes are let in with CO
 `/mcp` there is answered by the console itself (`console/agentmcp.go`): MCP over Streamable HTTP,
 one JSON answer to a request, no session. Its tools call the console's own actions. `wake` and
 `release` do nothing until `agentsMayWakeAndRelease` is true in settings.json, which only the
-switch in the window sets.
+switch in the window sets. Release affects every assignment on that account. The setup dialog checks
+`tools/list` through the public loopback address and verifies each existing client entry
+before changing it with the client's own CLI. OpenCode gets a copyable command.
+A ready model and a working route are distinct. `status` includes `api` only after the
+local address returns the served model on `/v1/models`. An expired probe triggers a fresh
+check even in the tray. Switching models, changing the URL or releasing invalidates pending
+results. A separate Tailscale probe cannot turn the local indicator green.
 
 ### The models an install carries
 
@@ -233,10 +242,9 @@ enough; it is not a defence against Google, whose proxy relays the traffic.
 - The server listens on `0.0.0.0:7860` (Colab's proxy comes from outside the VM) and, once that
   answers, logs one line `COLAB_YOGA_URL=https://runtime.colab`. Wake, discover and the keeper find
   it by that line, and the bridge puts the runtime's own address in place of it (`_address`).
-- A failed `wake` (upload, boot) gives back an instance that this very call
-  allocated, then prints `WAKE_ERROR:` and exits 1; a reused instance is left running. A
-  successful one exits 0 after `WAKE_URL:`. The console takes the outcome from those two
-  line prefixes and does not notify twice for the exit code.
+- A failed `wake` attempts to return an instance it just acquired and leaves a reused one alone.
+  It prints `WAKE_ERROR:` and exits 1. A successful wake exits 0 after `WAKE_URL:`.
+  The console reports each outcome once.
 - `wake --grab` asks for the GPU until Colab has one. Colab holds a request it cannot fill for
   about 30 s and answers 503, so the next request follows at once; refusals that come sooner
   (412, 5xx, no network) are spaced 3 s, a 429 doubles that up to 2 minutes, and 400, 401 and
@@ -244,19 +252,26 @@ enough; it is not a defence against Google, whose proxy relays the traffic.
   become a second machine; however a grab ends, it first asks whether that notebook has one.
   It gives up after 6 hours, or when the account gets an instance
   some other way, and unlike a plain wake it never releases an instance of another type.
-  Each refusal prints `WAKE_GRAB: {"attempt", "waited_s", "next_s", "reason"}`; the line
-  `WAKE_LOG: ✅ 成功分配 …` says a machine came and billing began. A stdout that nobody
+  Each refusal prints `WAKE_GRAB: {"attempt", "waited_s", "next_s", "reason"}`.
+  `WAKE_MACHINE:` names the assignment and accelerator. A stdout that nobody
   reads any more stops it: the request in flight is waited for (up to 45 s), a machine it brings
   goes back, then `WAKE_ERROR:` and exit 1. Once the machine is being deployed to, stopping does
   nothing.
-- `grab_start` does the same in a process of its own and returns; the console grabs this way, so a
-  grab goes on while the console restarts, is replaced or closed. The process writes itself to
-  `grab.json` (id, pid, started, gpu; ended and exit once it is over) and its lines to `grab.log`,
-  each behind the time it came and a tab. The console follows the log, reads `grab.json` every
-  2.5 s, and joins a grab it did not start from its first line on (`grab.go`). A second
-  `grab_start` joins the one that runs. `grab_stop`, or its id in `grab.stop`, ends it as above.
-  It opens the console in the tray when a machine comes and when it ends in an error. A plain wake
-  does not run beside it, and `stop_all` stops it first.
+- The console uses detached `wake_start` (one attempt or a redeploy) and `grab_start`
+  (repeated requests). The former checks `--expect-endpoint` against the live account,
+  treating an empty value as a request to allocate only if no assignment exists.
+  A deployment never silently replaces a different machine.
+- `grab.json` records id, kind, pid, start time, GPU and eventually end time and exit code.
+  A missing kind means an older grab. The console joins at startup and every 2.5 s,
+  tails timestamped lines in `grab.log` and collapses old runs of refusals. To cancel a
+  grab, `grab_stop` or the console writes its id to `grab.stop`. The worker checks again
+  when Colab answers and tries to return a late assignment. Before exiting on a stop request
+  the console waits for the worker id and a successful write.
+- `launch.lock` serializes starts. `runtime.lock` excludes a second wake or release during
+  assignment and deployment. `stop_all` signals an active grab before acquiring that lock.
+  Only confirmed zero assignments retire the keeper, token and remaining session records.
+  A network error leaves the last reading visible. A later confirmed zero also clears
+  stale Colab addresses and models in the console.
 - Wake never kills llama-server :8081 or the MCP forwarder. It kills an older server of either
   name (`/content/colab_yoga_server.py`, legacy `/content/app.py`) so only one idle watchdog runs.
 - The Colab session name in `~/.config/colab-cli/sessions.json` is `easycolab`, shared with

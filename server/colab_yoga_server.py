@@ -33,7 +33,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-SERVER_VERSION = "1.5.0"
+SERVER_VERSION = "1.5.1"
 SERVER_PORT = 7860
 TOKEN_HEADER = "x-colab-yoga-token"
 SERVER_MARK = "X-Colab-Yoga"  # on every answer: tells it from one of the proxy in between
@@ -1309,6 +1309,7 @@ def get_mcp_bridge_status() -> Dict[str, Any]:
 # Model boot: the colab_kernel runner script (download, template patch, llama-server :8081)
 # ==============================================================================
 TASK_STATE: Dict[str, Any] = {
+    "model_id": "",
     "is_downloading": False,
     "is_loading_vram": False,
     "progress": 0.0,
@@ -1542,23 +1543,29 @@ def _read_runners() -> Dict[str, Any]:
 
 
 def _loaded(name: str, probe: Probe) -> Tuple[bool, str]:
-    msg = f"{name} 已装载至显存并开启 Tailscale Service ({probe.mode_label})！"
+    msg = f"{name} 已装载至显存，模型服务已就绪 ({probe.mode_label})。"
     TASK_STATE.update(progress=1.0, message=msg)
     return True, msg
 
 
-def _run_kernel_llm_boot(target_id: str, hf_token: str = "") -> Tuple[bool, str]:
+def _run_kernel_llm_boot(target_id: str, hf_token: str = "", *, runners: Optional[dict] = None) -> Tuple[bool, str]:
     """Run the one-click boot script exported by colab_kernel.py: parallel download, chat
     template patch, llama-server :8081, the Tailscale Service and the local MCP forwarder.
 
     Done as soon as the script says so and :8081 serves; it may go on finishing after that."""
-    if not os.path.exists(RUNNERS_FILE):
-        return False, f"未找到 {RUNNERS_FILE}，请重新唤醒实例以同步脚本。"
-    runners = _read_runners()
-    if target_id not in runners:
+    if runners is None:
+        try:
+            runners = _read_runners()
+        except FileNotFoundError:
+            return False, f"未找到 {RUNNERS_FILE}，请同步模型清单。"
+        except (OSError, ValueError):
+            return False, "无法读取云端模型清单，请重新同步后再加载。"
+    if not isinstance(runners, dict) or target_id not in runners:
         return False, f"colab_kernel_runners.json 中未包含 {target_id}"
 
     info = runners[target_id]
+    if not isinstance(info, dict) or not all(isinstance(info.get(k), str) and info[k].strip() for k in ("root_dir", "code")):
+        return False, "模型清单缺少目录或启动脚本，请重新导出后再加载。"
     name = model_display_name(target_id)
     was_cancelled = False, f"{name} 装载已取消。"
     probe = _probe_kernel_llama_8081()
@@ -1652,30 +1659,48 @@ class LoadStart(Enum):
     """What came of asking for a load."""
 
     STARTED = "started"
+    SAME = "same"  # a retry of the same load
+    CHANGED = "changed"  # a different model list than the one the caller used
     BUSY = "busy"  # another load runs, and goes on
     STOPPING = "stopping"  # an unload is not through, or the load it cancelled has not ended
 
 
 def _end_load() -> None:
     with _RUNNER_LOCK:
-        TASK_STATE.update(is_downloading=False, is_loading_vram=False)
+        TASK_STATE.update(model_id="", is_downloading=False, is_loading_vram=False)
         _RUNNER["cancelled"] = False  # a cancel is for the load that runs, never for the next one
         _LOAD_LOCK.release()
 
 
-def begin_model_load(target_id: str, hf_token: str) -> LoadStart:
+def begin_model_load(target_id: str, hf_token: str, expected_sha: str = "") -> LoadStart:
     """Start loading in a thread, once an unload under way is through."""
     if not _CONTROL_LOCK.acquire(timeout=CONTROL_WAIT_S):
         return LoadStart.STOPPING
     try:
+        runners = None
+        if expected_sha:
+            # Use exactly the bytes we checked. Another PC may update this file before
+            # the worker starts, including with a different script under the same slug.
+            try:
+                with open(RUNNERS_FILE, "rb") as f:
+                    data = f.read()
+                if hashlib.sha256(data).hexdigest()[:16] != expected_sha:
+                    return LoadStart.CHANGED
+                runners = json.loads(data)
+                if not isinstance(runners, dict) or target_id not in runners:
+                    return LoadStart.CHANGED
+            except (OSError, ValueError):
+                return LoadStart.CHANGED
         with _RUNNER_LOCK:  # a load ends under it: the one that holds the lock is the one asked about
             if not _LOAD_LOCK.acquire(blocking=False):
-                return LoadStart.STOPPING if _RUNNER["cancelled"] else LoadStart.BUSY
-        TASK_STATE.update(is_downloading=True, is_loading_vram=True, progress=0.0, message="准备装载模型...")
+                if _RUNNER["cancelled"]:
+                    return LoadStart.STOPPING
+                return LoadStart.SAME if TASK_STATE["model_id"] == target_id else LoadStart.BUSY
+            TASK_STATE.update(model_id=target_id, is_downloading=True, is_loading_vram=True, progress=0.0, message="准备装载模型...")
 
         def worker():
             try:
-                ok, msg = _run_kernel_llm_boot(target_id, hf_token)
+                ok, msg = _run_kernel_llm_boot(target_id, hf_token, runners=runners)
                 TASK_STATE["message"] = msg
                 print(("✅ " if ok else "❌ ") + msg, flush=True)
             finally:
@@ -1824,6 +1849,7 @@ def _watchdog_tick(tick: int) -> bool:
 # ==============================================================================
 class LoadModelRequest(BaseModel):
     model_id: str = ""
+    runners_sha: str = ""
     context_length: Optional[int] = None
     hf_token: str = ""
 
@@ -1851,6 +1877,7 @@ def get_status() -> Dict[str, Any]:
     _PROBE_CELL.refresh_soon(_apply_kernel_8081_probe)  # a :8081 that hangs must not hang the status
     hw = get_hardware_snapshot()
     uptime = _runtime_uptime_seconds()
+    task = TASK_STATE.copy()
     return {
         "server_version": SERVER_VERSION,
         "runners_sha": runners_sha(),
@@ -1867,10 +1894,11 @@ def get_status() -> Dict[str, Any]:
         "idle_timeout_minutes": IDLE_TIMEOUT_MINUTES,
         "idle_remaining_seconds": idle_remaining_seconds(),
         "loaded_model_ids": list(LOADED_MODEL_IDS),
-        "is_downloading": TASK_STATE["is_downloading"],
-        "is_loading_vram": TASK_STATE["is_loading_vram"],
-        "task_progress": TASK_STATE["progress"],
-        "task_message": TASK_STATE["message"],
+        **({"loading_model_id": task["model_id"]} if task["model_id"] else {}),
+        "is_downloading": task["is_downloading"],
+        "is_loading_vram": task["is_loading_vram"],
+        "task_progress": task["progress"],
+        "task_message": task["message"],
         "console_lines": get_console_lines(),
         "context_length": CONTEXT_LENGTH,
         "llm_server": get_llm_8081_status(),
@@ -1884,7 +1912,8 @@ def get_status() -> Dict[str, Any]:
 # Said about the connection, not the request (RFC 9110, 7.6.1), or about who asks: the token is this
 # server's, and llama-server refuses a page's Origin it was not started with.
 _NOT_PASSED_ON = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
-                  "transfer-encoding", "upgrade", "host", "authorization", TOKEN_HEADER, "origin", "referer",
+                  "transfer-encoding", "upgrade", "host", "authorization", "x-api-key", "api-key", "cookie", "set-cookie",
+                  TOKEN_HEADER, "x-colab-runtime-proxy-token", "origin", "referer",
                   "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user"}
 # Colab's port proxy hands on a stream 4 KiB at a time. An event stream comment of that size after
 # each event pushes it out at once; every client skips comments, and the console takes them out.
@@ -1994,14 +2023,19 @@ def create_app() -> FastAPI:
     @app.post("/api/load_model")
     def api_load_model(req: LoadModelRequest):
         global CONTEXT_LENGTH
-        touch_activity()
-        if req.context_length is not None:
-            CONTEXT_LENGTH = _clamp_context_length(req.context_length)
-        # A load already in progress keeps running; its progress shows in the status.
         if not req.model_id.strip():
             return JSONResponse({"ok": False, "message": "model_id is required"}, status_code=400)
-        if begin_model_load(req.model_id.strip(), req.hf_token) is LoadStart.STOPPING:
+        result = begin_model_load(req.model_id.strip(), req.hf_token, req.runners_sha)
+        if result is LoadStart.CHANGED:
+            return JSONResponse({"ok": False, "message": "云端模型清单已变化，未开始加载。请同步清单后重试。"}, status_code=409)
+        if result is LoadStart.BUSY:
+            return JSONResponse({"ok": False, "message": "正在加载另一个模型，请等它完成后再切换。"}, status_code=409)
+        if result is LoadStart.STOPPING:
             return JSONResponse({"ok": False, "message": "上一个模型还没有停下来，没有开始加载，请稍后再试。"}, status_code=409)
+        if result is LoadStart.STARTED:
+            touch_activity()
+            if req.context_length is not None:
+                CONTEXT_LENGTH = _clamp_context_length(req.context_length)
         return get_status()
 
     @app.post("/api/unload_model")

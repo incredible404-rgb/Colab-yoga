@@ -125,10 +125,12 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 			func(a *App) bool { return len(a.opened) == 1 && a.opened[0] == a.tsURL.Peek() }, nil, true},
 		{"online, no address to open", func(a *App) { a.tsURL.Set(""); a.localErr = "端口被占" }, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
 			[]string{"唤醒 G4", "加载模型"}, 0, "", nil, []string{"打开网页对话"}, true},
+		{"old server, no other address", func(a *App) { a.tsURL.Set(""); a.status.ServerVersion = "1.4.0" }, []string{"已加载", "打开网页对话"},
+			nil, 0, "", nil, []string{"打开网页对话"}, true},
 		{"account not read yet", func(a *App) { stateIdle(a); a.acct = Account{} }, []string{"唤醒 G4", "正在查询 Colab 账号…", "加载模型", "释放"},
 			[]string{"重新部署", "已唤醒", "已加载"}, 0, "", nil, []string{"唤醒 G4", "加载模型", "打开网页对话", "续时", "释放"}, false},
 		{"releasing", func(a *App) { a.releasing = true }, []string{"正在释放实例…", "已唤醒", "已加载", "打开网页对话", "释放"},
-			[]string{"唤醒 G4", "加载模型"}, 1, "", nil, []string{"释放"}, false},
+			[]string{"唤醒 G4", "加载模型"}, 0, "", nil, []string{"释放", "打开网页对话"}, false},
 	}
 	for _, s := range states {
 		for _, width := range []int{1440, 1024} {

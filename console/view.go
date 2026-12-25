@@ -135,12 +135,16 @@ func (a *App) runtimeLine(p Palette) (col s.Color, text, tip string) {
 	// costs the region or the GPU's name rather than the word that matters.
 	case a.connected:
 		return p.Success, "在线" + sep(gpu) + region, "在线" + sep(full) + region
+	case a.account.failures > 0 && a.billingUnconfirmed():
+		return p.Warning, "计费待确认", "暂时读不到账号。请检查网络，在左下角刷新余额和实例数。"
 	case a.acct.Active > 0:
 		text = "实例在计费，正在找回服务地址" + sep(gpu) + region
 		return p.Warning, text, text
 	case !a.acct.Known:
 		text = "正在查询 Colab 账号…"
 		return p.Muted, text, text
+	case !a.acct.LoggedIn:
+		return p.Muted, "未登录", "登录 Google 账号后可查实例和余额"
 	}
 	return p.Muted, "没有实例 · 不计费", "账号下没有运行中的 Colab 实例，不在计费"
 }
@@ -243,7 +247,7 @@ func (a *App) loadSlot() {
 		switch step {
 		case loading:
 			a.busyButton(func() string {
-				if st := a.status; st != nil && a.connected && st.TaskProgress > 0 {
+				if st := a.status; !a.asking && st != nil && a.connected && st.TaskProgress > 0 {
 					return fmt.Sprintf("装载中 %.0f%%", clamp01(st.TaskProgress)*100)
 				}
 				return "装载中…"
@@ -270,7 +274,7 @@ func (a *App) loadSlot() {
 // canPick: a server is connected, nothing serves on it and there is a library to choose from.
 func (a *App) canPick() bool {
 	_, _, online := a.servedModel()
-	return a.connected && !online && !a.loadingModel() && len(a.catalog) > 0
+	return !online && len(a.catalog) > 0 && a.loadOff() == ""
 }
 
 // loadPicker is the load button with nothing loaded yet. A first model is chosen every
@@ -305,10 +309,14 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 			switch {
 			case a.canPick():
 				return ""
-			case a.connected:
-				return "还没有模型：点左栏的「管理」添加"
+			case a.catalogErr != "":
+				return a.catalogErr
+			case a.releasing:
+				return "正在释放实例"
 			case a.waking:
 				return "唤醒完成后可用"
+			case a.connected:
+				return "还没有模型：点左栏的「管理」添加"
 			case a.acct.Active > 0:
 				return "后端没连上：找回地址或重新部署后可用"
 			}
@@ -388,7 +396,12 @@ func (a *App) chatSlot() {
 		},
 		off: func() string {
 			switch {
+			case a.releasing:
+				return "正在释放实例"
 			case online() && a.webURL() == "":
+				if a.localErr == "" {
+					return errOldServer.Error()
+				}
 				return a.localErr
 			case online():
 				return ""
@@ -453,7 +466,7 @@ func (a *App) keepButton() {
 			if !a.connected {
 				return "没有连上的实例，不需要续时"
 			}
-			if a.kept().Mode == keepHold {
+			if a.kept().Mode == keepHold && !a.keepPending() {
 				return "已设为一直留着，不需要续时"
 			}
 			return ""
@@ -512,9 +525,12 @@ func (a *App) navList() {
 			})
 			a.manageButton()
 		})
+		ui.Show(a.follow(func() bool { return a.catalogErr != "" }), func() {
+			words(a.follow(func() string { return a.catalogErr }), 12, pal.Warning, s.Pretty(true), s.Margin(0, 4, 6, 4))
+		})
 		ui.For(a.follow(func() []groupSlot { return a.lists().slots }), groupSlotKey, a.groupCard)
 		a.hiddenTray()
-		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
+		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 && a.catalogErr == "" }), func() {
 			a.noModels()
 		})
 	})
@@ -692,7 +708,7 @@ func (a *App) groupCard(slot groupSlot) {
 	}
 	running := func() bool { return slices.ContainsFunc(live().Models, a.running) }
 	loading := func() bool {
-		return slices.ContainsFunc(live().Models, func(m Model) bool { return a.switching == m.ID })
+		return slices.ContainsFunc(live().Models, func(m Model) bool { return a.loadingID() == m.ID })
 	}
 	lifted := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase == 1 })
 	onTop := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase > 0 })
@@ -731,7 +747,7 @@ func (a *App) groupCard(slot groupSlot) {
 	active := func() (Model, bool) {
 		ms := live().Models
 		for _, m := range ms {
-			if a.switching == m.ID {
+			if a.loadingID() == m.ID {
 				return m, true
 			}
 		}
@@ -851,7 +867,7 @@ func (a *App) groupCard(slot groupSlot) {
 								return ""
 							}))
 						a.pill(func() (string, s.Color) {
-							if m, ok := active(); ok && a.switching == m.ID {
+							if m, ok := active(); ok && a.loadingID() == m.ID {
 								return "加载中", pal.Warning
 							}
 							return "运行中", pal.Success
@@ -954,7 +970,7 @@ func (a *App) hiddenTray() {
 // loading this one is a switch.
 func (a *App) modelRow(gKey string, m Model, name string, solo bool) {
 	running := func() bool { return a.running(m) }
-	loading := func() bool { return a.switching == m.ID }
+	loading := func() bool { return a.loadingID() == m.ID }
 	ask := ui.NewSignal(false)
 	row := ui.Column().Style(s.Gap(3), s.Width(s.Fill)).ContextMenu(func(menu *ui.Menu) {
 		fg := a.fullGroup(gKey)
@@ -1064,15 +1080,7 @@ func (a *App) modelLoad(m Model) {
 		return "加载 " + m.Name
 	}
 	ask := ui.NewSignal(false)
-	b := a.button(a.follow(verb), button{off: func() string {
-		switch {
-		case !a.connected:
-			return "先唤醒实例"
-		case a.loadingModel():
-			return "另一个模型正在装载"
-		}
-		return ""
-	}, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(label))
+	b := a.button(a.follow(verb), button{off: a.loadOff, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(label))
 	a.confirmHere(b, ask, question{title: func() string { return label() + "？" }, cost: a.switchCost,
 		yes: func() string { return "确认" + verb() }, do: func() { a.switchTo(m.ID) }})
 }
@@ -1184,7 +1192,7 @@ func (a *App) dialogs() {
 		}
 	})
 	a.quitDialog()
-	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；正在进行的对话都会断开。",
+	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会停止账号下的所有实例，包括浏览器里的其他笔记本。进行中的对话会断开。请等到确认实例数为零。",
 		ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "释放", OnClick: a.on(a.release)})
 	// With nothing serving there is nothing to switch from: it is a first load.
 	ui.DynamicOn(a.follow(func() bool { _, _, online := a.servedModel(); return online }), func(online bool) {

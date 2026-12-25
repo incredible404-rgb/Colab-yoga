@@ -161,6 +161,25 @@ func TestAgentNeedsLeaveToWakeAndRelease(t *testing.T) {
 	}
 }
 
+func TestInvalidArgumentsCannotSpendMoneyOrEndSessions(t *testing.T) {
+	for _, args := range []string{`{"gpu":42}`, `{"gpu":null}`, `{"gpu":""}`, `{"gup":"T4"}`, `[]`} {
+		a := fakeApp(t)
+		stateIdle(a)
+		a.agentMay.Set(true)
+		if text, failed := call(t, a, "wake", args); !failed || a.waking {
+			t.Errorf("%s woke %q: %s", args, a.wakeGPU, text)
+		}
+	}
+	a := fakeApp(t)
+	a.agentMay.Set(true)
+	if text, failed := call(t, a, "release", `{"only":"one"}`); !failed || a.releasing {
+		t.Errorf("release is account-wide: %s", text)
+	}
+	if text, failed := call(t, a, "status", `{"wait_seconds":-1}`); !failed {
+		t.Errorf("invalid wait was silently accepted: %s", text)
+	}
+}
+
 func TestAgentLoadsAndKeeps(t *testing.T) {
 	a := fakeApp(t)
 	other := a.catalog[0].ID
@@ -182,9 +201,51 @@ func TestAgentLoadsAndKeeps(t *testing.T) {
 	if text, failed := call(t, a, "keep", `{"idle_minutes":600}`); !failed {
 		t.Error(text)
 	}
+	a.releasing = true
+	if text, failed := call(t, a, "keep", `{"idle_minutes":15}`); !failed || a.kept().Minutes != 60 {
+		t.Errorf("an instance being released has no idle policy to set: %s", text)
+	}
+	a.releasing = false
 	a.setKeep(keepChoice{Mode: keepHold})
 	if text, failed := call(t, a, "keep", `{"idle_minutes":15}`); !failed || a.kept().Mode != keepHold {
 		t.Errorf("the user keeps this one: %s", text)
+	}
+}
+
+func TestExternalLoadAndStaleProbeNeverOfferThePreviousModel(t *testing.T) {
+	a := fakeApp(t)
+	var st Status
+	if err := json.Unmarshal([]byte(`{"is_loading_vram":true,"loading_model_id":"qwen38-huihui-v2","task_progress":0.4,"llm_server":{"state":"starting"}}`), &st); err != nil {
+		t.Fatal(err)
+	}
+	a.applyStatus(&st)
+	if s := a.agentStatus(); s.Model.State != "loading" || s.Model.ID != "qwen38-huihui-v2" || s.API != nil || s.Model.Progress != .4 {
+		t.Errorf("after reopening: %+v", s)
+	}
+	if !strings.Contains(a.modelHeadline().text, a.catalog[0].Name) {
+		t.Errorf("no name for the model that is loading: %q", a.modelHeadline().text)
+	}
+	if text, failed := call(t, a, "load_model", `{"id":"gemma4-31b"}`); !failed || a.switching != "" {
+		t.Errorf("started a second load: %q", text)
+	}
+	if wayInNamed(t, a, "网页对话").state == "ok" {
+		t.Error("the access card still offers the last model")
+	}
+}
+
+func TestAgentAPIRequiresAnAnswerAtTheAddressItNames(t *testing.T) {
+	for name, setup := range map[string]func(*App){
+		"port busy":      func(a *App) { a.localErr = errPortTaken.Error() },
+		"old backend":    func(a *App) { a.status.ServerVersion = "1.4.0" },
+		"previous model": func(a *App) { a.access.Llama.Alias = "previous" },
+		"unreachable":    func(a *App) { a.access.Llama = LlamaProbe{Err: "offline"} },
+		"releasing":      func(a *App) { a.releasing = true },
+	} {
+		a := fakeApp(t)
+		setup(a)
+		if s := a.agentStatus(); s.API != nil {
+			t.Errorf("%s still recommended %q", name, s.API.OpenAI)
+		}
 	}
 }
 
@@ -235,17 +296,31 @@ func TestLinksFollowTheAgentsSettings(t *testing.T) {
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte(text), 0o600)
 	}
-	if found, linked := lookForLinks(links, home); !slices.Equal(found, []string{"magpie", "claude"}) || linked != nil {
+	if found, linked, blocked := lookForLinks(links, home); !slices.Equal(found, []string{"magpie", "claude"}) || linked != nil || len(blocked) != 0 {
 		t.Errorf("%q %q", found, linked)
 	}
 	write(".claude.json", `{"projects":{"/x":{"mcpServers":{"colab-yoga":{}}}},"mcpServers":{}}`)
-	if _, linked := lookForLinks(links, home); linked != nil {
+	if _, linked, _ := lookForLinks(links, home); linked != nil {
 		t.Error("another project's server is not the user's")
 	}
-	write(".claude.json", `{"mcpServers":{"colab-yoga":{"type":"http"}}}`)
-	write(".config/magpie/providers.json", `{"providers":[{"id":"colab-yoga"}]}`)
-	if _, linked := lookForLinks(links, home); !slices.Equal(linked, []string{"magpie", "claude"}) {
+	write(".claude.json", `{"mcpServers":{"colab-yoga":{"type":"http","url":"http://127.0.0.1:3427/mcp"}}}`)
+	write(".config/magpie/providers.json", `{"providers":[{"id":"colab-yoga","chat":"http://127.0.0.1:3427/v1","responses":"http://127.0.0.1:3427/v1","anthropic":"http://127.0.0.1:3427"}]}`)
+	if _, linked, _ := lookForLinks(links, home); !slices.Equal(linked, []string{"magpie", "claude"}) {
 		t.Errorf("%q", linked)
+	}
+	write(".claude.json", `{"mcpServers":{"colab-yoga":{"type":"http","url":"https://other.invalid/mcp"}}}`)
+	write(".config/magpie/providers.json", `{"providers":[{"id":"another","name":"colab-yoga"}]}`)
+	if _, linked, blocked := lookForLinks(links, home); len(linked) != 0 || blocked["claude"] != nameTaken || len(blocked) != 1 {
+		t.Errorf("an unrelated entry was offered for removal: %q", linked)
+	}
+	write(".claude.json", "null")
+	if _, _, blocked := lookForLinks(links, home); blocked["claude"] != cannotRead {
+		t.Error("null is not an empty config")
+	}
+	write(".claude.json", `{"mcpServers":`)
+	write(".config/magpie/providers.json", `{"providers":[{"id":"colab-yoga","chat":"http://elsewhere.invalid/v1"}]}`)
+	if _, linked, blocked := lookForLinks(links, home); len(linked) != 0 || blocked["claude"] != cannotRead || blocked["magpie"] != nameTaken {
+		t.Errorf("a broken config is not an empty one: %v, %v", linked, blocked)
 	}
 }
 
@@ -285,5 +360,19 @@ func TestAgentsDialog(t *testing.T) {
 	tt.Frame()
 	if !newApp(a.paths).agentMay.Peek() {
 		t.Error("the leave given is not remembered")
+	}
+}
+
+func TestAgentPermissionStaysVisibleAtMinimumSize(t *testing.T) {
+	a := fakeApp(t)
+	a.openAgents()
+	a.agents.found, a.agents.looked = []string{"claude", "codex", "magpie"}, true
+	a.agents.err = "Codex：" + strings.Repeat("配置项无法写入", 20)
+	tt := show(t, a, 1024, 640)
+	tt.Advance(time.Second)
+	for _, label := range []string{"允许 agent 唤醒和释放", "完成"} {
+		if err := tt.Click(label); err != nil {
+			t.Errorf("%s: %v", label, err)
+		}
 	}
 }

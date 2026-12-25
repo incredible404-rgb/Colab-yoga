@@ -66,6 +66,20 @@ func TestProbeLlamaHandlesStrataHealthLoadedFlag(t *testing.T) {
 	}
 }
 
+func TestHealthAloneDoesNotMakeAnAgentEndpoint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	if p := probeLlama(srv.URL); p.OK || !strings.Contains(p.Err, "404") {
+		t.Errorf("a client could not list any model: %+v", p)
+	}
+}
+
 // The local MCP counts as up only when /health identifies it. A listening port proves
 // nothing, so a foreign HTTP listener on the same port must not turn the card green.
 func TestProbeMCPNeedsTheServiceToIdentifyItself(t *testing.T) {

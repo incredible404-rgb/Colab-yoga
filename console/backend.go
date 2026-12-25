@@ -8,7 +8,6 @@ package main
 //   - %LOCALAPPDATA%\Colab-yoga\settings.json.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -323,6 +322,7 @@ type Status struct {
 	IdleTimeoutMin float64       `json:"idle_timeout_minutes"`
 	IdleRemaining  float64       `json:"idle_remaining_seconds"`
 	LoadedIDs      []string      `json:"loaded_model_ids"`
+	LoadingID      string        `json:"loading_model_id,omitempty"`
 	IsDownloading  bool          `json:"is_downloading"`
 	IsLoading      bool          `json:"is_loading_vram"`
 	TaskProgress   float64       `json:"task_progress"`
@@ -489,35 +489,6 @@ func (b *Bridge) RunJSON(timeout time.Duration, args ...string) (map[string]any,
 	return nil, fmt.Errorf("bridge gave no JSON: %s", strings.TrimSpace(tail))
 }
 
-// Stream runs a long subcommand (wake) and hands each output line to onLine; past the limit
-// the process is killed.
-func (b *Bridge) Stream(onLine func(string), limit time.Duration, args ...string) error {
-	cmd := b.cmd(b.p.Python, args...)
-	pr, pw := io.Pipe()
-	cmd.Stdout, cmd.Stderr = pw, pw
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait(); pw.Close() }()
-	timer := time.AfterFunc(limit, func() { _ = cmd.Process.Kill() })
-	defer timer.Stop()
-	sc := bufio.NewScanner(pr)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		if l := strings.TrimSpace(sc.Text()); l != "" {
-			onLine(l)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return err
-	}
-	if err := <-waited; err != nil {
-		return fmt.Errorf("bridge exited: %w", err)
-	}
-	return nil
-}
-
 // SpawnKeeper starts the detached heartbeat; it outlives this process.
 func (b *Bridge) SpawnKeeper() error {
 	py := b.p.PythonW
@@ -681,6 +652,7 @@ func (l Ledger) MeasuredRate() (rate float64, steps int, ok bool) {
 // ─── Access probes (what the user actually chats through) ─────────────────────
 
 type LlamaProbe struct {
+	Base       string // the route actually checked, which may be the optional Tailscale address
 	OK         bool
 	Alias      string
 	NCtx       int
@@ -724,6 +696,7 @@ func readMCPStart(m map[string]any, err error) mcpStart {
 type Access struct {
 	At      time.Time
 	Llama   LlamaProbe
+	Tail    LlamaProbe
 	Magpie  MagpieProbe
 	MCPUp   bool
 	MCPName string // the name the local MCP's /health reports, when it answers
@@ -792,8 +765,8 @@ func getJSON(u string, v any) error {
 }
 
 func probeLlama(base string) LlamaProbe {
-	var p LlamaProbe
 	base = strings.TrimRight(base, "/")
+	p := LlamaProbe{Base: base}
 	if base == "" {
 		p.Err = "未配置"
 		return p
@@ -807,7 +780,6 @@ func probeLlama(base string) LlamaProbe {
 		p.Err = "模型未加载"
 		return p
 	}
-	p.OK = true
 	// The model and the slots are independent round trips over the tailnet: ask both at
 	// once, so a probe costs one round trip after /health rather than two.
 	var models struct {
@@ -827,9 +799,15 @@ func probeLlama(base string) LlamaProbe {
 	go func() { defer wg.Done(); modelsErr = getJSON(base+"/v1/models", &models) }()
 	go func() { defer wg.Done(); slotsErr = getJSON(base+"/slots", &slots) }()
 	wg.Wait()
-	if modelsErr == nil && len(models.Data) > 0 {
-		p.Alias, p.NCtx = models.Data[0].ID, models.Data[0].Meta.NCtx
+	if modelsErr != nil {
+		p.Err = "/v1/models: " + shortErr(modelsErr)
+		return p
 	}
+	if len(models.Data) == 0 || strings.TrimSpace(models.Data[0].ID) == "" {
+		p.Err = "/v1/models 没有返回模型名"
+		return p
+	}
+	p.OK, p.Alias, p.NCtx = true, models.Data[0].ID, models.Data[0].Meta.NCtx
 	if slotsErr == nil {
 		p.SlotsTotal = len(slots)
 		for _, s := range slots {
@@ -994,16 +972,20 @@ func magpieExe() string {
 // probeAccess checks each way in. The checks do not depend on one another (the tailnet
 // probe, the Magpie gateway CLI, the local MCP port), so they run together and a probe
 // takes as long as the slowest rather than their sum.
-func probeAccess(model, mcpURL string, ours ...string) Access {
+func probeAccess(model, mcpURL, local, ts string) Access {
 	a := Access{At: time.Now()}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); a.Llama = probeLlama(model) }()
+	if ts != "" && ts != model && ts != local {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.Tail = probeLlama(ts) }()
+	}
 	go func() {
 		defer wg.Done()
 		a.MCPUp, a.MCPName, a.MCPErr = probeMCP(mcpURL)
 	}()
-	a.Magpie = findMagpie(ours...)
+	a.Magpie = findMagpie(local, ts)
 	if !a.Magpie.Installed {
 		a.Magpie.Installed = magpieExe() != ""
 	}

@@ -92,6 +92,22 @@ func TestHoldingAMachineAndGoingBack(t *testing.T) {
 	}
 }
 
+func TestIdleCountdownWaitsForTheServerToConfirmThePolicy(t *testing.T) {
+	a := fakeApp(t)
+	a.keep.Machines[a.machine()] = keepChoice{Mode: keepIdle, Minutes: 60}
+	text, f := a.keepLine()
+	if !strings.Contains(text, "待同步") || f >= 0 || !strings.Contains(a.trayState().text, "待同步") {
+		t.Errorf("the old half-hour clock was shown for the new hour: %q %s", text, a.trayState().text)
+	}
+	if s := a.agentStatus(); s.Machine.IdleLeft != 0 || s.settled() {
+		t.Errorf("agent was told the old countdown applied: %+v", s.Machine)
+	}
+	a.status.IdleTimeoutMin, a.status.IdleRemaining = 60, 3500
+	if text, f = a.keepLine(); strings.Contains(text, "待同步") || f <= 0 || !a.agentStatus().settled() || a.agentStatus().Machine.IdleLeft <= 3400 {
+		t.Errorf("the new policy never took effect: %s", text)
+	}
+}
+
 func TestTheLastOfTwoQuickChoicesStands(t *testing.T) {
 	a := fakeApp(t)
 	me := a.machine()
@@ -202,6 +218,18 @@ func TestLeavingAsksWhileItBills(t *testing.T) {
 	a.quit()
 	if !a.left {
 		t.Error("with nothing billing there is nothing to ask")
+	}
+}
+
+func TestLeavingDuringAllocationExplainsThePendingCharge(t *testing.T) {
+	a := fakeApp(t)
+	stateWaking(a)
+	tt := show(t, a, 1100, 800)
+	a.quit()
+	tt.Frame()
+	tt.Advance(time.Second)
+	if a.left || !hasTextPart(tt, "分到机器后") {
+		t.Error("a detached wake could start billing after a silent exit")
 	}
 }
 

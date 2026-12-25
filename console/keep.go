@@ -48,6 +48,14 @@ type keepChoice struct {
 
 func (c keepChoice) known() bool { return c.Mode != "" }
 
+// The VM watches only idle time. The keeper handles deadlines and holds.
+func (c keepChoice) vmMinutes() int {
+	if c.Mode == keepIdle {
+		return c.Minutes
+	}
+	return 0
+}
+
 type keepBook struct {
 	Machines map[string]keepChoice
 	Next     keepChoice // for the machine to come
@@ -121,6 +129,14 @@ func (a *App) kept() keepChoice {
 	return idle
 }
 
+// A local save survives a dropped connection. Until the VM agrees, its
+// countdown belongs to the old choice. The keeper retries delivery.
+func (a *App) keepPending() bool {
+	endpoint := a.machine()
+	c := a.keep.Machines[endpoint]
+	return endpoint != "" && c.known() && (a.keepBusy || !a.reporting() || a.status.IdleTimeoutMin != float64(c.vmMinutes()))
+}
+
 // setKeep has the bridge write the choice down. The server is told at once as well: the
 // keeper would, within half a minute.
 func (a *App) setKeep(c keepChoice) {
@@ -130,10 +146,9 @@ func (a *App) setKeep(c keepChoice) {
 		return
 	}
 	args := []string{"keep", c.Mode, "--endpoint=" + endpoint}
-	minutes, said := 0, ""
+	minutes, said := c.vmMinutes(), ""
 	switch c.Mode {
 	case keepIdle:
-		minutes = c.Minutes
 		a.idleMin = c.Minutes
 		_ = a.set.Set(map[string]any{"idleTimeoutMinutes": c.Minutes})
 		args = append(args, "--minutes="+strconv.Itoa(c.Minutes))
@@ -213,6 +228,9 @@ func (a *App) keepDone(order keepOrder, st *Status, why string) {
 	a.keep = readKeep(a.paths.Keep)
 	if why != "" {
 		a.notify("没设成留多久", why)
+	} else if a.keepPending() {
+		a.flash("已在本机保存，释放设置待同步。云端可能仍按原设置释放。")
+		a.requestStatus()
 	} else {
 		a.flash(order.who + "：" + order.said)
 	}
@@ -285,6 +303,14 @@ func (a *App) keepCard() {
 
 // keepText is the choice in a sentence.
 func (a *App) keepText() string {
+	text := a.keepChoiceText()
+	if a.keepPending() {
+		return text + " · 待同步，云端可能仍按原设置释放"
+	}
+	return text
+}
+
+func (a *App) keepChoiceText() string {
 	c, now := a.kept(), a.now()
 	switch c.Mode {
 	case keepUntil:
@@ -390,6 +416,9 @@ func (a *App) keepLine() (string, float64) {
 	if a.machine() == "" {
 		return "唤醒后：" + a.keepText(), -1
 	}
+	if a.keepPending() {
+		return a.keepText(), -1
+	}
 	switch c.Mode {
 	case keepUntil:
 		left := max(0, c.Until.Sub(now))
@@ -484,14 +513,23 @@ func (a *App) reminderBar() {
 
 // quit leaves the console, asking first when a machine goes on billing.
 func (a *App) quit() {
-	if a.grab != nil && !a.grab.stopping {
+	if a.releasing {
+		a.leaveAfterRelease = true
+		a.flash("确认释放成功后会退出")
+		return
+	}
+	if a.grab != nil {
+		if a.grab.stopping {
+			a.stopGrabAndLeave()
+			return
+		}
 		if a.live {
 			a.showWindow()
 		}
 		a.askQuitGrab.Set(true)
 		return
 	}
-	if a.acct.Active > 0 {
+	if a.acct.Active > 0 || a.waking {
 		if a.live {
 			a.showWindow()
 		}
@@ -525,7 +563,7 @@ func (a *App) quitDialog() {
 	}), "继续抢的话，抢到就开始计费，到时会自动打开 Colab-yoga 告诉你。再打开时也能接着看进度。",
 		ui.AlertButton{Label: "取消"},
 		ui.AlertButton{Label: "继续抢，只退出", OnClick: a.on(a.leave)},
-		ui.AlertButton{Label: "停止抢并退出", OnClick: a.on(func() { a.stopGrab(); a.leave() })})
+		ui.AlertButton{Label: "停止抢并退出", OnClick: a.on(a.stopGrabAndLeave)})
 	release := a.on(func() { a.leaveAfterRelease = true; a.release() })
 	stays := func() string {
 		cost := ""
@@ -540,7 +578,15 @@ func (a *App) quitDialog() {
 		ui.AlertButton{Label: "留着，只退出", OnClick: a.on(a.leave)},
 		ui.AlertButton{Label: "释放并退出", OnClick: release})
 	// Releasing takes every machine of the account: one kept on purpose, or a notebook in the browser.
-	ui.AlertDialog(a.askQuitAll, "还有 Colab 实例在运行，确定退出？", a.follow(func() string {
+	ui.AlertDialog(a.askQuitAll, a.follow(func() string {
+		if a.waking && a.acct.Active == 0 {
+			return "正在申请 " + a.wakeGPU + "，确定退出？"
+		}
+		return "还有 Colab 实例在运行，确定退出？"
+	}), a.follow(func() string {
+		if a.waking && a.acct.Active == 0 {
+			return "退出后仍会继续申请，分到机器后就开始计费。选择全部释放会等申请结束，再释放账号下的全部实例。"
+		}
 		return stays() + fmt.Sprintf("释放会停掉账号下全部 %d 台实例，包括在浏览器里打开的。", a.acct.Active)
 	}),
 		ui.AlertButton{Label: "取消"},

@@ -696,6 +696,38 @@ func TestCatalogReloadsWhenTheFileChangesAndEmptiesWhenItGoes(t *testing.T) {
 	}
 }
 
+func TestAgentsSeeAnExportWithoutWaitingForAnAccessProbe(t *testing.T) {
+	a := fakeApp(t)
+	path, before := a.paths.Runners[0], a.catalogSHA
+	write := func(data string) {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"new":{"engine":"strata","alias":"New","code":"` + fakeSecret + `"}}`)
+	text, failed := call(t, a, "list_models", "{}")
+	if failed || !strings.Contains(text, `"engine":"strata"`) || !strings.Contains(text, `"id":"new"`) ||
+		strings.Contains(text, fakeSecret) || a.catalogSHA == before || len(a.catalog) != 1 {
+		t.Fatalf("the tray is still offering the old list: %s", text)
+	}
+	good := a.catalogSHA
+	a.status.RunnersSHA = "other"
+	for _, broken := range []string{`{"old":{"alias":"Old"}`, `{"part":{},"rest":`, `{}{}`} {
+		write(broken)
+		text, failed = call(t, a, "list_models", "{}")
+		if !failed || a.catalogSHA != good || a.listBehind() || a.modelByID("new") == nil || strings.Contains(text, fakeSecret) {
+			t.Fatalf("broken export was accepted or uploaded: %q, %q", broken, text)
+		}
+		if _, failed = call(t, a, "load_model", `{"id":"new"}`); !failed || a.switching != "" {
+			t.Fatal("started a switch with an unreadable list")
+		}
+	}
+	write(`{"fixed":{"engine":"llamacpp","alias":"Fixed"}}`)
+	if text, failed = call(t, a, "list_models", "{}"); failed || !strings.Contains(text, `"id":"fixed"`) || !a.listBehind() {
+		t.Errorf("the repaired export was not picked up: %q", text)
+	}
+}
+
 func TestServedModelTrustsTheAliasOverAnIdTheServerGuessed(t *testing.T) {
 	a := fakeApp(t)
 	// An older server reported the first known model for an alias it did not know.

@@ -81,6 +81,18 @@ class StopAllTests(unittest.TestCase):
         self.assertIn("还有 1 台", answer["message"])
         self.assertIn("10.05 CU/小时", answer["message"])
 
+    def test_only_confirmed_zero_can_retire_control_and_the_session(self) -> None:
+        cb.save_server_token("test-token")
+        self.refusals["vm1"] = 2
+        self.assertEqual(self.stop()["active_assignments"], 1)
+        self.assertEqual((self.removed, cb.load_server_token()), ([], "test-token"))
+        with mock.patch.object(cb.state.client, "get_consumption_user_info", side_effect=OSError("offline")):
+            self.assertFalse(self.stop()["ok"])
+        self.assertEqual((self.removed, cb.load_server_token()), ([], "test-token"))
+        self.assertEqual(self.stop()["active_assignments"], 0)
+        self.assertEqual(self.removed, ["vm1"])
+        self.assertFalse(cb.load_server_token())
+
     def test_one_that_hangs_does_not_hold_up_another(self) -> None:
         self.live = ["vm1", "vm2"]
         other = threading.Event()

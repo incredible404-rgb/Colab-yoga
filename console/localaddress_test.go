@@ -71,6 +71,24 @@ func TestTheLocalAddressIsKept(t *testing.T) {
 	}
 }
 
+func TestPortConflictIsVisibleBeforeRentingAGPU(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	a.tsURL.Set("")
+	a.localErr = errPortTaken.Error()
+	for _, name := range []string{"网页对话", "OpenAI 兼容 API"} {
+		row := wayInNamed(t, a, name)
+		last := row.actions[len(row.actions)-1]
+		if row.state != "down" || last.off == nil || last.off() != a.localErr {
+			t.Errorf("%s: offered another program's address before wake", name)
+		}
+	}
+	a.localErr = ""
+	if w := wayInNamed(t, a, "OpenAI 兼容 API"); w.state != "idle" || w.actions[0].off != nil && w.actions[0].off() != "" {
+		t.Error("cannot configure an agent after the port came back")
+	}
+}
+
 // An agent's MCP request reaches the console through the process, and nobody else's does.
 func TestAgentsReachTheConsoleThroughTheProcess(t *testing.T) {
 	a := fakeApp(t)
@@ -90,11 +108,17 @@ func TestAgentsReachTheConsoleThroughTheProcess(t *testing.T) {
 	if code, m := post(base + mcpPath); code != 503 || !strings.Contains(m, "没有开着") {
 		t.Errorf("no console: %d %s", code, m)
 	}
+	if checkAgentMCP(base) == "" {
+		t.Fatal("MCP passed without a console")
+	}
 	if err := a.openDoor(); err != nil {
 		t.Fatal(err)
 	}
 	if code, m := post(base + mcpPath); code != 200 || !strings.Contains(m, `"result"`) {
 		t.Errorf("%d %s", code, m)
+	}
+	if issue := checkAgentMCP(base); issue != "" {
+		t.Fatal(issue)
 	}
 	d, _ := readDoor(a.paths)
 	if code, _ := post("http://127.0.0.1:" + strconv.Itoa(d.Port)); code != 403 {

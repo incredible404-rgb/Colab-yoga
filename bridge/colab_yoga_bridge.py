@@ -458,17 +458,17 @@ def cmd_auth_logout():
 
 
 def _safe_sync_sessions(with_status: bool = False):
-    """(sessions, assignments[, ok]). On repeated failure falls back to cached sessions with
-    an empty assignment list, which is NOT the same as "no runtime": callers that would
-    allocate or release on that basis must ask with_status=True and check ok."""
+    """An outage is never an empty account. Long-running callers can handle a failed
+    round themselves; a one-shot read without the third result must report the error."""
     for attempt in range(3):
         try:
             sessions, assignments = state.sync_sessions()
             return (sessions, assignments, True) if with_status else (sessions, assignments)
         except Exception:
             if attempt == 2:
-                cached = {s.name: s for s in state.store.list()}
-                return (cached, [], False) if with_status else (cached, [])
+                if not with_status:
+                    raise
+                return {}, [], False
             time.sleep(1.2)
 
 
@@ -515,7 +515,10 @@ def cmd_auth_status():
         if not sync_ok:
             raise synced
         local_sessions, assignments = synced
-        name_by_ep = {s.endpoint: s.name for s in local_sessions.values()}
+        live = _live_sessions(local_sessions, {a.endpoint for a in assignments})
+        if live:  # keep, wake, discover and the gateway all use this machine
+            assignments = sorted(assignments, key=lambda a: a.endpoint != live[0].endpoint)
+        name_by_ep = {s.endpoint: s.name for s in reversed(live)}
         sess_list = []
         for a in assignments:
             sess_list.append({
@@ -603,7 +606,19 @@ def _stop_cli_keepers() -> None:
 
 
 def cmd_stop_all():
-    cmd_grab_stop()  # it would only get the next machine
+    # A launching worker publishes its id just before taking the runtime lock.
+    # Never report zero while an outstanding assignment can still arrive.
+    folder = _colab_yoga_config_dir()
+    with books.locked(folder, 0, name="launch.lock") as launch:
+        if launch:
+            stopping = cmd_grab_stop()["running"]
+            with books.locked(folder, GRAB_REQUEST_S + 10 if stopping else 0, name="runtime.lock") as held:
+                if held and (stopping or not grab_status()["alive"]):
+                    return _stop_all()
+    print(json.dumps({"ok": False, "error": "正在唤醒或释放，尚未确认停止计费。请等当前操作结束后重试。"}))
+
+
+def _stop_all():
     # Before the first request: whoever sees the machine gone from here on finds out why.
     _note(books.claim, "released", time.time(), wait=0.5)
     try:
@@ -619,18 +634,18 @@ def cmd_stop_all():
         local_sessions, assignments = state.sync_sessions()
         sessions = list(local_sessions.values())
         stopped_count = _release_all([s.endpoint for s in sessions] + [a.endpoint for a in assignments])
-        for s in sessions:
-            state.store.remove(s.name)
-
-        stop_keeper()
-        guard_remove()
-        clear_server_token()
-        _stop_cli_keepers()
-
         asked = time.time()
         info = state.client.get_consumption_user_info()
         ledger_record(info.paid_compute_units_balance, info.assignments_count, info.consumption_rate_hourly, now=asked)
-        if int(info.assignments_count) <= 0:  # another manager may still have one
+        if int(info.assignments_count) == 0:
+            # A partial release or a lost answer must leave the owner able to reach the
+            # runtime, keep it on its idle policy and try the release again.
+            for s in sessions:
+                state.store.remove(s.name)
+            stop_keeper()
+            guard_remove()
+            clear_server_token()
+            _stop_cli_keepers()
             stop_local_mcp()
         print(json.dumps({
             "ok": True,
@@ -683,7 +698,9 @@ SINGLE_SHAPE_GPUS = ("G4", "H100", "L4")
 
 def _resolve_gpu_accel(gpu_type: str) -> Accelerator:
     name = (gpu_type or "").strip().upper()
-    return Accelerator(name if name in GPU_TYPES else "G4")
+    if name not in GPU_TYPES:
+        raise ValueError("GPU 型号须为 " + "、".join(GPU_TYPES))
+    return Accelerator(name)
 
 
 def _new_uuid():
@@ -827,14 +844,17 @@ def grab_status() -> dict:
     return st
 
 
-def cmd_grab_start(gpu: str, load: str = "") -> dict:
-    """Start a grab, or say which one runs."""
+def cmd_grab_start(gpu: str, load: str = "", *, expect_endpoint: str | None = None) -> dict:
+    """One detached worker for the console's wake, redeploy or repeated request."""
+    kind = _worker_kind(expect_endpoint)
     os.makedirs(_colab_yoga_config_dir(), exist_ok=True)
-    with books.locked(_colab_yoga_config_dir(), 10.0) as held:  # two at once would be two machines
+    with books.locked(_colab_yoga_config_dir(), 10.0, name="launch.lock") as held:
         if not held:
             return {"ok": False, "error": "另一个操作还没结束，稍后再试"}
         st = grab_status()
         if st["alive"]:
+            if st.get("kind", "grab") != kind:
+                return {"ok": False, "error": "已有后台任务，正在同步进度。"}
             return {"ok": True, "already": True, "id": st["id"], "gpu": st.get("gpu")}
         run = _new_uuid().hex
         for name in ("json", "log", "stop"):
@@ -847,51 +867,62 @@ def cmd_grab_start(gpu: str, load: str = "") -> dict:
         py = _keeper_python()
         bundled = os.path.abspath(py).startswith(os.path.join(install_dir, "runtime") + os.sep)
         cmd = [py] + (["-s"] if bundled else []) + ["-X", "utf8", bridge, "grab_run", "--gpu", gpu, "--id", run]
+        if expect_endpoint is not None:
+            cmd.append("--expect-endpoint=" + expect_endpoint)
         if load:
             cmd += ["--load", load]
         if not _spawn_detached(cmd, cwd=install_dir, env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")):
-            return {"ok": False, "error": "抢机进程没有启动"}
+            return {"ok": False, "error": "后台任务没有启动"}
         for _ in range(150):
             time.sleep(0.1)
             if grab_status().get("id") == run:
                 return {"ok": True, "id": run, "gpu": gpu}
-    return {"ok": False, "error": "抢机进程没有启动"}
+    return {"ok": False, "error": "未收到后台任务的启动确认，请检查账号状态。"}
 
 
 def cmd_grab_stop() -> dict:
     """Ask the grab that runs to stop. It ends once Colab has answered the request in flight."""
     st = grab_status()
-    if not st["alive"]:
+    if not st["alive"] or st.get("kind", "grab") != "grab":
         return {"ok": True, "running": False}
     with open(_grab_path("stop"), "w", encoding="ascii") as f:
         f.write(st["id"])
     return {"ok": True, "running": True, "id": st["id"]}
 
 
-def _cancel_from_file(run: str) -> threading.Event:
-    """Set once grab.stop names this grab."""
-    cancel = threading.Event()
+class _GrabStop(threading.Event):
+    """Check the file at the actual decision to keep a new assignment, even if the
+    stop arrived less than a polling interval before Colab answered."""
 
-    def look():
-        while not cancel.is_set():
+    def __init__(self, run: str):
+        super().__init__()
+        self.run = run
+
+    def is_set(self) -> bool:
+        if not super().is_set():
             try:
                 with open(_grab_path("stop"), "r", encoding="ascii") as f:
-                    if f.read().strip() == run:
-                        cancel.set()
-                        return
-            except (OSError, ValueError):
-                pass
-            time.sleep(0.5)
+                    if f.read().strip() == self.run:
+                        self.set()
+            except FileNotFoundError:
+                return False
+        return super().is_set()
 
-    threading.Thread(target=look, daemon=True).start()
-    return cancel
+    def wait(self, timeout=None):
+        end = time.monotonic() + timeout if timeout is not None else float("inf")
+        while not self.is_set():
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            super().wait(min(0.5, left))
+        return True
 
 
 class _GrabLog:
     """stdout of a grab of its own: grab.log, and told(line) for each line."""
 
     def __init__(self, path: str, told):
-        self._f, self._told, self._part, self._lock = open(path, "a", encoding="utf-8", newline="\n"), told, "", threading.Lock()
+        self._f, self._told, self._part, self._lock = open(path, "w", encoding="utf-8", newline="\n"), told, "", threading.Lock()
 
     def write(self, text):
         with self._lock:
@@ -906,13 +937,22 @@ class _GrabLog:
     def flush(self):
         pass
 
+    def close(self):
+        self._f.close()
 
-def cmd_grab_run(gpu: str, run: str, load: str = "") -> int:
+
+def _worker_kind(expect_endpoint: str | None) -> str:
+    if expect_endpoint is None:
+        return "grab"
+    return "redeploy" if expect_endpoint else "wake"
+
+
+def cmd_grab_run(gpu: str, run: str, load: str = "", *, expect_endpoint: str | None = None) -> int:
     """The process grab_start starts. Billing begins when a machine comes, so the console is opened
     then, in the tray, for it to be said; and at the end, unless it was stopped as asked."""
-    st = {"id": run, "pid": os.getpid(), "started": time.time(), "gpu": gpu}
-    json_file.replace(_grab_path("json"), st)
-    cancel, said = _cancel_from_file(run), []
+    st = {"id": run, "kind": _worker_kind(expect_endpoint), "pid": os.getpid(), "started": time.time(), "gpu": gpu}
+    cancel = _GrabStop(run) if expect_endpoint is None else None
+    said = []
 
     def told(line: str) -> None:
         if line.startswith("WAKE_MACHINE:"):
@@ -921,17 +961,19 @@ def cmd_grab_run(gpu: str, run: str, load: str = "") -> int:
             said.append(line)
 
     out, was = _GrabLog(_grab_path("log"), told), (sys.stdout, sys.stderr)
-    sys.stdout = sys.stderr = out
     code = 1
     try:
-        code = 0 if cmd_wake(gpu, grab=cancel, load=load) else 1
+        json_file.replace(_grab_path("json"), st)
+        sys.stdout = sys.stderr = out
+        code = 0 if cmd_wake(gpu, grab=cancel, load=load, expect_endpoint=expect_endpoint) else 1
     except BaseException as e:
-        print(f"WAKE_ERROR: 抢机进程出错了（{type(e).__name__}）", flush=True)
+        print(f"WAKE_ERROR: 后台任务出错了（{type(e).__name__}）", flush=True)
         raise
     finally:
         sys.stdout, sys.stderr = was
+        out.close()
         json_file.replace(_grab_path("json"), dict(st, ended=time.time(), exit=code))
-        if said and not cancel.is_set():
+        if said and said[-1].removeprefix("WAKE_ERROR:").strip() != "已停止抢机器":
             _open_console_in_tray()
     return code
 
@@ -1100,6 +1142,22 @@ def _upload(contents, remote: str, path: str = "", text: str = None) -> None:
                 pass
 
 
+def _send_runners(contents, path: str) -> str:
+    """The Contents API reopens a path. Give it the complete export whose digest we report,
+    even if the model manager is writing the next export while the upload is in flight."""
+    import hashlib
+    with open(path, "rb") as f:
+        data = f.read()
+    if not isinstance(json.loads(data), dict):
+        raise ValueError("Invalid model list")
+    with tempfile.TemporaryDirectory(prefix="colab-yoga-list-") as folder:
+        snapshot = os.path.join(folder, "colab_kernel_runners.json")
+        with open(snapshot, "wb") as f:
+            f.write(data)
+        _upload(contents, "content/colab_kernel_runners.json", snapshot)
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
 def _deploy_files(contents, server_py: str, token: str, choice, load: str) -> bool:
     """Everything the server reads as it starts, uploaded side by side, and the token once that is
     there, beside the one in use (_BOOT_CODE puts it in place). Without the server's code or the
@@ -1108,7 +1166,7 @@ def _deploy_files(contents, server_py: str, token: str, choice, load: str) -> bo
     jobs = {"server": partial(_upload, contents, "content/colab_yoga_server.py", server_py)}
     runners = resolve_runners_path()
     if runners and os.path.isfile(runners):
-        jobs["runners"] = partial(_upload, contents, "content/colab_kernel_runners.json", runners)
+        jobs["runners"] = partial(_send_runners, contents, runners)
     if choice:
         # Without it a server started anew counts by its own default until somebody tells it.
         jobs["idle"] = partial(_upload, contents, "content/colab_yoga_idle", text=str(int(keep_policy.vm_minutes(choice))))
@@ -1211,10 +1269,8 @@ def _release_fresh_session(session: SessionState, stopped: bool = False) -> str:
                 continue
             print(f"WAKE_LOG: ⚠️ 释放新实例失败（{type(e).__name__}），请在 Colab 页面或点「释放」确认它已停。", flush=True)
             left = "。刚分到的那台没能退回，还在计费，请点「释放」"
-    try:
+    if not left:
         state.prune_session(session.name)
-    except Exception:
-        pass
     return left
 
 
@@ -1248,23 +1304,21 @@ def _after_failed_deploy(fresh) -> str:
 
 def cmd_wake(*args, **kwargs) -> bool:
     """_wake, marked as under way: it restarts the server itself, so the keeper leaves that be."""
-    mark = _wake_mark_path()
-    try:
-        with open(mark, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid()}, f)
-    except OSError:
-        pass
-    try:
-        return _wake(*args, **kwargs)
-    finally:
+    with books.locked(_colab_yoga_config_dir(), 0, name="runtime.lock") as held:
+        if not held:
+            print("WAKE_ERROR: 正在唤醒或释放，请等待当前操作结束。", flush=True)
+            return False
+        mark = _wake_mark_path()
+        json_file.replace(mark, {"pid": os.getpid(), "started": time.time()})
         try:
-            os.remove(mark)
-        except OSError:
-            pass
+            return _wake(*args, **kwargs)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(mark)
 
 
 def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None,
-             grab: threading.Event = None, load: str = "") -> bool:
+          grab: threading.Event = None, load: str = "", expect_endpoint: str | None = None) -> bool:
     """
     Wake/reuse Colab GPU VM, upload colab_yoga_server.py & runners, execute vm_boot.py.
     Returns True only when the server printed its WAKE_URL. An instance allocated by this
@@ -1300,11 +1354,18 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             return False
         ep_map = {a.endpoint: a for a in assignments}
 
-        named = [local_sessions.get(session_name)]
-        live = [s for s in named if s] + list(local_sessions.values())
-        target_session = next((s for s in live if s.endpoint in ep_map), None)
-        if target_session is None and not assignments:
-            target_session = next((s for s in live), None)
+        requested_accel = _resolve_gpu_accel(gpu_type)
+        live = _live_sessions(local_sessions, ep_map)
+        target_session = live[0] if live else None
+        if expect_endpoint is not None:
+            # A click to repair an existing runtime is never permission to rent another,
+            # or to replace one that came up since the account was last read.
+            actual = target_session.endpoint if target_session else next(iter(ep_map), "")
+            if (actual != expect_endpoint or actual and
+                    (ep_map[actual].accelerator.value != requested_accel.value
+                     or target_session and target_session.accelerator != requested_accel.value)):
+                print("WAKE_ERROR: 账号下的实例已变化，未申请或替换机器。请刷新账号状态后重试。", flush=True)
+                return False
         if target_session:
             session_name = target_session.name
 
@@ -1322,18 +1383,16 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             )
             state.store.add(target_session)
 
-        requested_accel = _resolve_gpu_accel(gpu_type)
         if target_session:
             cur_acc = (target_session.accelerator or "").strip().upper()
             if cur_acc != requested_accel.value.upper():
-                if grab is not None and target_session.endpoint in ep_map:
+                if grab is not None:
                     print(f"WAKE_ERROR: 账号下还有一台 {cur_acc or 'CPU'} 在计费。抢机器不会先放掉它；"
                           f"确定要换成 {requested_accel.value}，先点「释放」再抢。", flush=True)
                     return False
-                if target_session.endpoint in ep_map:
-                    proxy = ep_map[target_session.endpoint].runtime_proxy_info
-                    target_session.token, target_session.url = proxy.token, proxy.url
-                if target_session.endpoint in ep_map and _to_be_kept(target_session):
+                proxy = ep_map[target_session.endpoint].runtime_proxy_info
+                target_session.token, target_session.url = proxy.token, proxy.url
+                if _to_be_kept(target_session):
                     print(f"WAKE_ERROR: 账号下的 {cur_acc or 'CPU'} 设了要留着，不会为换成 {requested_accel.value} 释放它；"
                           "确定不要了，先点「释放」。", flush=True)
                     return False
@@ -1341,15 +1400,9 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                     f"WAKE_LOG: 🔄 当前已分配实例型号为 [{cur_acc or 'CPU'}]，正在释放并切换为您选择的 [{requested_accel.value}]...",
                     flush=True,
                 )
-                try:
-                    state.client.unassign(target_session.endpoint)
-                    _note(books.claim, "released", time.time(), target_session.endpoint, released=True)
-                except Exception:
-                    pass
-                state.prune_session(target_session.name)
-                target_session = None
-            elif target_session.endpoint not in ep_map:
-                print("WAKE_LOG: ⚠️ 旧实例已不在账号的分配列表里（已被回收），正在重新分配新实例...", flush=True)
+                if not _release(target_session.endpoint):
+                    print("WAKE_ERROR: 还不能确认原实例已释放，未申请新机器。请检查账号下的实例后重试。", flush=True)
+                    return False
                 state.prune_session(target_session.name)
                 target_session = None
             else:
@@ -1674,7 +1727,8 @@ def _wake_mark_path() -> str:
 def _waking() -> bool:
     try:
         with open(_wake_mark_path(), "r", encoding="utf-8") as f:
-            return _pid_alive(int(json.load(f).get("pid") or 0))
+            mark = json.load(f)
+            return _still(int(mark.get("pid") or 0), mark.get("started"))
     except Exception:
         return False
 
@@ -2971,14 +3025,10 @@ def cmd_push_runners() -> dict:
     """Put this PC's model list on the running instance, whose copy dates from the wake. The
     server reads it at every load, so nothing is restarted. "state": sent, or idle without an
     instance."""
-    import hashlib
-
     path = resolve_runners_path()
     if not os.path.isfile(path):
         return {"ok": False, "error": "本机还没有模型清单。"}
     try:
-        with open(path, "rb") as f:
-            sha = hashlib.sha256(f.read()).hexdigest()[:16]
         sessions, assignments, synced = _safe_sync_sessions(with_status=True)
         if not synced:
             return {"ok": False, "error": "现在查不到 Colab 实例。"}
@@ -2990,7 +3040,9 @@ def cmd_push_runners() -> dict:
         proxy = by_endpoint[session.endpoint].runtime_proxy_info
         session.token, session.url, session.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
         state.store.add(session)
-        _contents(session).upload(path, "content/colab_kernel_runners.json")
+        sha = _send_runners(_contents(session), path)
+    except ValueError:
+        return {"ok": False, "error": "模型清单不完整，重新导出后再试。"}
     except AuthUnavailableError:
         return {"ok": False, "error": "现在连不上 Google 账号。"}
     except Exception as e:
@@ -3038,7 +3090,8 @@ def main(argv=None):
     p_code.add_argument("code", type=str)
 
     p_wake = sub.add_parser("wake")
-    p_wake.add_argument("--gpu", type=str, default="G4")
+    p_wake.add_argument("--gpu", type=str.upper, choices=GPU_TYPES, default="G4")
+    p_wake.add_argument("--expect-endpoint", help="Deploy only to this runtime; an empty value requires no assignment")
     p_wake.add_argument(
         "--server-py",
         type=str,
@@ -3064,10 +3117,14 @@ def main(argv=None):
              "ignored for an instance that was already there",
     )
 
-    for name, what in (("grab_start", "Grab a GPU in a process of its own, which the console shows, and return"), ("grab_run", "That process")):
+    for name, what in (("grab_start", "Keep asking for a GPU in the background"),
+                       ("wake_start", "Wake or redeploy once in the background"),
+                       ("grab_run", "Run the background worker")):
         p_grab = sub.add_parser(name, help=what)
-        p_grab.add_argument("--gpu", default="G4")
+        p_grab.add_argument("--gpu", type=str.upper, choices=GPU_TYPES, default="G4")
         p_grab.add_argument("--load", metavar="SLUG", default="", help="As wake's")
+        if name != "grab_start":
+            p_grab.add_argument("--expect-endpoint", required=name == "wake_start", help="As wake's")
         if name == "grab_run":
             p_grab.add_argument("--id", required=True)
     sub.add_parser("grab_stop", help="Have it stop; a machine that comes at the last moment goes back")
@@ -3113,8 +3170,10 @@ def main(argv=None):
         # Only wake reports failure through its exit code; the JSON commands always exit 0
         # and carry ok/error in their output, which is what the console parses.
         kw = {"server_py_path": args.server_py, "app_py_path": args.app_py, "load": args.load.strip()}
+        if args.expect_endpoint is not None:
+            kw["expect_endpoint"] = args.expect_endpoint
         if grab_status()["alive"]:
-            print("WAKE_ERROR: 正在后台抢机器。先停止它（grab_stop），再唤醒", flush=True)
+            print("WAKE_ERROR: 正在后台抢机器或部署，请先等它结束。", flush=True)
             return 1
         if args.grab:
             kw["grab"] = threading.Event()
@@ -3122,8 +3181,10 @@ def main(argv=None):
         return 0 if cmd_wake(args.gpu, **kw) else 1
     elif args.cmd == "grab_start":
         print(json.dumps(cmd_grab_start(args.gpu, args.load.strip()), ensure_ascii=False), flush=True)
+    elif args.cmd == "wake_start":
+        print(json.dumps(cmd_grab_start(args.gpu, args.load.strip(), expect_endpoint=args.expect_endpoint), ensure_ascii=False), flush=True)
     elif args.cmd == "grab_run":
-        return cmd_grab_run(args.gpu, args.id, args.load.strip())
+        return cmd_grab_run(args.gpu, args.id, args.load.strip(), expect_endpoint=args.expect_endpoint)
     elif args.cmd == "grab_stop":
         print(json.dumps(cmd_grab_stop(), ensure_ascii=False), flush=True)
     elif args.cmd == "grab_status":

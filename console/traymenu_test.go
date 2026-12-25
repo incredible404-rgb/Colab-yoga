@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/egoist/mygo"
+	"strings"
 	"testing"
 	"time"
 )
@@ -23,6 +24,7 @@ func TestTrayStatusAndReleaseChoices(t *testing.T) {
 		t.Fatal(got)
 	}
 	a.keep.Machines[a.machine()] = keepChoice{Mode: keepHold}
+	a.status.IdleTimeoutMin = 0 // the VM confirmed the hold
 	if got := a.trayState(); got.text != "计费中 10.05 CU/h · 一直留着" || got.idle != 0 || !got.held {
 		t.Fatal(got)
 	}
@@ -66,5 +68,14 @@ func TestTrayStatusAndReleaseChoices(t *testing.T) {
 	stateGrabbing(a)
 	if got := a.trayState().text; got != "正在抢 G4" {
 		t.Fatal(got)
+	}
+}
+
+func TestTrayDoesNotCallAnUnbilledNotebookPaid(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	a.acct.Active, a.acct.Accel = 1, "T4"
+	if a.trayState().text == "计费中 0.00 CU/h · 闲置 30 分钟后释放" || !strings.Contains(a.trayState().text, "未计费") {
+		t.Fatal(a.trayState().text)
 	}
 }

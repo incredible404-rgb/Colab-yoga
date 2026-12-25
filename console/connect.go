@@ -5,6 +5,7 @@ package main
 // command, never by writing in its files, and only where that agent is installed.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,50 +29,131 @@ type agentLink struct {
 	id, agent   string
 	cli         func() string
 	add, remove []string
-	linked      func(home string) bool // whether the agent's settings name it already
+	check       func(home, exe string) linkState
+}
+
+// The name alone is not permission to remove or replace the user's own entry.
+type linkState uint8
+
+const (
+	unlinked linkState = iota
+	linkedHere
+	nameTaken
+	cannotRead
+	linkDisabled
+)
+
+func (s linkState) problem() string {
+	switch s {
+	case nameTaken:
+		return "已有同名配置，地址或类型不同。请在该软件里核对，Colab-yoga 不会覆盖或移除它。"
+	case cannotRead:
+		return "读不到配置，无法确认同名项。请检查该软件的配置后重新打开接入。"
+	case linkDisabled:
+		return "已在该软件里停用，请在那里重新启用。"
+	}
+	return ""
 }
 
 func (a *App) agentLinks() []agentLink {
-	mcp := a.localURL() + mcpPath
+	base, mcp := a.localURL(), a.localURL()+mcpPath
 	return []agentLink{
 		{id: "magpie", agent: "Magpie", cli: magpieExe,
-			add: []string{"provider", "add", agentName, "url=" + a.localURL() + "/v1", "responses=" + a.localURL() + "/v1",
-				"anthropic=" + a.localURL(), "key=" + localKey, "models=" + localModel, "list=off"},
+			add: []string{"provider", "add", agentName, "url=" + base + "/v1", "responses=" + base + "/v1",
+				"anthropic=" + base, "key=" + localKey, "models=" + localModel, "list=off"},
 			remove: []string{"provider", "rm", agentName},
-			linked: func(home string) bool {
-				return holds(filepath.Join(home, ".config", "magpie", "providers.json"), `"`+agentName+`"`)
+			check: func(home, _ string) linkState {
+				var doc struct {
+					Providers []struct {
+						ID, Chat, Responses, Anthropic string
+						Off                            bool
+					}
+				}
+				if err := readAgentFile(filepath.Join(home, ".config", "magpie", "providers.json"), &doc); err != nil {
+					return cannotRead
+				}
+				for _, p := range doc.Providers {
+					if p.ID == agentName {
+						if p.Chat != base+"/v1" || p.Responses != base+"/v1" || p.Anthropic != base {
+							return nameTaken
+						}
+						if p.Off {
+							return linkDisabled
+						}
+						return linkedHere
+					}
+				}
+				return unlinked
 			}},
 		{id: "claude", agent: "Claude Code", cli: func() string { return findCLI("claude") },
 			add:    []string{"mcp", "add", "--scope", "user", "--transport", "http", agentName, mcp},
 			remove: []string{"mcp", "remove", "--scope", "user", agentName},
-			linked: claudeKnows},
+			check: func(home, _ string) linkState {
+				if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+					home = dir
+				}
+				var doc struct {
+					MCP map[string]struct{ Type, URL string } `json:"mcpServers"`
+				}
+				if err := readAgentFile(filepath.Join(home, ".claude.json"), &doc); err != nil {
+					return cannotRead
+				}
+				entry, ok := doc.MCP[agentName]
+				if !ok {
+					return unlinked
+				}
+				if entry.Type != "http" || entry.URL != mcp {
+					return nameTaken
+				}
+				return linkedHere
+			}},
 		{id: "codex", agent: "Codex", cli: func() string { return findCLI("codex") },
 			add:    []string{"mcp", "add", agentName, "--url", mcp},
 			remove: []string{"mcp", "remove", agentName},
-			linked: func(home string) bool {
-				file := filepath.Join(home, ".codex", "config.toml")
-				if dir := os.Getenv("CODEX_HOME"); dir != "" {
-					file = filepath.Join(dir, "config.toml")
+			check: func(home, exe string) linkState {
+				// Codex resolves quoted TOML keys, profiles and CODEX_HOME itself.
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, exe, "mcp", "list", "--json")
+				cmd.Dir = home
+				hideWindow(cmd)
+				b, err := cmd.Output()
+				var servers []struct {
+					Name      string
+					Enabled   bool
+					Transport struct{ Type, URL string }
 				}
-				return holds(file, "[mcp_servers."+agentName+"]")
+				if err != nil || json.Unmarshal(b, &servers) != nil || servers == nil {
+					return cannotRead
+				}
+				for _, entry := range servers {
+					if entry.Name == agentName {
+						if entry.Transport.Type != "streamable_http" || entry.Transport.URL != mcp {
+							return nameTaken
+						}
+						if !entry.Enabled {
+							return linkDisabled
+						}
+						return linkedHere
+					}
+				}
+				return unlinked
 			}},
 	}
 }
 
-func holds(file, text string) bool {
+func readAgentFile(file string, doc any) error {
 	b, err := os.ReadFile(file)
-	return err == nil && strings.Contains(string(b), text)
-}
-
-func claudeKnows(home string) bool {
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
-		home = dir
+	if os.IsNotExist(err) {
+		return nil // the agent has not made a config yet
 	}
-	b, err := os.ReadFile(filepath.Join(home, ".claude.json"))
-	var doc struct {
-		MCP map[string]json.RawMessage `json:"mcpServers"`
+	if err != nil {
+		return err
 	}
-	return err == nil && json.Unmarshal(b, &doc) == nil && doc.MCP[agentName] != nil
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return fmt.Errorf("empty configuration")
+	}
+	return json.Unmarshal(b, doc)
 }
 
 // findCLI finds a command as a terminal would. An app started from the Dock or the Start menu
@@ -101,70 +183,113 @@ func findCLI(name string) string {
 
 // agentShelf is what was found of the agents, for the dialog.
 type agentShelf struct {
-	open   *ui.Signal[bool]
-	looked bool
-	found  []string // ids of the links whose agent is installed
-	linked []string // of those, the ones set up
-	busy   string   // the link being added or removed
-	err    string
+	open     *ui.Signal[bool]
+	looked   bool
+	mcpIssue string
+	found    []string // ids of the links whose agent is installed
+	linked   []string // of those, the ones set up
+	blocked  map[string]linkState
+	busy     string // the link being added or removed
+	err      string
 }
 
 func (a *App) openAgents() {
-	a.agents.err = ""
 	a.agents.open.Set(true)
 	a.lookForAgents()
 }
 
 func (a *App) lookForAgents() {
 	links := a.agentLinks()
+	issue := a.localErr
+	a.agents.err = ""
+	a.agents.looked = false
 	a.once("agents", func() {
-		found, linked := lookForLinks(links, homeDir())
-		a.apply(func() { a.agents.looked, a.agents.found, a.agents.linked = true, found, linked })
+		if issue == "" {
+			issue = checkAgentMCP(a.localURL())
+		}
+		found, linked, blocked := lookForLinks(links, homeDir())
+		a.apply(func() {
+			a.agents.mcpIssue = issue
+			a.agents.looked, a.agents.found, a.agents.linked, a.agents.blocked = true, found, linked, blocked
+		})
 	})
 }
 
-func lookForLinks(links []agentLink, home string) (found, linked []string) {
+func lookForLinks(links []agentLink, home string) (found, linked []string, blocked map[string]linkState) {
+	blocked = make(map[string]linkState)
 	for _, l := range links {
-		if l.cli() == "" {
+		exe := l.cli()
+		if exe == "" {
 			continue
 		}
 		found = append(found, l.id)
-		if l.linked(home) {
+		switch state := l.check(home, exe); state {
+		case linkedHere:
 			linked = append(linked, l.id)
+		case unlinked:
+		default:
+			blocked[l.id] = state
 		}
 	}
-	return found, linked
+	return found, linked, blocked
 }
 
 // linkAgent adds the link to its agent, or takes it away, with the agent's own command.
+func (l agentLink) change(add bool) (linkState, error) {
+	exe, home := l.cli(), homeDir()
+	if exe == "" {
+		return cannotRead, fmt.Errorf("找不到命令，请重新打开接入")
+	}
+	before := l.check(home, exe)
+	if why := before.problem(); why != "" {
+		return before, fmt.Errorf("%s", why)
+	}
+	if (before == linkedHere) == add {
+		return before, nil // another window already did it
+	}
+	args := l.add
+	if !add {
+		args = l.remove
+	}
+	err := runCLI(exe, args...)
+	after := l.check(home, exe)
+	if why := after.problem(); why != "" {
+		return after, fmt.Errorf("%s", why)
+	}
+	if (after == linkedHere) != add && err == nil {
+		err = fmt.Errorf("命令结束后没有读到预期配置")
+	}
+	return after, err
+}
+
 func (a *App) linkAgent(l agentLink, add bool) {
 	if a.agents.busy != "" {
 		return
 	}
 	a.agents.busy, a.agents.err = l.id, ""
-	args, done := l.add, "已接到 "+l.agent
-	if !add {
-		args, done = l.remove, "已从 "+l.agent+" 移除"
-	}
 	a.once("link", func() {
-		err := runCLI(l.cli(), args...)
-		linked := l.linked(homeDir())
+		state, err := l.change(add)
 		a.apply(func() {
 			a.agents.busy = ""
 			a.agents.linked = slices.DeleteFunc(slices.Clone(a.agents.linked), func(id string) bool { return id == l.id })
-			if linked {
+			if a.agents.blocked == nil {
+				a.agents.blocked = make(map[string]linkState)
+			}
+			a.agents.blocked[l.id] = state
+			if state == linkedHere {
 				a.agents.linked = append(a.agents.linked, l.id)
 			}
-			if linked != add {
-				a.agents.err = l.agent + " 的命令没有成功"
-				if err != nil {
-					a.agents.err += "：" + err.Error()
-				}
+			if err != nil {
+				a.agents.err = l.agent + "：" + err.Error()
 				a.logf("%s", a.agents.err)
 				return
 			}
-			a.flash(done)
-			a.once("access", a.accessJob())
+			if add {
+				a.flash("已接到 " + l.agent + "，重新打开客户端后可用")
+			} else {
+				a.flash("已从 " + l.agent + " 移除")
+			}
+			a.requestAccess()
 		})
 	})
 }
@@ -239,7 +364,7 @@ func (a *App) agentsDialog() {
 		})
 	}
 	copying := func(label, text, said string) {
-		a.button(label, button{do: func() { a.copy(text, said) }}, small)
+		a.button(label, button{off: func() string { return a.localErr }, do: func() { a.copy(text, said) }}, small)
 	}
 	section := func(name, sub string, rows func()) {
 		ui.Column().Children(func() {
@@ -261,10 +386,18 @@ func (a *App) agentsDialog() {
 			l := links[slices.IndexFunc(links, func(l agentLink) bool { return l.id == id })]
 			linked := func() bool { return slices.Contains(a.agents.linked, id) }
 			a.button(a.follow(func() string {
-				switch {
-				case a.agents.busy == id:
+				if a.agents.busy == id {
 					return "稍等"
-				case linked():
+				}
+				switch a.agents.blocked[id] {
+				case nameTaken:
+					return "同名占用"
+				case cannotRead:
+					return "无法核对"
+				case linkDisabled:
+					return "已停用"
+				}
+				if linked() {
 					return "移除"
 				}
 				return "添加"
@@ -277,7 +410,10 @@ func (a *App) agentsDialog() {
 				if a.agents.busy != "" {
 					return "正在运行它的命令"
 				}
-				return ""
+				if !linked() && a.localErr != "" {
+					return a.localErr
+				}
+				return a.agents.blocked[id].problem()
 			}, tip: func() string {
 				args := l.add
 				if linked() {
@@ -288,22 +424,39 @@ func (a *App) agentsDialog() {
 		}
 		ui.Column().Style(s.Gap(6), s.Padding(0, 22)).Children(func() {
 			title("接到你的 agent", 22)
-			where := "在这台电脑上用。Colab-yoga 要开着，收在托盘里也行。"
-			if a.localApart.Load() {
-				where = "在这台电脑上用。地址由后台进程提供，有机器在跑时，关掉或重启 Colab-yoga 也不会断。"
-			}
-			words(where, 13, pal.Text2, s.Pretty(true))
+			words(a.follow(func() string {
+				if a.localApart.Load() {
+					return "只在这台电脑上用。已有实例时，退出管理台后仍可对话。管理机器需要保留托盘。"
+				}
+				return "在这台电脑上用。Colab-yoga 要开着，收在托盘里也行。"
+			}), 13, pal.Text2, s.Pretty(true))
 		})
 		size := ui.Current().Size()
-		ui.ScrollView().Style(s.MaxHeight(func() float32 { return min(720, size.Get().Height-240) }), s.Width(s.Fill), s.Padding(0, 22), s.Gap(20)).Children(func() {
-			section("用云端的模型", "地址和模型名固定，换机器、换模型都不用改。", func() {
+		ui.ScrollView().Style(s.MaxHeight(a.follow(func() float32 {
+			space := size.Get().Height - 260
+			if a.agents.err != "" {
+				space -= 40
+			}
+			return min(720, space)
+		})), s.Width(s.Fill), s.Padding(0, 22), s.Gap(20)).Children(func() {
+			section("用云端的模型", "不需要 Magpie。模型名固定为 "+localModel+"，换机器、换模型都不用改。", func() {
+				words(a.follow(func() string {
+					if state, why := a.routeState(a.localURL()); state != "ok" {
+						return why
+					}
+					id, alias, _ := a.servedModel()
+					if m := a.modelByID(id); m != nil {
+						alias = m.Name
+					}
+					return "本机已连通 · " + alias
+				}), 12, pal.Text2, s.Pretty(true))
 				ui.Show(has("claude"), func() {
 					row("Claude Code", "先加载模型，再粘贴到新终端运行。那个终端里的 Claude Code 会改用 Colab 上的模型，关掉就恢复。", func() {
 						copying("复制启动命令", a.modelCommand("claude", runtime.GOOS), "已复制，粘贴到终端运行")
 					})
 				})
 				ui.Show(has("codex"), func() {
-					row("Codex", "同上，只管那一个终端。", func() {
+					row("Codex", "先加载模型，再粘贴到新终端运行。只对这次启动生效。", func() {
 						copying("复制启动命令", a.modelCommand("codex", runtime.GOOS), "已复制，粘贴到终端运行")
 					})
 				})
@@ -316,19 +469,44 @@ func (a *App) agentsDialog() {
 					copying("复制模型名", localModel, "已复制模型名")
 				})
 			})
-			section("让 agent 管这台机器", "查余额和状态、加载模型、改闲置时间，用的是 MCP。", func() {
+			section("让 agent 管这台机器", "无需先开 GPU。添加 MCP 后重新打开客户端，让它查余额或列出模型即可验证。", func() {
+				ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
+					words(a.follow(func() string {
+						switch {
+						case a.localErr != "":
+							return a.localErr
+						case !a.agents.looked:
+							return "正在检测本机 MCP 和已安装的客户端…"
+						case a.agents.mcpIssue != "":
+							return a.agents.mcpIssue
+						}
+						return fmt.Sprintf("本机 MCP 已连通 · %d 个工具", len(agentTools))
+					}), 12, pal.Text2, s.Grow(1), s.Shrink(1), s.Pretty(true))
+					a.button("重新检测", button{off: func() string {
+						if !a.agents.looked || a.agents.busy != "" {
+							return "检测或配置正在进行"
+						}
+						return ""
+					}, do: func() { a.requestAccess(); a.lookForAgents() }}, small)
+				})
 				ui.Show(has("claude"), func() { row("Claude Code", "", func() { linkButton("claude") }) })
 				ui.Show(has("codex"), func() { row("Codex", "", func() { linkButton("codex") }) })
-				row("其他 agent", "支持 HTTP 的 MCP 客户端都能接", func() { copying("复制 MCP 地址", a.localURL()+mcpPath, "已复制 MCP 地址") })
-				row("允许 agent 唤醒和释放", "唤醒后开始计费。关着时，这两件事只能由你在这里点。", func() {
-					ui.Switch(a.agentMay, "").Label("允许 agent 唤醒和释放")
+				row("OpenCode", "在要接入的环境里运行，随后用 opencode mcp list 核对。", func() {
+					copying("复制 MCP 命令", "opencode mcp add "+agentName+" --url "+a.localURL()+mcpPath, "已复制 OpenCode MCP 命令")
 				})
+				row("其他 agent", "选择 Streamable HTTP，无需令牌。", func() { copying("复制 MCP 地址", a.localURL()+mcpPath, "已复制 MCP 地址") })
 			})
 		})
 		ui.Show(a.follow(func() bool { return a.agents.err != "" }), func() {
-			words(a.follow(func() string { return a.agents.err }), 12, pal.Danger, s.Pretty(true), s.Margin(0, 22))
+			message := a.follow(func() string { return a.agents.err })
+			words(message, 12, pal.Danger, s.SingleLine(true), s.Margin(0, 22)).Tooltip(message)
 		})
-		ui.Row().Style(s.Justify(s.End), s.Margin(0, 22), s.Padding(14, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(18), s.Margin(0, 22), s.Padding(14, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border)).Children(func() {
+			ui.Column().Style(s.Gap(3), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+				words("允许 agent 唤醒和释放", 13, pal.Text, s.FontWeight(600))
+				words("分到机器就计费。释放会停止账号下全部实例，包括其他笔记本。", 12, pal.Text3, s.Pretty(true))
+			})
+			ui.Switch(a.agentMay, "").Label("允许 agent 唤醒和释放")
 			a.button("完成", button{look: is(ink), do: func() { a.agents.open.Set(false) }})
 		})
 	})

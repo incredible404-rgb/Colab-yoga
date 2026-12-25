@@ -136,6 +136,9 @@ func (g *gateway) way(ctx context.Context) (upstream, error) {
 			return up, nil
 		}
 		if asking == nil {
+			if failed == nil { // the last pass expired during backoff after a lost response
+				return upstream{}, errLostServer
+			}
 			return upstream{}, failed
 		}
 		select {
@@ -179,7 +182,11 @@ func (b *Bridge) findUpstream() (upstream, error) {
 		return upstream{}, errors.New("Colab 没有给出实例的地址。")
 	}
 	life := time.Duration(num(m, "expires_in", 0) * float64(time.Second))
-	return upstream{url: u, pass: str(m, "pass", ""), expires: time.Now().Add(life)}, nil
+	pass := str(m, "pass", "")
+	if life <= 0 || pass == "" {
+		return upstream{}, errors.New("Colab 没有返回可用的访问凭据，请稍后重试。")
+	}
+	return upstream{url: u, pass: pass, expires: time.Now().Add(life)}, nil
 }
 
 // localURL is the address on this PC of whatever machine serves.
@@ -303,10 +310,10 @@ func (g *gateway) rewrite(pr *httputil.ProxyRequest) {
 	// Cookies belong to 127.0.0.1 whatever the port, so these are other programs'.
 	// Where a request comes from was judged here; llama-server would judge it again, by rules that
 	// know nothing of this address.
-	for _, k := range []string{"Cookie", "Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User"} {
+	for _, k := range []string{"Cookie", "Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User",
+		"Authorization", "X-Api-Key", "Api-Key"} {
 		out.Header.Del(k)
 	}
-	out.Header.Del("Authorization") // the client's, which means nothing there; Colab's proxy drops it anyway
 	out.Header.Set(tokenHeader, g.token())
 	out.Header.Set("X-Colab-Runtime-Proxy-Token", up.pass)
 }

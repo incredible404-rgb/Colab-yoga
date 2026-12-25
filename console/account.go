@@ -41,6 +41,7 @@ func (a *App) refreshAccount() {
 		}
 		if err != nil {
 			a.account.failures++
+			a.updateTray()
 			a.logf("查询 Colab 账号失败：%s", shortErr(err))
 			return true
 		}
@@ -65,24 +66,41 @@ func (a *App) applyAccountResult(m map[string]any) bool {
 		if reauth, _ := m["reauth_required"].(bool); reauth {
 			a.acct.Known, a.acct.LoggedIn = true, false
 			a.forgetBalance()
-			a.updateTray()
 		}
+		a.updateTray()
 		a.logf("查询 Colab 账号失败：%s", perr)
 		return true
 	}
 	now := a.now()
+	wasUnconfirmed := a.billingUnconfirmed()
 	old, balance, live, caption := a.acct, a.balance(), a.ledgerLive(now), a.balanceStamp(now)
 	if !acct.LoggedIn || old.Email != "" && old.Email != acct.Email {
 		a.forgetBalance()
 	}
 	a.acct, a.acctAt = acct, now
+	url := a.serverURL
+	if !a.waking && !a.releasing && isRuntime(a.serverURL) && acct.LoggedIn {
+		switch {
+		case num(m, "active_assignments", -1) == 0 && acct.Endpoint == "":
+			a.retireRuntime()
+		case old.Endpoint != "" && acct.Endpoint != "" && old.Endpoint != acct.Endpoint:
+			a.setServerURL("", false)
+			a.lastDiscover = time.Time{}
+		}
+	}
 	dropped := a.dropForeignLedger()
 	a.account.failures = 0
-	if !dropped && balance == a.balance() && live == a.ledgerLive(now) && caption == a.balanceStamp(now) && reflect.DeepEqual(old, acct) {
+	if url == a.serverURL && !dropped && wasUnconfirmed == a.billingUnconfirmed() &&
+		balance == a.balance() && live == a.ledgerLive(now) && caption == a.balanceStamp(now) && reflect.DeepEqual(old, acct) {
 		return false
 	}
 	a.updateTray()
 	return true
+}
+
+// A cached zero cannot confirm that a release has finished.
+func (a *App) billingUnconfirmed() bool {
+	return !a.acct.Known || !a.acct.LoggedIn || a.account.failures > 0 && !a.keeperBilling(a.now())
 }
 
 // A timestamp without a signed-in account is usable only until the first
@@ -165,9 +183,12 @@ func (a *App) acceptLedger(ledger Ledger) bool {
 	a.ledger = ledger
 	// Only these three fields come from the keeper. Identity, endpoints and
 	// expiry lots are from the last account request. A newer release wins.
-	if a.acct.LoggedIn && a.keeperBilling(now) && ledger.CheckedAt.After(a.acctAt) {
+	if a.acct.LoggedIn && a.keeperBilling(now) && ledger.CheckedAt.After(a.acctAt) && ledger.CheckedAt.After(a.gotAt) {
 		a.acct.Active, a.acct.Burn, a.acct.Balance = ledger.Active, ledger.OfficialRate, ledger.Balance
 		a.acctAt = ledger.CheckedAt
+		if active > 0 && ledger.Active == 0 && !a.waking && !a.releasing && isRuntime(a.serverURL) {
+			a.retireRuntime()
+		}
 	}
 	old.CheckedAt = ledger.CheckedAt
 	if active == a.acct.Active && burn == a.acct.Burn && balance == a.balance() && live == a.ledgerLive(now) && stamp == a.balanceStamp(now) && reflect.DeepEqual(old, ledger) {

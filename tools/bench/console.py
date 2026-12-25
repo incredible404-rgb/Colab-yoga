@@ -156,12 +156,11 @@ def instrument(home, env):
         if "os." not in text:
             text = text.replace('\n\t"os"\n', "\n")
         p.write_text(text, "utf-8")
-    patch(src / "models.go", ("f, err := os.Open(path)", """
+    patch(src / "models.go", ("dec := json.NewDecoder(bytes.NewReader(data))", """
         benchCount("parse.runners")
-        benchCount("read.colab_kernel_runners.json")
         defer benchTimer("runners")()
-        f, err := os.Open(path)"""),
-          ("b, err := benchRead(path)", 'defer benchTimer("hash")(); b, err := benchRead(path)'))
+        dec := json.NewDecoder(bytes.NewReader(data))"""),
+          ("sum := sha256.Sum256(data)", 'stopHash:=benchTimer("hash"); sum := sha256.Sum256(data); stopHash()'))
     patch(src / "app.go", ('m := a.set.Load()\n\ta.serverURL', 'stopSettings:=benchTimer("settings"); m := a.set.Load(); stopSettings()\n\ta.serverURL'),
           ("was := a.connected\n\t\ta.applyStatus(st)", 'mark("dispatch");was := a.connected\n\t\ta.applyStatus(st); mark("apply")'),
           ("a.win.Update(a.changed)", 'a.win.Update(func(){mark("queue");a.changed()})'))
@@ -443,9 +442,19 @@ def tests(home, env, desktop):
     times = defaultdict(list)
 
     def run():
-        with launch(home, env, ["go", "test", "-json", "-count=1", "-skip=^TestTrayRemovedOnQuit$", "./..."],
-                    desktop, SRC, 180):
-            pass
+        try:
+            with launch(home, env, ["go", "test", "-json", "-count=1", "-skip=^TestTrayRemovedOnQuit$", "./..."],
+                        desktop, SRC, 180):
+                pass
+        except RuntimeError as err:
+            # go test's final lines usually belong to a passing test. Keep
+            # the actual failure before the temporary directory disappears.
+            lines = (home / "run.log").read_text("utf-8", errors="replace").splitlines()
+            rows = [json.loads(line) for line in lines if line.startswith('{"Time":')]
+            failed = {r.get("Test") for r in rows if r["Action"] == "fail" and "Test" in r}
+            if failed:
+                raise RuntimeError("".join(r.get("Output", "") for r in rows if r.get("Test") in failed)[-8000:]) from err
+            raise
         for line in (home / "run.log").read_text("utf-8").splitlines():
             row = json.loads(line)
             if row["Action"] == "pass" and "Test" in row and "/" not in row["Test"]:

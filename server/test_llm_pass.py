@@ -129,12 +129,16 @@ class PassToLlmTest(unittest.TestCase):
     def test_a_request_and_its_answer_pass_as_they_are(self):
         body = json.dumps({"q": "你好"}, ensure_ascii=False).encode()
         r = self.client.post("/llm/v1/chat/completions/a%2Fb?a=1&a=2", content=body,
-                             headers={"Origin": "http://127.0.0.1:9", "Content-Type": "application/json", "X-Mine": "yes"})
+                             headers={"Origin": "http://127.0.0.1:9", "Content-Type": "application/json", "X-Mine": "yes",
+                                      "X-API-Key": "local", "Api-Key": "local", "X-Colab-Runtime-Proxy-Token": "proxy",
+                                      "Cookie": "google=private"})
         self.assertEqual(r.json(), {"ok": 1})
         (path, headers, got), = Llama.seen
         self.assertEqual((path, got, headers["x-mine"]), ("/v1/chat/completions/a%2Fb?a=1&a=2", body, "yes"))
         self.assertNotIn("authorization", headers)
         self.assertNotIn("origin", headers)
+        for key in ("x-api-key", "api-key", "x-colab-runtime-proxy-token", "cookie"):
+            self.assertNotIn(key, headers)
         self.assertEqual(headers["host"], "127.0.0.1:%d" % self.llama.server_port)
 
     def test_a_large_body_arrives_whole(self):

@@ -44,6 +44,22 @@ func TestReleaseInvalidatesCachedModelAndMCPHealth(t *testing.T) {
 	}
 }
 
+func TestExternalReleaseAlsoRetiresTheModelAndOldProbes(t *testing.T) {
+	a := fakeApp(t)
+	a.serverURL = "https://7860-test.colab.dev"
+	old, epoch := a.access, a.accessEpoch
+	a.applyAccountResult(map[string]any{"ok": false, "error": "offline"})
+	if !a.connected || a.acct.Active != 1 {
+		t.Fatal("an outage is not an idle release")
+	}
+	a.applyAccountResult(map[string]any{"ok": true, "logged_in": true, "active_assignments": 0.0, "sessions": []any{}, "email": a.acct.Email})
+	a.applyAccess(epoch, old)
+	s := a.agentStatus()
+	if s.Machine.State != "none" || s.Model.State != "none" || s.API != nil || a.serverURL != "" || a.connected || a.status != nil {
+		t.Fatalf("the tray says idle but agents still reach a retired runtime: %+v", s)
+	}
+}
+
 func TestUnconfirmedReleaseDoesNotDiscardTheRuntime(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

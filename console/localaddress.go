@@ -269,7 +269,7 @@ func careFor(p Paths, port int, method, path string) (id localIdentity, busy boo
 	return id, false, nil
 }
 
-var errPortTaken = fmt.Errorf("端口 %d 被别的程序占着，本机地址用不了。关掉那个程序，再重新打开 Colab-yoga。", gatewayPort)
+var errPortTaken = fmt.Errorf("端口 %d 被其他程序占用。腾出端口后，Colab-yoga 会自动重试。", gatewayPort)
 
 // ensureLocal has the process run, in the version of this console. Its answer under way is
 // finished by the one it replaces.
@@ -335,7 +335,9 @@ func startLocal(p Paths) error {
 func (a *App) openLocalAddress() {
 	a.gate.mcp = a.serveMCP
 	if runtime.GOOS != "windows" || a.openDoor() != nil {
-		a.serveLocalHere()
+		if !a.serveLocalHere() {
+			go a.retryLocalHere()
+		}
 		return
 	}
 	a.localApart.Store(true)
@@ -345,29 +347,42 @@ func (a *App) openLocalAddress() {
 			if err != nil && !errors.Is(err, errPortTaken) {
 				a.localApart.Store(false)
 				a.apply(func() { a.logf("%v（%s），改由这个窗口提供。", errNotStarted, shortErr(err)) })
-				for here := false; !here; {
-					a.apply(func() { here = a.serveLocalHere() })
-					if !here {
-						time.Sleep(20 * time.Second)
-					}
-				}
+				a.retryLocalHere()
 				return
 			}
-			a.apply(func() {
+			a.applyIf(func() bool {
 				said := ""
 				if err != nil {
 					said = err.Error()
 				}
-				if said != a.localErr {
-					a.localErr = said
-					if said != "" {
-						a.logf("%s", said)
-					}
+				if said == a.localErr {
+					return false
 				}
+				a.localErr = said
+				a.invalidateModelAccess()
+				if said != "" {
+					a.logf("%s", said)
+				}
+				return true
 			})
 			time.Sleep(20 * time.Second)
 		}
 	}()
+}
+
+func (a *App) retryLocalHere() {
+	for here := false; !here; {
+		a.applyIf(func() bool {
+			here = a.serveLocalHere()
+			if here {
+				a.invalidateModelAccess()
+			}
+			return here
+		})
+		if !here {
+			time.Sleep(20 * time.Second)
+		}
+	}
 }
 
 // serveLocalHere is the address without a process of its own.
@@ -395,7 +410,7 @@ func (a *App) forgetWay() {
 
 // closeLocal ends the process where nothing is left to reach through it. Called on the way out.
 func (a *App) closeLocal() {
-	if a.localApart.Load() && a.acct.Known && a.acct.Active == 0 {
+	if a.localApart.Load() && a.acct.Known && a.acct.Active == 0 && !a.connected && !a.waking {
 		_, _, _ = careFor(a.paths, gatewayPort, http.MethodPost, "/stop")
 	}
 }
