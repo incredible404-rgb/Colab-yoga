@@ -172,9 +172,6 @@ func (a *App) listed(m map[string]any, said string) {
 	a.add.removed = slices.DeleteFunc(slices.Clone(a.add.removed), func(g gone) bool { return g.ID == id })
 	a.reloadCatalog()
 	a.flash(fmt.Sprintf(said, str(m, "name", "新模型")))
-	if str(m, "magpie", "") == "failed" {
-		a.logf("它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 %s", str(m, "alias", ""))
-	}
 }
 
 // openManage opens the dialog and asks what can be put back.
@@ -262,9 +259,6 @@ func (a *App) finishRemove(m Model, out map[string]any, err error) {
 	}
 	a.reloadCatalog()
 	a.flash("已移除 " + m.Name)
-	if str(out, "magpie", "") == "failed" {
-		a.logf("它没能从 Magpie 的模型列表里去掉，在 Magpie 里手动删掉 %s", m.Alias)
-	}
 }
 
 func (a *App) restoreModel(id string) {

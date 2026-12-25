@@ -13,6 +13,7 @@ exactly as long as it is used. LLM only: no video, image, ComfyUI or Gradio API 
 | `console/` | this PC / Mac | `Colab-yoga.exe` (Windows) / `Colab-yoga.app` (macOS), Go + MyGo native UI, tray / menu-bar icon |
 | `bridge/` | this PC / Mac | `colab_yoga_bridge.py`, run by the bundled Python: Google account, wake, URL and token recovery, release, the detached keeper |
 | `server/` | the Colab VM | `colab_yoga_server.py` (HTTP API + idle watchdog + MCP forwarder), `vm_boot.py` (what wake runs in the VM kernel) |
+| `plugins/magpie-colab-yoga/` | this PC / Mac (inside Magpie) | Native zero-dependency Magpie provider plugin: exposes only the live loaded model (0 when idle/offline) with exact specs and engine-aware protocols, without writing `providers.json` |
 | `tools/` | this PC / Mac | `install.py`: check, build, lay out the install dir, shortcuts, migration; `package.py`: build portable release zip |
 
 ## Install layout (`%LOCALAPPDATA%\Programs\Colab-yoga` on Windows, `~/Library/Application Support/Programs/Colab-yoga` on macOS)
@@ -24,6 +25,7 @@ runtime/bin/python3                        macOS arm64: python-build-standalone 
 site-packages/                             the packages pinned in bridge/requirements.txt (43 wheels on Windows)
 bridge/colab_yoga_bridge.py
 server/colab_yoga_server.py, server/vm_boot.py
+plugins/magpie-colab-yoga/                native Magpie provider plugin (installed and packaged with the app)
 skills/colab-yoga/SKILL.md, references/api.md   release zip only: the agent skill, copy this folder into an agent's skills directory
 colab_kernel_runners.json                 not part of the repo or a release; exported here or into ConfigDir by colab-gpu-llm-service
 ```

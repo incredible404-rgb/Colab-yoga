@@ -990,6 +990,21 @@ def run_all_checks(
             else:
                 print("console check: skipped (Go not found)")
 
+        plugin_test = paths.repo / "plugins" / "magpie-colab-yoga" / "plugin.test.mjs"
+        if plugin_test.is_file():
+            node_exe = shutil.which("node")
+            bun_exe = shutil.which("bun")
+            if node_exe or bun_exe:
+                def _plugin_test_job() -> tuple[str, bool, float, str]:
+                    pt0 = time.perf_counter()
+                    cmd = [node_exe, "--test", str(plugin_test)] if node_exe else [bun_exe, "test", str(plugin_test)]
+                    r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, **_quiet_kwargs())
+                    dt = time.perf_counter() - pt0
+                    stage_ms["magpie_plugin_test"] = dt * 1000.0
+                    return "magpie plugin tests", r.returncode == 0, dt, (r.stdout or "") + (r.stderr or "")
+
+                check_futs[pool.submit(_plugin_test_job)] = "magpie plugin tests"
+
         if has_server and host_venv_ok:
             _submit_server(pool)
 
@@ -1229,6 +1244,21 @@ def layout_install_dir(
     # 4. models/: what lists the models, from colab-gpu-llm-service.
     if not dry_run:
         model_kit.ensure(paths.target_install / "models", paths.cache_dir)
+
+    # 4b. plugins/magpie-colab-yoga/: native Magpie provider plugin (zero external deps).
+    plugin_src = paths.repo / "plugins" / "magpie-colab-yoga"
+    if plugin_src.is_dir():
+        plugin_dst = paths.target_install / "plugins" / "magpie-colab-yoga"
+        for src_file in sorted(plugin_src.rglob("*")):
+            if not src_file.is_file():
+                continue
+            rel = src_file.relative_to(plugin_src)
+            if rel.name.endswith(".test.mjs") or rel.name.endswith(".test.js") or "node_modules" in rel.parts:
+                continue
+            dst_file = plugin_dst / rel
+            if not dry_run:
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+            copy_file_if_changed(src_file, dst_file, dry_run)
 
     # 5. The bundled runtime must run the bridge.
     if not dry_run:

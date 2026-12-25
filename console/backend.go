@@ -692,9 +692,10 @@ type LlamaProbe struct {
 type MagpieProbe struct {
 	ProviderID, ProviderName string
 	BaseURL                  string
+	Plugin                   bool // served by the native magpie-colab-yoga plugin
 	Off, Listed              bool
 	ListOff, NoModels        bool
-	Installed                bool // a Magpie providers.json or the magpie command exists
+	Installed                bool // a Magpie config dir or the magpie command exists
 	GatewayUp                *bool
 	Models                   []string // the provider's model list (never its key)
 }
@@ -913,10 +914,75 @@ func findMagpies(bases ...string) []MagpieProbe {
 	return found
 }
 
-// findMagpie reads the first Magpie provider whose chat URL is the local address or the tailnet's.
-// It never reads or returns the provider's key.
+// findMagpiePlugin reads the native magpie-colab-yoga plugin state from Magpie's plugin files
+// (plugins.json, plugin-auth.json, plugin-providers.json) without touching providers.json.
+func findMagpiePlugin(home string) (MagpieProbe, bool) {
+	spec, off := magpiePluginSpec(home)
+	if spec == "" || !magpiePluginSignedIn(home) {
+		return MagpieProbe{}, false
+	}
+	out := MagpieProbe{
+		Installed:    true,
+		Plugin:       true,
+		ProviderID:   agentName,
+		ProviderName: "Colab-yoga",
+		Off:          off,
+	}
+	if b, err := magpiePluginProviders.read(filepath.Join(home, ".config", "magpie", "plugin-providers.json")); err == nil {
+		var list []struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Models []struct {
+				ID string `json:"id"`
+			} `json:"models"`
+		}
+		if json.Unmarshal(b, &list) == nil {
+			for _, p := range list {
+				if p.ID != agentName {
+					continue
+				}
+				if p.Name != "" {
+					out.ProviderName = p.Name
+				}
+				for _, m := range p.Models {
+					if m.ID != "" {
+						out.Models = append(out.Models, m.ID)
+					}
+				}
+				break
+			}
+		}
+	}
+	// Check whether the user explicitly switched the plugin provider off in providers.json.
+	if !out.Off {
+		if b, err := magpieProviders.read(filepath.Join(home, ".config", "magpie", "providers.json")); err == nil {
+			var doc struct {
+				Providers []struct {
+					ID  string `json:"id"`
+					Off bool   `json:"off"`
+				} `json:"providers"`
+			}
+			if json.Unmarshal(b, &doc) == nil {
+				for _, p := range doc.Providers {
+					if p.ID == agentName {
+						out.Off = p.Off
+						break
+					}
+				}
+			}
+		}
+	}
+	return out, true
+}
+
+// findMagpie reads the native Colab-yoga Magpie plugin if installed and signed in, otherwise falls
+// back read-only to the first custom Magpie provider whose chat URL is the local address or the
+// tailnet's. It never reads or returns a provider's key.
 func findMagpie(bases ...string) MagpieProbe {
 	home, _ := os.UserHomeDir()
+	if p, ok := findMagpiePlugin(home); ok {
+		return p
+	}
 	_, err := magpieProviders.read(filepath.Join(home, ".config", "magpie", "providers.json"))
 	if err != nil {
 		return MagpieProbe{}
@@ -936,7 +1002,10 @@ type statCache struct {
 	b    []byte
 }
 
-var magpieProviders statCache
+var (
+	magpieProviders       statCache
+	magpiePluginProviders statCache
+)
 
 func (c *statCache) invalidate() {
 	c.mu.Lock()
@@ -1041,7 +1110,7 @@ func probeAccess(model, mcpURL string, ours ...string) Access {
 	}
 	wg.Wait()
 	if a.Magpie.ProviderID != "" {
-		a.Magpie.Listed = a.Magpie.lists(a.Llama.Alias) || a.Magpie.lists(localModel)
+		a.Magpie.Listed = a.Magpie.lists(a.Llama.Alias) || (!a.Magpie.Plugin && a.Magpie.lists(localModel))
 	}
 	return a
 }

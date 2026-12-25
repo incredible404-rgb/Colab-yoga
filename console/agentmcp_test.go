@@ -243,9 +243,18 @@ func TestLinksFollowTheAgentsSettings(t *testing.T) {
 		t.Error("another project's server is not the user's")
 	}
 	write(".claude.json", `{"mcpServers":{"colab-yoga":{"type":"http"}}}`)
-	write(".config/magpie/providers.json", `{"providers":[{"id":"colab-yoga"}]}`)
+	write(".config/magpie/plugins.json", `{"plugins":[{"spec":"/app/plugins/magpie-colab-yoga"}]}`)
+	if _, linked := lookForLinks(links, home); !slices.Equal(linked, []string{"claude"}) {
+		t.Errorf("plugin without sign-in must not count as linked: %q", linked)
+	}
+	write(".config/magpie/plugin-auth.json", `{"colab-yoga":{"type":"api","key":"auto"}}`)
 	if _, linked := lookForLinks(links, home); !slices.Equal(linked, []string{"magpie", "claude"}) {
 		t.Errorf("%q", linked)
+	}
+	write(".config/magpie/plugin-providers.json", `[{"id":"colab-yoga","name":"Colab-yoga","models":[{"id":"Qwen3.8-Strata"}]}]`)
+	probe, ok := findMagpiePlugin(home)
+	if !ok || !probe.Plugin || probe.ProviderID != "colab-yoga" || !slices.Equal(probe.Models, []string{"Qwen3.8-Strata"}) {
+		t.Errorf("findMagpiePlugin = %+v, %v", probe, ok)
 	}
 }
 

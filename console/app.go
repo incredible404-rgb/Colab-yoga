@@ -180,8 +180,9 @@ type App struct {
 	toastUndo         func()   // with it, the toast carries an Undo button
 	clip              string   // last text copied (tests read it)
 	opened            []string // URLs and folders handed to the shell (tests read it)
-	inflight          sync.Map
-	magpieSync        magpieSyncState
+	inflight           sync.Map
+	magpieRefreshed    bool
+	magpieRefreshAlias string
 	now               func() time.Time
 	disableBackground bool        // tests
 	serial            sync.Locker // tests with background work: held by each apply, as the main thread is
@@ -479,7 +480,7 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			if a.connected && a.statusFailedFor(5) {
 				a.connected = false
 				a.logf("后端连不上了（%s），等待自动找回…", shortErr(err))
-				a.syncMagpie()
+				a.refreshMagpiePlugin()
 				return true
 			}
 			return discovering != a.discovering || !a.connected && a.page == "connection"
@@ -541,7 +542,7 @@ func (a *App) applyStatus(st *Status) {
 	}
 	a.warnIdle()
 	a.updateTray()
-	a.syncMagpie()
+	a.refreshMagpiePlugin()
 }
 
 func (a *App) warnIdle() {
@@ -738,7 +739,7 @@ func (a *App) applyAccess(epoch uint64, acc Access) bool {
 	a.access = acc
 	a.reloadCatalog() // a runners file exported while the console runs shows up here
 	a.syncList()
-	a.syncMagpie()
+	a.refreshMagpiePlugin()
 	// Only the first probe changes "checking" to a result.
 	if !old.At.IsZero() && !acc.At.IsZero() {
 		old.At = acc.At
@@ -1108,7 +1109,7 @@ func (a *App) finishRelease(m map[string]any, err error) {
 	a.access = Access{}
 	a.reminder = reminder{}
 	a.updateTray()
-	a.syncMagpie()
+	a.refreshMagpiePlugin()
 	a.flash("已释放全部实例，当前扣费 0.00 CU/h")
 	if leave {
 		a.leave()

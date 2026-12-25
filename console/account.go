@@ -82,7 +82,7 @@ func (a *App) applyAccountResult(m map[string]any) bool {
 		a.access = Access{}
 		a.accessEpoch++
 	}
-	a.syncMagpie()
+	a.refreshMagpiePlugin()
 	if !dropped && balance == a.balance() && live == a.ledgerLive(now) && caption == a.balanceStamp(now) && reflect.DeepEqual(old, acct) {
 		return false
 	}
@@ -177,7 +177,7 @@ func (a *App) acceptLedger(ledger Ledger) bool {
 	if active > 0 && a.acct.Active == 0 {
 		a.access = Access{}
 		a.accessEpoch++
-		a.syncMagpie()
+		a.refreshMagpiePlugin()
 	}
 	old.CheckedAt = ledger.CheckedAt
 	if active == a.acct.Active && burn == a.acct.Burn && balance == a.balance() && live == a.ledgerLive(now) && stamp == a.balanceStamp(now) && reflect.DeepEqual(old, ledger) {

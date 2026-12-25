@@ -829,10 +829,10 @@ func (a *App) magpieState(model string) (state, note string) {
 	case mg.GatewayUp != nil && !*mg.GatewayUp:
 		return "warn", "Magpie 没有在运行，打开它就行。"
 	case !mg.Listed:
-		if a.magpieSync.lastErr != "" && shouldSyncMagpieProvider(mg, a.localURL()) {
-			return "warn", fmt.Sprintf("Magpie 的「%s」同步失败：%s", mg.ProviderName, a.magpieSync.lastErr)
+		if mg.Plugin {
+			return "warn", fmt.Sprintf("Magpie 的「%s」里没有正在运行的模型，在 Magpie 里点「拉取模型列表」刷新即可。", mg.ProviderName)
 		}
-		return "warn", fmt.Sprintf("Magpie 的「%s」里没有正在运行的模型，正在同步或检查 magpie CLI。", mg.ProviderName)
+		return "warn", fmt.Sprintf("Magpie 的「%s」里没有正在运行的模型。", mg.ProviderName)
 	}
 	return "ok", ""
 }

@@ -1,8 +1,9 @@
 package main
 
 // Setting up the agents on this PC. There are two things to give one: the model, by the local
-// address, and the machine, by the console's MCP server. Each is done by the agent's own
-// command, never by writing in its files, and only where that agent is installed.
+// address (or Magpie's dynamic provider plugin), and the machine, by the console's MCP server.
+// Each is done by the agent's own command, never by writing in its files, and only where that
+// agent is installed.
 
 import (
 	"context"
@@ -23,31 +24,117 @@ import (
 // agentName is what agents know Colab-yoga by.
 const agentName = "colab-yoga"
 
+const magpiePluginName = "magpie-colab-yoga"
+
+// magpiePluginDir is the bundled Magpie provider plugin directory inside the install.
+func (a *App) magpiePluginDir() string {
+	return filepath.Join(a.paths.AppDir, "plugins", magpiePluginName)
+}
+
+// magpiePluginSpec returns the spec entry in ~/.config/magpie/plugins.json for this plugin, or "".
+func magpiePluginSpec(home string) (spec string, off bool) {
+	b, err := os.ReadFile(filepath.Join(home, ".config", "magpie", "plugins.json"))
+	if err != nil {
+		return "", false
+	}
+	var doc struct {
+		Plugins []struct {
+			Spec string `json:"spec"`
+			Off  bool   `json:"off"`
+		} `json:"plugins"`
+	}
+	if json.Unmarshal(b, &doc) != nil {
+		return "", false
+	}
+	for _, p := range doc.Plugins {
+		clean := strings.TrimRight(strings.ReplaceAll(p.Spec, `\`, "/"), "/")
+		if clean == magpiePluginName || strings.HasSuffix(clean, "/"+magpiePluginName) {
+			return p.Spec, p.Off
+		}
+	}
+	return "", false
+}
+
+// magpiePluginSignedIn reports whether plugin-auth.json has an active sign-in for colab-yoga.
+func magpiePluginSignedIn(home string) bool {
+	b, err := os.ReadFile(filepath.Join(home, ".config", "magpie", "plugin-auth.json"))
+	if err != nil {
+		return false
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(b, &doc) != nil {
+		return false
+	}
+	for k := range doc {
+		if k == agentName || strings.HasPrefix(k, agentName+"#") {
+			return true
+		}
+	}
+	return false
+}
+
+// magpieLinked reports whether the bundled Colab-yoga Magpie plugin is installed, enabled, and signed in.
+func magpieLinked(home string) bool {
+	spec, off := magpiePluginSpec(home)
+	return spec != "" && !off && magpiePluginSignedIn(home)
+}
+
 // agentLink is one thing one agent can be given with its own command.
 type agentLink struct {
-	id, agent   string
-	cli         func() string
-	add, remove []string
-	linked      func(home string) bool // whether the agent's settings name it already
+	id, agent string
+	cli       func() string
+	addSteps  [][]string
+	rmSteps   [][]string
+	tipAdd    string
+	tipRemove string
+	linked    func(home string) bool // whether the agent's settings name it already
 }
 
 func (a *App) agentLinks() []agentLink {
 	mcp := a.localURL() + mcpPath
+	pluginDir := a.magpiePluginDir()
+	home := homeDir()
+	installedSpec, _ := magpiePluginSpec(home)
+	rmTarget := installedSpec
+	if rmTarget == "" {
+		rmTarget = pluginDir
+	}
+	var magpieAdd [][]string
+	if installedSpec != "" && !samePath(installedSpec, pluginDir) && !fileExists(installedSpec) {
+		magpieAdd = append(magpieAdd, []string{"plugin", "rm", installedSpec})
+		installedSpec = ""
+	}
+	if installedSpec == "" {
+		magpieAdd = append(magpieAdd, []string{"plugin", "add", pluginDir})
+	} else {
+		magpieAdd = append(magpieAdd, []string{"plugin", "on", installedSpec})
+	}
+	if !magpiePluginSignedIn(home) {
+		magpieAdd = append(magpieAdd, []string{"plugin", "login", agentName, "1"})
+	}
+	magpieAdd = append(magpieAdd, []string{"provider", "refresh", agentName})
+	magpieRm := [][]string{
+		{"plugin", "logout", agentName},
+		{"plugin", "rm", rmTarget},
+	}
 	return []agentLink{
 		{id: "magpie", agent: "Magpie", cli: magpieExe,
-			add: []string{"provider", "add", agentName, "url=" + a.localURL() + "/v1", "responses=" + a.localURL() + "/v1",
-				"anthropic=" + a.localURL(), "key=" + localKey, "models=" + localModel, "list=off"},
-			remove: []string{"provider", "rm", agentName},
-			linked: func(home string) bool {
-				return holds(filepath.Join(home, ".config", "magpie", "providers.json"), `"`+agentName+`"`)
-			}},
+			addSteps:  magpieAdd,
+			rmSteps:   magpieRm,
+			tipAdd:    "运行 magpie plugin add " + pluginDir + " && magpie plugin login " + agentName + " 1",
+			tipRemove: "运行 magpie plugin rm " + rmTarget,
+			linked:    magpieLinked},
 		{id: "claude", agent: "Claude Code", cli: func() string { return findCLI("claude") },
-			add:    []string{"mcp", "add", "--scope", "user", "--transport", "http", agentName, mcp},
-			remove: []string{"mcp", "remove", "--scope", "user", agentName},
-			linked: claudeKnows},
+			addSteps:  [][]string{{"mcp", "add", "--scope", "user", "--transport", "http", agentName, mcp}},
+			rmSteps:   [][]string{{"mcp", "remove", "--scope", "user", agentName}},
+			tipAdd:    "运行 claude mcp add --scope user --transport http " + agentName + " " + mcp,
+			tipRemove: "运行 claude mcp remove --scope user " + agentName,
+			linked:    claudeKnows},
 		{id: "codex", agent: "Codex", cli: func() string { return findCLI("codex") },
-			add:    []string{"mcp", "add", agentName, "--url", mcp},
-			remove: []string{"mcp", "remove", agentName},
+			addSteps:  [][]string{{"mcp", "add", agentName, "--url", mcp}},
+			rmSteps:   [][]string{{"mcp", "remove", agentName}},
+			tipAdd:    "运行 codex mcp add " + agentName + " --url " + mcp,
+			tipRemove: "运行 codex mcp remove " + agentName,
 			linked: func(home string) bool {
 				file := filepath.Join(home, ".codex", "config.toml")
 				if dir := os.Getenv("CODEX_HOME"); dir != "" {
@@ -142,12 +229,18 @@ func (a *App) linkAgent(l agentLink, add bool) {
 		return
 	}
 	a.agents.busy, a.agents.err = l.id, ""
-	args, done := l.add, "已接到 "+l.agent
+	steps, done := l.addSteps, "已接到 "+l.agent
 	if !add {
-		args, done = l.remove, "已从 "+l.agent+" 移除"
+		steps, done = l.rmSteps, "已从 "+l.agent+" 移除"
 	}
 	a.once("link", func() {
-		err := runCLI(l.cli(), args...)
+		var err error
+		exe := l.cli()
+		for _, args := range steps {
+			if stepErr := runCLI(exe, args...); stepErr != nil && err == nil {
+				err = stepErr
+			}
+		}
 		linked := l.linked(homeDir())
 		a.apply(func() {
 			a.agents.busy = ""
@@ -166,6 +259,45 @@ func (a *App) linkAgent(l agentLink, add bool) {
 			a.flash(done)
 			a.once("access", a.accessJob())
 		})
+	})
+}
+
+// refreshMagpiePlugin nudges Magpie's plugin cache (`magpie provider refresh colab-yoga`) when the
+// loaded model changes. It never writes providers.json or settings.json.
+func (a *App) refreshMagpiePlugin() {
+	if a.disableBackground {
+		return
+	}
+	var alias string
+	var known bool
+	switch {
+	case a.connected && a.status != nil && a.status.LLM != nil:
+		if a.status.LLM.Online {
+			alias = strings.TrimSpace(a.status.LLM.Alias)
+			known = alias != ""
+		} else {
+			known = true
+		}
+	case a.access.Llama.OK:
+		alias = strings.TrimSpace(a.access.Llama.Alias)
+		known = alias != ""
+	case a.acct.Known && a.acct.LoggedIn && a.acct.Active == 0 && !a.waking:
+		known = true
+	}
+	if !known || (a.magpieRefreshed && alias == a.magpieRefreshAlias) {
+		return
+	}
+	if !magpieLinked(homeDir()) {
+		return
+	}
+	exe := magpieExe()
+	if exe == "" {
+		return
+	}
+	a.magpieRefreshed, a.magpieRefreshAlias = true, alias
+	a.once("magpie-refresh", func() {
+		_ = runCLI(exe, "provider", "refresh", agentName)
+		a.once("access", a.accessJob())
 	})
 }
 
@@ -279,11 +411,10 @@ func (a *App) agentsDialog() {
 				}
 				return ""
 			}, tip: func() string {
-				args := l.add
 				if linked() {
-					args = l.remove
+					return l.tipRemove
 				}
-				return "运行 " + strings.ToLower(strings.Fields(l.agent)[0]) + " " + strings.Join(args, " ")
+				return l.tipAdd
 			}, do: func() { a.linkAgent(l, !linked()) }}, small)
 		}
 		ui.Column().Style(s.Gap(6), s.Padding(0, 22)).Children(func() {
@@ -308,7 +439,7 @@ func (a *App) agentsDialog() {
 					})
 				})
 				ui.Show(has("magpie"), func() {
-					row("Magpie", "加一个供应商，之后在各个 agent 里选 "+agentName+"/"+localModel, func() { linkButton("magpie") })
+					row("Magpie", "安装原生动态插件，只暴露云端当前已加载的模型（未加载时为 0 个），不改 providers.json。", func() { linkButton("magpie") })
 				})
 				row("OpenCode", "合并进 opencode.json", func() { copying("复制配置", a.openCodeConfig(), "已复制 OpenCode 配置") })
 				row("其他软件", "选「OpenAI 兼容」。模型名填 "+localModel+"，Key 随便填。", func() {
