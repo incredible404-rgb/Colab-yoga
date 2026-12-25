@@ -58,7 +58,8 @@ func TestTheAppearancePage(t *testing.T) {
 	if again := newApp(a.paths).dressed; again.Canvas["dark"] != "#141416" || again.Accent != "#8B7CF6" {
 		t.Errorf("not remembered: %+v", again)
 	}
-	click("浅色") // the background chosen was for dark
+	click("浅色")                 // the background chosen was for dark
+	tt.Advance(3 * time.Second) // the dark side is kept for another click, and then goes
 	if at() != "#FFFFFF" || a.dressed.Canvas["dark"] != "#141416" {
 		t.Errorf("%s %+v", at(), a.dressed)
 	}
@@ -139,8 +140,8 @@ func TestTheAppearancePageStaysInPlace(t *testing.T) {
 	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 250)
 	tt.Advance(500 * time.Millisecond)
 	was, _ := tt.Find("紫")
-	if a.pageScroll.Y() < 100 {
-		t.Fatalf("not scrolled: %v", a.pageScroll.Y())
+	if a.pageScroll[darkSide].Y() < 100 {
+		t.Fatalf("not scrolled: %v", a.pageScroll[darkSide].Y())
 	}
 	if err := tt.Click("紫"); err != nil {
 		t.Fatal(err)

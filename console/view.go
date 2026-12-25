@@ -19,30 +19,42 @@ import (
 func (a *App) view() {
 	a.rail = nil // the catalog and running model can change while the tray alone shows
 	c := ui.Current()
-	theme := ui.NewSignal(a.dressed.worn(a.themeName)) // of the view as it is
+	var sides *sides
 	key := a.viewKey()
 	ui.Watch(a.follow(a.dressKey), func(string, string) {
-		c.SetTheme(a.dressed.theme(a.themeName))
 		if key == a.viewKey() { // other fonts alone
-			theme.Set(a.dressed.worn(a.themeName))
+			c.SetTheme(a.dressed.theme(a.themeName))
+			if sides != nil {
+				sides.dressed()
+			}
 		}
 	})
+	ui.Watch(a.turns.Get, func(int, int) {
+		if sides != nil {
+			sides.turn(a.spread)
+		}
+		a.spread = ui.Point{}
+	})
 	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
+	sideWaves() // compiled on the side by the time it is needed
 	waves := newWaves(c)
 	var worn ui.Element
 	made := false
 	ui.DynamicOn(a.follow(a.viewKey), func(now string) {
+		key = now
 		dress(a.dressed, a.themeName)
-		if key = now; made {
-			theme = ui.NewSignal(a.dressed.worn(a.themeName))
+		if made {
+			c.SetTheme(a.dressed.theme(a.themeName))
 		}
 		still = made // made again in other colors, nothing arrives
 		defer func() { still = false }()
 		last := worn
-		worn = ui.Themed(theme).Style(s.Size(s.Fill), s.Background(pal.Bg), lookMotion).Children(func() {
-			a.dialogs()
-			ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
+		worn = ui.Column().Style(s.Size(s.Fill), lookMotion).Children(func() {
+			sides = a.newSides(c)
+			ui.Themed(func() *ui.Theme { return sides.theme[sides.now.Get()].Get() }).
+				Style(s.Position(s.Absolute), s.Background(s.Transparent)).Children(a.dialogs)
 		})
+		a.sides = sides
 		if made {
 			waves.send(last, a.spread)
 			a.spread = ui.Point{}
@@ -78,7 +90,8 @@ func LayerEffect(pos vec2) vec4 {
 	return holeShader{h, h.Uniform("At"), h.Uniform("Open"), h.Uniform("Shown")}
 })
 
-// waves are the looks on their way over the window. Each view that was left lies over the one that
+// waves are looks of other colors on their way over the window (the two sides of one look: sides.go).
+// Each view that was left lies over the one that
 // took its place, with a hole that grows from what was clicked: clicks that come faster than a wave
 // crosses the window send one after another, and through each shows the next.
 //
@@ -86,13 +99,13 @@ func LayerEffect(pos vec2) vec4 {
 // as a Mask took it 25). It takes no clicks: the newest view does, wherever, from the first moment.
 type waves struct {
 	c    *ui.Context
-	all  [16]wave // more than anybody clicks while one crosses
+	all  [maxWaves]lookWave // more than anybody clicks while one crosses
 	sent int
 }
 
-// wave belongs to the window, not to a view: what a view makes stops as the view goes, which the next
+// lookWave belongs to the window, not to a view: what a view makes stops as the view goes, which the next
 // click has it do.
-type wave struct {
+type lookWave struct {
 	open, shown *ui.Animated
 	view        ui.Element
 	values      *shader.Values
@@ -625,7 +638,7 @@ func (a *App) nav() {
 }
 
 func (a *App) navList() {
-	ui.ScrollView().TrackScroll(a.navScroll).Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
+	ui.ScrollView().TrackScroll(a.navScroll[a.side]).Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
 		a.navRow("dashboard", "仪表盘", "算力 · 模型 · 接入")
 		a.navRow("connection", "连接", "实例 · 留多久 · 服务地址")
 		a.navRow("look", "外观", "颜色 · 字体")
@@ -716,29 +729,21 @@ func (a *App) accountChip() {
 // themeButton switches between the dark and the light theme; it shows the one in use.
 func (a *App) themeButton() {
 	var b ui.Element
-	isLight := func() bool { return a.themeName == "light" }
-	label := a.follow(func() string {
-		if isLight() {
-			return "切换到深色"
-		}
-		return "切换到浅色"
-	})
+	label, icon, other := "切换到浅色", iconMoon, "light"
+	if a.side == lightSide {
+		label, icon, other = "切换到深色", iconSun, "dark"
+	}
 	b = ui.ButtonBase().Style(s.Size(34), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised)), colorMotion).
-		Label(label).Tooltip(label).OnClick(a.on(func() {
+		Label(label).Tooltip(label).OnClick(func() { // no part of the state changes with it that a view shows
 		a.from(b)
-		if isLight() {
-			a.setTheme("dark")
-		} else {
-			a.setTheme("light")
+		a.setTheme(other)
+	}).OnHover(func(in bool) {
+		if in {
+			a.sides.prepare()
 		}
-	})).Children(func() {
-		ui.Icon(a.follow(func() *ui.SVG {
-			if isLight() {
-				return iconSun
-			}
-			return iconMoon
-		})).Style(s.Size(16))
+	}).Children(func() {
+		ui.Icon(icon).Style(s.Size(16))
 	})
 	press(b, b, 0.92, nil)
 }
@@ -1206,7 +1211,7 @@ func (a *App) modelLoad(m Model) {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 func (a *App) pages() {
-	ui.ScrollView().TrackScroll(a.pageScroll).Style(s.Size(s.Fill)).Children(func() {
+	ui.ScrollView().TrackScroll(a.pageScroll[a.side]).Style(s.Size(s.Fill)).Children(func() {
 		// Made anew for each page: the page left lifts and fades out over the next, whose
 		// header and cards rise in one after another (arrive).
 		ui.DynamicOn(a.follow(func() string { return a.page }), func(page string) {

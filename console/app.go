@@ -81,7 +81,11 @@ type App struct {
 	themeName      string // "dark" | "light"
 	dressed        appearance
 	// Where the page and the rail are scrolled to, for a view made anew in other colors.
-	pageScroll, navScroll *ui.ScrollState
+	pageScroll, navScroll [2]*ui.ScrollState // by side
+	side                  int                // the one being made (sides.go)
+	sides                 *sides
+	turns                 *ui.Signal[int] // counts the changes of the theme
+	themeSaved            *time.Timer
 	spread                ui.Point // where the next look spreads from (waves)
 	ctxK                  int
 	hfToken               string
@@ -194,7 +198,8 @@ func newApp(p Paths) *App {
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
 		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel(),
 		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false), askQuitAll: ui.NewSignal(false),
-		pageScroll: ui.NewScrollState(), navScroll: ui.NewScrollState()}
+		turns:      ui.NewSignal(0),
+		pageScroll: [2]*ui.ScrollState{ui.NewScrollState(), ui.NewScrollState()}, navScroll: [2]*ui.ScrollState{ui.NewScrollState(), ui.NewScrollState()}}
 	m := a.set.Load()
 	a.serverURL = str(m, "colabServerURL", "")
 	a.tsURL.Set(str(m, "accessTailscaleURL", ""))
@@ -1223,9 +1228,27 @@ func (a *App) setGPU(g string) {
 }
 
 func (a *App) setTheme(name string) {
+	if name == a.themeName {
+		return
+	}
 	a.themeName = name
-	_ = a.set.Set(map[string]any{"consoleTheme": name})
+	if paired(a.dressed) {
+		a.turns.Update(func(n int) int { return n + 1 })
+	} else {
+		a.changed()
+	}
+	if !a.live {
+		a.saveTheme()
+		return
+	}
+	// Written once the clicks are over: a file for each would hold up the wave.
+	if a.themeSaved != nil {
+		a.themeSaved.Stop()
+	}
+	a.themeSaved = time.AfterFunc(600*time.Millisecond, func() { a.onMain(a.saveTheme) })
 }
+
+func (a *App) saveTheme() { _ = a.set.Set(map[string]any{"consoleTheme": a.themeName}) }
 
 func readGroupSet(m map[string]any, key string) map[string]bool {
 	out := map[string]bool{}

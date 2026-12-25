@@ -40,7 +40,11 @@ func (a *App) choice(label string, options []option, at func() int, choose func(
 	sel := ui.NewSignal(ui.Untrack(at))
 	ui.Watch(a.follow(at), func(i, _ int) { sel.Set(i) })
 	parts := ui.SegmentedBase(sel)
-	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() { a.from(parts.Group); choose(sel.Peek()) })).Children(func() {
+	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() {
+		a.from(parts.Group)
+		choose(sel.Peek())
+		sel.Set(ui.Untrack(at)) // what it says is what is so
+	})).Children(func() {
 		for i, o := range options {
 			chosen := func() bool { return sel.Get() == i }
 			parts.Segment().Style(choiceItem).Label(o.name).Children(func() {

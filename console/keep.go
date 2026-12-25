@@ -500,6 +500,9 @@ func (a *App) quit() {
 
 func (a *App) leave() {
 	a.left = true
+	if a.themeSaved != nil && a.themeSaved.Stop() {
+		a.saveTheme()
+	}
 	if a.live {
 		a.closeLocal()
 		mygo.App.Quit()

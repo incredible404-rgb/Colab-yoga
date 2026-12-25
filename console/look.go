@@ -38,6 +38,9 @@ func (a *App) viewKey() string {
 	colors := a.dressed
 	colors.Titles, colors.Font = "", ""
 	b, _ := json.Marshal(colors)
+	if paired(a.dressed) {
+		return string(b)
+	}
 	return a.themeName + string(b)
 }
 
@@ -74,6 +77,8 @@ var canvases = map[string][]option{
 var accents = []option{{blueOnDark, "蓝"}, {"#8B7CF6", "紫"}, {"#E36BAE", "粉"}, {"#D97757", "陶土"}, {"#E0A030", "琥珀"}, {"#3FB68B", "绿"}, {"#A1A1AA", "灰"}}
 
 func (a *App) lookPage() {
+	side := a.side
+	mode := sideName[side]
 	a.pageHeader("外观", is("改了马上生效，只存在这台电脑。"))
 	card(1, "样式", "从一套开始，再改下面的颜色和字体。", func() {
 		var reset ui.Element
@@ -93,25 +98,22 @@ func (a *App) lookPage() {
 			}
 		})
 		a.choice("明暗", []option{{name: "深色"}, {name: "浅色"}}, func() int {
-			if a.themeName == "light" {
-				return 1
-			}
-			return 0
-		}, func(i int) { a.setTheme([]string{"dark", "light"}[i]) })
+			return side
+		}, func(i int) { a.setTheme(sideName[i]) })
 	})
 	card(2, "颜色", "选一个底色和一个强调色，其余的颜色会跟着算好。", nil, func() {
 		labeled("底色", func() {
-			a.swatches(canvases[a.themeName], func() string { return hexOf(a.dressed.palette(a.themeName).Bg) }, func(v string) {
+			a.swatches(canvases[mode], func() string { return hexOf(a.dressed.palette(mode).Bg) }, func(v string) {
 				a.restyle(func(l *appearance) {
 					if l.Canvas == nil {
 						l.Canvas = map[string]string{}
 					}
-					l.Canvas[a.themeName] = v
+					l.Canvas[mode] = v
 				})
 			})
 		})
 		labeled("强调色", func() {
-			a.swatches(accents, func() string { return a.dressed.accent(a.themeName) }, func(v string) {
+			a.swatches(accents, func() string { return a.dressed.accent(mode) }, func(v string) {
 				a.restyle(func(l *appearance) { l.Accent = v })
 			})
 		})
@@ -146,7 +148,7 @@ func labeled(name string, body func()) {
 // styleTile shows a style by a small window in its own colors.
 func (a *App) styleTile(x styleOf) {
 	p, name := x.dark, x.name[0]
-	if a.themeName == "light" {
+	if a.side == lightSide {
 		p, name = x.light, x.name[1]
 	}
 	on := a.follow(func() bool { return a.dressed.Style == x.id })
@@ -265,8 +267,10 @@ func (a *App) agentLookTool(_ context.Context, args json.RawMessage) (any, error
 			}
 		}
 		if in.Mode != "" || !reflect.DeepEqual(in.appearance, appearance{}) {
-			if failed = a.setAppearance(l); failed != nil {
-				return
+			if !reflect.DeepEqual(in.appearance, appearance{}) {
+				if failed = a.setAppearance(l); failed != nil {
+					return
+				}
 			}
 			if in.Mode != "" {
 				a.setTheme(in.Mode)

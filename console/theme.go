@@ -251,7 +251,8 @@ const (
 	fontMono  = "Anthropic Mono Web, Cascadia Mono, Consolas, Noto Sans SC"
 )
 
-// pal is what the view draws with. In another look the view is made anew (App.view).
+// pal is what the view draws with. Each color shows its dark or its light side as the theme around it
+// says, so that both sides of a look can show at once (sides.go).
 var pal Palette
 
 // The styles made of the palette, which dress makes again with it.
@@ -289,6 +290,9 @@ func init() { dress(appearance{Style: defaultStyle}, "dark") }
 
 func dress(l appearance, mode string) {
 	pal = l.palette(mode)
+	if paired(l) {
+		pal = pairPalettes(l.palette("light"), l.palette("dark"))
+	}
 	barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
 	quietRow = s.Of(s.Padding(8, 10), s.Radius(10), s.Cursor(s.CursorPointer), s.BorderWidth(1),
@@ -313,6 +317,33 @@ func dress(l appearance, mode string) {
 		warn:    face(pal.Warning.Alpha(0.14), pal.Warning.Alpha(0.26), pal.Warning, pal.Warning.Alpha(0.55)),
 		gray:    s.Of(face(pal.Raised.Alpha(0), pal.Raised.Alpha(0), pal.Off, s.Transparent), s.Cursor(s.CursorDefault)),
 	}
+}
+
+// MyGo tells 224 pairs of colors apart, and shows those past them light. pairs are the ones made.
+var pairs = map[[2]s.Color]bool{}
+
+// paired reports whether the colors of a look have, or can still have, two sides. After many looks
+// of the user's own in one session one does without: its view is made anew for the other side.
+func paired(l appearance) bool {
+	light, dark := l.palette("light"), l.palette("dark")
+	left := 180 - len(pairs)
+	d := dark.roles()
+	for role, c := range light.roles() {
+		if !pairs[[2]s.Color{*c, *d[role]}] {
+			left--
+		}
+	}
+	return left >= 0
+}
+
+func pairPalettes(l, d Palette) Palette {
+	var p Palette
+	light, dark := l.roles(), d.roles()
+	for role, c := range p.roles() {
+		pairs[[2]s.Color{*light[role], *dark[role]}] = true
+		*c = s.LightDark(*light[role], *dark[role])
+	}
+	return p
 }
 
 // worn is the theme within the view, whose background is that of what opens over it: dialogs, menus

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"github.com/egoist/mygo/ui"
 	"slices"
 	"testing"
 	"time"
@@ -195,5 +197,40 @@ func TestQuickClicksSendWaveAfterWave(t *testing.T) {
 	}
 	if want := []bool{false, true, false, true, false, true}; !slices.Equal(corner, want) {
 		t.Errorf("the far corner is light, by turns, %v: every click has a wave that gets there, want %v", corner, want)
+	}
+}
+
+// Both sides of a look are views of the same state: turned to and back, or opened anew, the window
+// looks the same, and holds one view once it is at rest.
+func TestBothSidesOfALookAreTheSameView(t *testing.T) {
+	picture := func(theme string, turns ...string) []byte {
+		a := fakeApp(t)
+		a.themeName = theme
+		a.turns = ui.NewSignal(0)
+		tt := show(t, a, 1100, 700)
+		tt.Advance(2 * time.Second)
+		for _, to := range turns {
+			if err := tt.Click("切换到" + to); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(100 * time.Millisecond)
+		}
+		if len(turns) > 0 && len(a.sides.waves) != len(turns) {
+			t.Errorf("%d waves for %d clicks", len(a.sides.waves), len(turns))
+		}
+		tt.MoveTo(ui.Point{X: 700, Y: 60})
+		tt.Advance(4 * time.Second)
+		if a.sides.up[0].Peek() == a.sides.up[1].Peek() || len(a.sides.pool) != maxWaves {
+			t.Errorf("%s %v: at rest the window holds %v, %v, and %d waves are free", theme, turns, a.sides.up[0].Peek(), a.sides.up[1].Peek(), len(a.sides.pool))
+		}
+		return tt.Image().Pix
+	}
+	for theme, turns := range map[string][][]string{"light": {{"浅色"}, {"浅色", "深色", "浅色"}}, "dark": {{"浅色", "深色"}}} {
+		want := picture(theme)
+		for _, way := range turns {
+			if got := picture("dark", way...); !bytes.Equal(got, want) {
+				t.Errorf("%s by way of %v is not what it is opened as", theme, way)
+			}
+		}
 	}
 }
