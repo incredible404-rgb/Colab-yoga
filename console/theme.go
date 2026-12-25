@@ -124,7 +124,7 @@ func derive(canvas, accent s.Color) Palette {
 	if !dark {
 		p.Success, p.Warning, p.Danger, p.Info, p.Billing = s.Hex("#0E8A5F"), s.Hex("#A66A00"), s.Hex("#D13438"), s.Hex("#2F62F0"), s.Hex("#C2570C")
 	}
-	if luminance(accent) > 0.45 {
+	if luminance(accent) > 0.6 {
 		p.AccentText = s.Hex("#0A0A0A")
 	}
 	return p
