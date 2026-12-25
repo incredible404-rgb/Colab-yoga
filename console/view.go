@@ -5,10 +5,12 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 )
 
 // view is the whole window: a top bar that never scrolls (status and the session's
@@ -27,6 +29,8 @@ func (a *App) view() {
 		}
 	})
 	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
+	hole()
+	var worn ui.Element
 	made := false
 	ui.DynamicOn(a.follow(a.viewKey), func(now string) {
 		dress(a.dressed, a.themeName)
@@ -35,12 +39,13 @@ func (a *App) view() {
 		}
 		still = made // made again in other colors, nothing arrives
 		defer func() { still = false }()
-		view := ui.Themed(theme).Style(s.Size(s.Fill), s.Background(pal.Bg), lookMotion).Children(func() {
+		last := worn
+		worn = ui.Themed(theme).Style(s.Size(s.Fill), s.Background(pal.Bg), lookMotion).Children(func() {
 			a.dialogs()
 			ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
 		})
 		if made {
-			a.reveal(c, view)
+			a.reveal(c, last)
 		}
 		made = true
 	})
@@ -52,37 +57,62 @@ func (a *App) from(el ui.Element) {
 	a.spread = ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
 }
 
-// reveal shows the view in its new colors in a circle that grows from what was clicked, over the last
-// one, which lookMotion keeps for as long. The circle is a clip with round corners, which costs the
-// GPU next to nothing; a gradient as a Mask took it 20 ms a frame.
-func (a *App) reveal(c *ui.Context, view ui.Element) {
+// hole draws what it is on but for a circle, whose edge is sharp and smooth. The window makes it as
+// it opens: it is compiled on the side then, and the process of the local address does without.
+type holeShader struct {
+	*shader.Shader
+	at, open, shown shader.Uniform
+}
+
+var hole = sync.OnceValue(func() holeShader {
+	h := shader.MustCompile(`package main
+
+var At vec2
+var Open float
+var Shown float
+
+func LayerEffect(pos vec2) vec4 {
+	return layerAt(pos) * clamp(distance(pos, At)-Open, 0, 1) * Shown
+}
+`)
+	return holeShader{h, h.Uniform("At"), h.Uniform("Open"), h.Uniform("Shown")}
+})
+
+// reveal opens a hole in the last view, over the one made anew in other colors, that grows from what
+// was clicked. The last view is one picture by then, so that a frame takes the GPU 1 ms (a gradient
+// as a Mask took it 25), and it takes no clicks: the new one does, wherever, from the first moment.
+func (a *App) reveal(c *ui.Context, last ui.Element) {
 	size := c.Size().Peek()
 	at := a.spread
 	a.spread = ui.Point{}
 	if at == (ui.Point{}) { // an agent's
 		at = ui.Point{X: size.Width / 2, Y: size.Height / 2}
 	}
+	hole := hole()
+	values := hole.NewValues()
+	values.Vec2(hole.at, at.X, at.Y)
+	values.Float(hole.open, -1)
+	values.Float(hole.shown, 1)
+	last.Style(s.ZIndex(1)).Effect(hole.Effect(shader.Options{Values: values}))
+
 	far := float32(math.Hypot(float64(max(at.X, size.Width-at.X)), float64(max(at.Y, size.Height-at.Y))))
-	r := ui.NewAnimated(0, ui.Animation{Duration: lookSpread, Ease: ui.CubicBezier(0.5, 0, 0.2, 1)})
-	open := ui.NewSignal(false)
-	view.Style(s.ClipInset(func() s.Inset {
-		r := r.Get()
-		if open.Get() {
-			return s.Inset{}
+	r := ui.NewAnimated(-1, ui.Animation{Duration: lookSpread, Ease: ui.CubicBezier(0.5, 0, 0.2, 1)})
+	fade := ui.NewAnimated(1, fadeTheme)
+	ui.Watch(r.Get, func(v, _ float32) {
+		if fade.Peek() == 1 && v < far { // under less motion it is far at once, and fades
+			values.Float(hole.open, v)
+			last.Repaint()
 		}
-		return s.Inset{Top: at.Y - r, Left: at.X - r, Bottom: size.Height - at.Y - r, Right: size.Width - at.X - r, Radius: r}
-	}))
-	// The first frame makes the view; the circle opens from the next on.
+	})
+	ui.Watch(fade.Get, func(v, _ float32) {
+		values.Float(hole.shown, v)
+		last.Repaint()
+	})
+	// The first frame makes the view and the picture; the hole opens from the next on.
 	c.After(lookReady, func() {
-		if r.Set(far); r.Peek() < far {
-			c.After(lookSpread, func() { open.Set(true) }) // the window may grow from now on
-			return
+		if r.Set(far); r.Peek() >= far {
+			fade.Set(0)
 		}
-		// Under less motion nothing spreads: the view fades in.
-		open.Set(true)
-		fade := ui.NewAnimated(0, fadeTheme)
-		view.Style(s.Opacity(fade.Get))
-		fade.Set(1)
 	})
 }
 
