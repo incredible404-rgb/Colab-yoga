@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"reflect"
 	"slices"
@@ -143,6 +142,9 @@ type App struct {
 	mcpStarting       bool      // a manual start of the local MCP is in flight
 	mcpStartErr       string    // why the last manual start failed; cleared by the next start or a success
 	wakeAt            time.Time // when the wake in flight began
+	grabSeen          string    // the last grab shown to its end
+	past              bool      // what is told now is from a while ago
+	askQuitGrab       *ui.Signal[bool]
 	grab              *grabRun  // the wake in flight still asks for a machine; nil once it has one
 	grabs             int       // machines grabbed so far, for the view to mark each
 	redeploying       bool      // the wake in flight reuses a runtime that was already assigned
@@ -196,7 +198,7 @@ func newApp(p Paths) *App {
 		authCode: ui.NewSignal(""), pickOpen: ui.NewSignal(false),
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
 		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel(),
-		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false), askQuitAll: ui.NewSignal(false),
+		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false), askQuitAll: ui.NewSignal(false), askQuitGrab: ui.NewSignal(false),
 		pageScroll: ui.NewScrollState(), navScroll: ui.NewScrollState()}
 	m := a.set.Load()
 	a.serverURL = str(m, "colabServerURL", "")
@@ -223,6 +225,7 @@ func newApp(p Paths) *App {
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
+	a.grabSeen = str(m, "grabSeen", "")
 	a.wakeLoadLast, _ = m["wakeLoadLast"].(bool)
 	a.folded = readGroupSet(m, "collapsedGroups")
 	a.hidden = readGroupSet(m, "hiddenGroups")
@@ -356,7 +359,9 @@ func (a *App) run() {
 		<-t.C
 		ledger := readLedger(a.paths.Ledger)
 		history := a.historyFile.check(a.paths.History)
+		grab := readGrab(a.paths.Grab)
 		a.applyIf(func() bool {
+			a.joinGrab(grab)
 			changed := a.acceptHistory(history)
 			return a.step(tick, ledger) || changed
 		})
@@ -551,6 +556,10 @@ func (a *App) warnIdle() {
 }
 
 func (a *App) notify(title, body string) {
+	if a.past {
+		a.logf("%s：%s", title, body)
+		return
+	}
 	a.notice = title + "：" + body
 	a.logf("%s：%s", title, body)
 	a.logsAlert = !a.logsOpen
@@ -1113,15 +1122,23 @@ func (a *App) startWake(grab *grabRun) {
 		gpu = a.acct.Accel // another type would give this machine back first
 	}
 	a.wakeGPU = gpu
-	args, limit := a.wakeArgs(gpu, grab != nil), 15*time.Minute
-	var started func(io.WriteCloser)
+	args := a.wakeArgs(gpu, grab != nil)
 	if grab == nil {
-		a.logf("开始唤醒 Colab %s 实例并部署服务端…", gpu)
+		a.logf("开始唤醒 Colab %s 实例并部署后端…", gpu)
 	} else {
 		a.logf("开始抢 Colab %s：没有空闲机器就一直申请…", gpu)
-		limit = grabLimit
-		started = func(in io.WriteCloser) { a.onMain(func() { grab.bridgeStarted(in) }) }
 	}
+	a.followWake(gpu, grab, func(on func(time.Time, string)) error {
+		if grab != nil {
+			return a.startedGrab(grab, args, on)
+		}
+		return a.bridge.Stream(func(line string) { on(time.Now(), line) }, 15*time.Minute, args...)
+	})
+}
+
+// followWake shows a wake, or a grab and the wake it goes over into, by the lines run hands on, each
+// with the time it is from.
+func (a *App) followWake(gpu string, grab *grabRun, run func(on func(time.Time, string)) error) {
 	a.updateTray()
 	if a.disableBackground {
 		return
@@ -1133,11 +1150,13 @@ func (a *App) startWake(grab *grabRun) {
 		reported := false
 		accountRequested := false
 		var firstStatus <-chan struct{}
-		err := a.bridge.Stream(func(line string) {
+		err := run(func(at time.Time, line string) {
 			a.apply(func() {
+				a.past = a.now().Sub(at) > 10*time.Minute // read again by a window opened since: no news
+				defer func() { a.past = false }()
 				switch {
 				case strings.HasPrefix(line, "WAKE_GRAB:"):
-					a.noteGrab(line)
+					a.noteGrab(at, line)
 				case strings.HasPrefix(line, "WAKE_MACHINE:"):
 					active := a.acct.Active
 					a.gotMachine(strings.TrimPrefix(line, "WAKE_MACHINE:"))
@@ -1179,7 +1198,7 @@ func (a *App) startWake(grab *grabRun) {
 					}
 				}
 			})
-		}, limit, started, args...)
+		})
 		// Connect before the wake is called done, so the window goes from the wake's last
 		// stage to the connected server without showing "no instance" in between.
 		if firstStatus == nil && err == nil {
@@ -1191,6 +1210,10 @@ func (a *App) startWake(grab *grabRun) {
 		a.apply(func() {
 			g := a.grab
 			a.waking, a.grab = false, nil
+			if grab != nil && grab.id != "" {
+				a.grabSeen = grab.id
+				_ = a.set.Set(map[string]any{"grabSeen": grab.id})
+			}
 			if !accountRequested || err != nil {
 				a.requestAccount()
 			}

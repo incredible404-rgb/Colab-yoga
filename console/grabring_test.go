@@ -39,7 +39,7 @@ func TestAGrabThatWaitsCountsDown(t *testing.T) {
 	if lit("5") == 0 {
 		t.Fatal("the ring shows nothing of a request under way")
 	}
-	a.noteGrab(`WAKE_GRAB: {"attempt": 5, "next_s": 60, "reason": "请求太频繁，放慢一些"}`)
+	a.noteGrab(a.now(), `WAKE_GRAB: {"attempt": 5, "next_s": 60, "reason": "请求太频繁，放慢一些"}`)
 	tt.Frame()
 	pass(time.Second)
 	if n := lit("5"); !hasTextPart(tt, "00:59 后再申请") || n != 0 {

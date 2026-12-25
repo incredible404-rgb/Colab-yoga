@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import time
+import shutil
 import os
 import subprocess
 import sys
@@ -291,27 +293,48 @@ class GrabTests(unittest.TestCase):
         self.assertEqual(len(self.asked), 1)
 
 
-class StdinCancelTests(unittest.TestCase):
-    def _cancelled(self, text: str, timeout: float) -> bool:
-        with mock.patch.object(cb.sys, "stdin", io.StringIO(text)):
-            return cb._cancel_from_stdin().wait(timeout)
+class ApartTests(unittest.TestCase):
+    """The grab that is a process of its own, as those who start, read and stop it see it."""
 
-    def test_a_line_or_the_end_of_stdin_stops_it(self) -> None:
-        self.assertTrue(self._cancelled("cancel\n", 5))
-        self.assertTrue(self._cancelled("", 5))  # whoever started it is gone
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.enterContext(mock.patch.object(cb, "_colab_yoga_config_dir", lambda: str(self.dir)))
+        self.runs: list = []
 
-    def test_an_open_stdin_does_not(self) -> None:
-        read, write = os.pipe()
-        with os.fdopen(read) as stdin, mock.patch.object(cb.sys, "stdin", stdin):
-            cancel = cb._cancel_from_stdin()
-            self.assertFalse(cancel.wait(0.2))
-            os.write(write, b"something else\n")
-            self.assertFalse(cancel.wait(0.2))
-            os.write(write, b"cancel\n")
-            self.assertTrue(cancel.wait(5))
-            os.close(write)
+    def spawn(self, cmd, **_kw):
+        """In place of the process: it says who it is, as cmd_grab_run does first."""
+        self.runs.append(cmd)
+        (self.dir / "grab.json").write_text(json.dumps({"id": cmd[cmd.index("--id") + 1], "pid": os.getpid(), "gpu": "G4"}))
+        return True
 
-    def test_only_a_grab_listens(self) -> None:
+    def test_a_second_start_joins_the_first(self) -> None:
+        with mock.patch.object(cb, "_spawn_detached", self.spawn):
+            one, two = cb.cmd_grab_start("G4", "some-model"), cb.cmd_grab_start("A100")
+        self.assertEqual((one["ok"], two["ok"], two["already"], two["id"], two["gpu"]), (True, True, True, one["id"], "G4"))
+        self.assertEqual(len(self.runs), 1)
+        self.assertEqual(self.runs[0][self.runs[0].index("grab_run"):], ["grab_run", "--gpu", "G4", "--id", one["id"], "--load", "some-model"])
+
+    def test_what_an_old_grab_left_does_not_touch_the_next(self) -> None:
+        (self.dir / "grab.json").write_text(json.dumps({"id": "old", "pid": os.getpid(), "ended": 1, "exit": 1}))
+        (self.dir / "grab.log").write_text("1\told\n")
+        (self.dir / "grab.stop").write_text("old")
+        self.assertFalse(cb.grab_status()["alive"])
+        self.assertEqual(cb.cmd_grab_stop(), {"ok": True, "running": False})
+        with mock.patch.object(cb, "_spawn_detached", self.spawn):
+            run = cb.cmd_grab_start("G4")["id"]
+        self.assertFalse((self.dir / "grab.log").exists() or (self.dir / "grab.stop").exists())
+        self.assertTrue(cb.cmd_grab_stop()["running"])
+        self.assertEqual((self.dir / "grab.stop").read_text(), run)
+
+    def test_a_wake_does_not_run_beside_a_grab(self) -> None:
+        (self.dir / "grab.json").write_text(json.dumps({"id": "x", "pid": os.getpid()}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(cb, "cmd_wake", lambda *a, **k: self.fail("woke")):
+            self.assertEqual(cb.main(["wake", "--gpu", "G4"]), 1)
+        self.assertIn("WAKE_ERROR", out.getvalue())
+
+    def test_only_a_grab_can_be_stopped(self) -> None:
         seen = []
         self.addCleanup(setattr, sys, "stdout", sys.stdout)
         with mock.patch.object(cb, "cmd_wake", lambda gpu, **kw: seen.append(kw.get("grab")) or True):
@@ -321,40 +344,79 @@ class StdinCancelTests(unittest.TestCase):
         self.assertFalse(seen[1].is_set())
 
 
-# A grab as the console runs it, with a Colab that says no for a while and then yes.
+# The process of a grab, with a Colab that says no twice and then yes.
 GRAB_PROCESS = """
-import sys, time, types
+import os, sys, time, types
 sys.path.insert(0, sys.argv[1])
 import colab_yoga_bridge as cb
-gone = sys.argv[2]
+gone, opened = sys.argv[2] + '/released', sys.argv[2] + '/opened'
+cb._colab_yoga_config_dir = lambda: sys.argv[2]
+asked = []
 def assign(*a, **k):
-    print('asked', flush=True)
+    asked.append(1)
+    time.sleep(0.4)
+    if len(asked) < 3:
+        raise cb.ColabRequestError('refused', request=None, response=types.SimpleNamespace(status_code=503, headers={}))
+    print('last one', flush=True)
     time.sleep(1.5)
     return types.SimpleNamespace(endpoint='late', runtime_proxy_info=types.SimpleNamespace(token='t', url='u', expires_at=lambda: None))
+def broken(*a):
+    raise RuntimeError('deployment is not under test')
+cb.GRAB_EVERY_S = 0.1
 cb.state = types.SimpleNamespace(sync_sessions=lambda: ({}, []), prune_session=lambda n: None,
     client=types.SimpleNamespace(assign=assign, unassign=lambda ep: open(gone, 'w').write(ep), _get_assignment=lambda *a: None),
     store=types.SimpleNamespace(add=lambda s: None, list=lambda: []), history=None)
 cb.SessionState = lambda **k: types.SimpleNamespace(**k)
 cb._has_valid_token = lambda: True
 cb.ledger_poll = lambda *a: None
+cb.spawn_keeper = lambda: True
+cb.ContentsClient = broken
 cb._wait_for_runtime_ready = lambda s, timeout_s=0: True
-cb.run_cli(['wake', '--gpu', 'G4', '--grab', '--stdin-cancel'])
+cb._open_console_in_tray = lambda: open(opened, 'a').write('x')
+cb.run_cli(['grab_run', '--gpu', 'G4', '--id', 'this-one'])
+"""
+
+# Who starts it, and is gone at once.
+STARTER = """
+import subprocess, sys
+sys.path.insert(0, sys.argv[2])
+import colab_yoga_bridge as cb
+cb._spawn_detached([sys.executable, '-X', 'utf8', '-c', *sys.argv[1:]])
 """
 
 
-class ConsoleGoneTests(unittest.TestCase):
-    def test_a_machine_that_comes_after_the_console_went_is_given_back(self) -> None:
-        gone = Path(tempfile.mkdtemp()) / "released"
-        grab = subprocess.Popen([sys.executable, "-X", "utf8", "-c", GRAB_PROCESS, str(Path(cb.__file__).parent), str(gone)],
-                                env={**os.environ, "LOCALAPPDATA": str(gone.parent)},  # a real wake keeps books
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        for line in grab.stdout:
-            if line.startswith(b"asked"):
-                break
-        grab.stdin.close()  # as when the console's process ends: both pipes go at once
-        grab.stdout.close()
-        self.assertEqual(grab.wait(20), 1)
-        self.assertEqual(gone.read_text(), "late")
+class ProcessTests(unittest.TestCase):
+    def grab(self, stop: bool) -> tuple[Path, list[tuple[float, str]]]:
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        starter = subprocess.run([sys.executable, "-X", "utf8", "-c", STARTER, GRAB_PROCESS, str(Path(cb.__file__).parent), str(folder)],
+                                 env={**os.environ, "LOCALAPPDATA": str(folder)}, timeout=30, capture_output=True)
+        self.assertEqual(starter.returncode, 0, starter.stderr)
+        log, told = folder / "grab.log", False
+        with mock.patch.object(cb, "_colab_yoga_config_dir", lambda: str(folder)):
+            for _ in range(300):
+                if stop and not told and log.exists() and "last one" in log.read_text("utf-8"):
+                    told = cb.cmd_grab_stop()["running"]
+                if "ended" in cb.grab_status():
+                    break
+                time.sleep(0.1)
+            st = cb.grab_status()
+        self.assertEqual((st["id"], st["gpu"], st["alive"], st["exit"]), ("this-one", "G4", False, 1))
+        return folder, [(float(at), line) for at, line in (x.split("\t", 1) for x in log.read_text("utf-8").splitlines())]
+
+    def test_it_goes_on_without_who_started_it_and_has_the_console_opened(self) -> None:
+        folder, lines = self.grab(stop=False)
+        self.assertEqual([json.loads(x[11:])["attempt"] for _, x in lines if x.startswith("WAKE_GRAB: ")], [1, 2])
+        self.assertTrue(any(x.startswith("WAKE_MACHINE:") for _, x in lines))
+        self.assertEqual([at for at, _ in lines], sorted(at for at, _ in lines))
+        self.assertLess(time.time() - lines[-1][0], 30)
+        self.assertEqual((folder / "opened").read_text(), "xx")  # as billing began, and as the deployment failed
+
+    def test_stopped_as_colab_says_yes_it_gives_the_machine_back(self) -> None:
+        folder, lines = self.grab(stop=True)
+        self.assertEqual((folder / "released").read_text(), "late")
+        self.assertEqual(lines[-1][1], "WAKE_ERROR: 已停止抢机器")
+        self.assertFalse((folder / "opened").exists())  # stopped as asked is nothing to tell
 
 
 if __name__ == "__main__":

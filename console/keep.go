@@ -484,6 +484,13 @@ func (a *App) reminderBar() {
 
 // quit leaves the console, asking first when a machine goes on billing.
 func (a *App) quit() {
+	if a.grab != nil && !a.grab.stopping {
+		if a.live {
+			a.showWindow()
+		}
+		a.askQuitGrab.Set(true)
+		return
+	}
 	if a.acct.Active > 0 {
 		if a.live {
 			a.showWindow()
@@ -510,6 +517,15 @@ func (a *App) leave() {
 }
 
 func (a *App) quitDialog() {
+	ui.AlertDialog(a.askQuitGrab, a.follow(func() string {
+		if a.grab == nil {
+			return "正在抢机器，退出后还继续吗？"
+		}
+		return "正在抢 " + a.grab.gpu + "，退出后还继续吗？"
+	}), "继续抢的话，抢到就开始计费，到时会自动打开 Colab-yoga 告诉你。再打开时也能接着看进度。",
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "继续抢，只退出", OnClick: a.on(a.leave)},
+		ui.AlertButton{Label: "停止抢并退出", OnClick: a.on(func() { a.stopGrab(); a.leave() })})
 	release := a.on(func() { a.leaveAfterRelease = true; a.release() })
 	stays := func() string {
 		cost := ""

@@ -202,7 +202,7 @@ func TestWakeLoadLast(t *testing.T) {
 	for _, grab := range []bool{false, true} {
 		want := []string{"wake", "--gpu", "G4"}
 		if grab {
-			want = append(want, "--grab", "--stdin-cancel")
+			want[0] = "grab_start"
 		}
 		if got := a.wakeArgs("G4", grab); !slices.Equal(got, append(want, "--load", a.lastModel)) {
 			t.Errorf("wake: %q", got)

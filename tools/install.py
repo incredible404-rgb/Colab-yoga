@@ -1330,6 +1330,49 @@ foreach ($LnkPath in $LnkPaths) {
 
 # ─── Step (e): Restart console & keeper ──────────────────────────────────────────
 
+def stop_grab(paths: InstallPaths, dry_run: bool):
+    """A grab runs from the files that are about to be replaced. It is asked to stop, not killed: killed
+    right after Colab said yes, it would leave a machine billing."""
+    def runs() -> dict | None:
+        try:
+            st = json.loads((paths.target_config / "grab.json").read_text(encoding="utf-8"))
+            return st if "ended" not in st and _pid_runs(int(st["pid"])) else None
+        except (OSError, ValueError, KeyError):
+            return None
+
+    st = runs()
+    if st is None:
+        return
+    if dry_run:
+        print("[dry-run] grab: would stop")
+        return
+    print("grab: stopping (waits for the request in flight, up to a minute)...")
+    (paths.target_config / "grab.stop").write_text(st["id"], encoding="ascii")
+    for _ in range(140):
+        if runs() is None:
+            print("grab: stopped; start it again in the console")
+            return
+        time.sleep(0.5)
+    raise SystemExit("grab: it does not stop. Try again once it has a machine or is stopped in the console.")
+
+
+def _pid_runs(pid: int) -> bool:
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: not ended
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
 def stop_keeper(paths: InstallPaths, dry_run: bool):
     keeper_json = paths.target_config / "keeper.json"
     if not keeper_json.is_file():
@@ -1563,6 +1606,7 @@ def main(argv=None) -> int:
         if state["keeper_stopped"] or args.check or args.console_only:
             return
         state["keeper_stopped"] = True
+        stop_grab(paths, args.dry_run)
         stop_keeper(paths, args.dry_run)
 
     if args.console_only:

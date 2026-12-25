@@ -40,6 +40,7 @@ type Paths struct {
 	Keeper    string
 	Keep      string // how long each machine is kept (keep.go)
 	Reminders string // what the keeper has to say
+	Grab      string // the grab that runs or ran last; beside it its .log and .stop (grab.go)
 	Ledger    string // the official balance as the keeper samples it (colab_yoga_bridge.py ledger_observe)
 	History   string // past sessions, written only by the bridge
 	Token     string // the server's control token, written by the bridge (wake, discover_url)
@@ -129,6 +130,7 @@ func pathsForOS(goos, local, appDir string) Paths {
 		Keeper:    filepath.Join(cfg, "keeper.json"),
 		Keep:      filepath.Join(cfg, "keep.json"),
 		Reminders: filepath.Join(cfg, "reminders.json"),
+		Grab:      filepath.Join(cfg, "grab.json"),
 		Ledger:    filepath.Join(cfg, "ledger.json"),
 		History:   filepath.Join(cfg, "history.json"),
 		Token:     filepath.Join(cfg, "server_token.json"),
@@ -488,23 +490,13 @@ func (b *Bridge) RunJSON(timeout time.Duration, args ...string) (map[string]any,
 }
 
 // Stream runs a long subcommand (wake) and hands each output line to onLine; past the limit
-// the process is killed. With started, the process reads from a pipe, which started gets.
-func (b *Bridge) Stream(onLine func(string), limit time.Duration, started func(io.WriteCloser), args ...string) error {
+// the process is killed.
+func (b *Bridge) Stream(onLine func(string), limit time.Duration, args ...string) error {
 	cmd := b.cmd(b.p.Python, args...)
-	var in io.WriteCloser
-	if started != nil {
-		var err error
-		if in, err = cmd.StdinPipe(); err != nil {
-			return err
-		}
-	}
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
 	if err := cmd.Start(); err != nil {
 		return err
-	}
-	if started != nil {
-		started(in)
 	}
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait(); pw.Close() }()

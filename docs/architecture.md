@@ -230,10 +230,18 @@ enough; it is not a defence against Google, whose proxy relays the traffic.
   It gives up after 6 hours, or when the account gets an instance
   some other way, and unlike a plain wake it never releases an instance of another type.
   Each refusal prints `WAKE_GRAB: {"attempt", "waited_s", "next_s", "reason"}`; the line
-  `WAKE_LOG: ✅ 成功分配 …` says a machine came and billing began. With `--stdin-cancel` a line
-  `cancel` on stdin, or its end, stops it, as a stdout that nobody reads any more always does: the request in flight is waited for (up to 45 s) and
-  a machine it brings goes back, then `WAKE_ERROR:` and exit 1. Once the machine is being
-  deployed to, cancel does nothing.
+  `WAKE_LOG: ✅ 成功分配 …` says a machine came and billing began. A stdout that nobody
+  reads any more stops it: the request in flight is waited for (up to 45 s), a machine it brings
+  goes back, then `WAKE_ERROR:` and exit 1. Once the machine is being deployed to, stopping does
+  nothing.
+- `grab_start` does the same in a process of its own and returns; the console grabs this way, so a
+  grab goes on while the console restarts, is replaced or closed. The process writes itself to
+  `grab.json` (id, pid, started, gpu; ended and exit once it is over) and its lines to `grab.log`,
+  each behind the time it came and a tab. The console follows the log, reads `grab.json` every
+  2.5 s, and joins a grab it did not start from its first line on (`grab.go`). A second
+  `grab_start` joins the one that runs. `grab_stop`, or its id in `grab.stop`, ends it as above.
+  It opens the console in the tray when a machine comes and when it ends in an error. A plain wake
+  does not run beside it, and `stop_all` stops it first.
 - Wake never kills llama-server :8081 or the MCP forwarder. It kills an older server of either
   name (`/content/colab_yoga_server.py`, legacy `/content/app.py`) so only one idle watchdog runs.
 - The Colab session name in `~/.config/colab-cli/sessions.json` is `easycolab`, shared with

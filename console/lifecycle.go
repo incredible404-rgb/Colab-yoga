@@ -130,7 +130,7 @@ func (a *App) wakeLoadChoice() {
 func (a *App) wakeArgs(gpu string, grab bool) []string {
 	args := []string{"wake", "--gpu", gpu}
 	if grab {
-		args = append(args, "--grab", "--stdin-cancel")
+		args[0] = "grab_start"
 	}
 	if a.wakeLoadLast && a.acct.Active == 0 && !a.connected && !a.redeploying {
 		if m := a.modelByID(a.lastModel); m != nil {

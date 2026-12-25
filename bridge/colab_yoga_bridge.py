@@ -603,6 +603,7 @@ def _stop_cli_keepers() -> None:
 
 
 def cmd_stop_all():
+    cmd_grab_stop()  # it would only get the next machine
     # Before the first request: whoever sees the machine gone from here on finds out why.
     _note(books.claim, "released", time.time(), wait=0.5)
     try:
@@ -803,23 +804,136 @@ def _grab(accel: Accelerator, shape, cancel: threading.Event):
     return end(GrabStopped("已停止抢机器"))
 
 
-def _cancel_from_stdin() -> threading.Event:
-    """Set once a line saying cancel comes in, or once whoever started this is gone. A grab is
-    stopped this way and not by killing it: killed right after Colab said yes, it would leave
-    a machine billing that nobody knows of."""
+# ─── A grab of its own ───────────────────────────────────────────────────────
+# It can take hours, so it is a process nobody has to stay for: grab_start starts it and returns. It
+# writes what a wake prints to grab.log, each line behind the time it came, and who it is to
+# grab.json. Whoever is there reads them (the console does, from the first line on when it opens) and
+# stops it by putting its id into grab.stop. It is not killed: killed right after Colab said yes, it
+# would leave a machine billing that nobody knows of.
+
+
+def _grab_path(name: str) -> str:
+    return os.path.join(_colab_yoga_config_dir(), "grab." + name)
+
+
+def grab_status() -> dict:
+    """grab.json: id, pid, started, gpu, and once it is over ended and exit. alive: it runs."""
+    try:
+        with open(_grab_path("json"), "r", encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return {"alive": False}
+    st["alive"] = "ended" not in st and _still(int(st.get("pid") or 0), st.get("started"))
+    return st
+
+
+def cmd_grab_start(gpu: str, load: str = "") -> dict:
+    """Start a grab, or say which one runs."""
+    os.makedirs(_colab_yoga_config_dir(), exist_ok=True)
+    with books.locked(_colab_yoga_config_dir(), 10.0) as held:  # two at once would be two machines
+        if not held:
+            return {"ok": False, "error": "另一个操作还没结束，稍后再试"}
+        st = grab_status()
+        if st["alive"]:
+            return {"ok": True, "already": True, "id": st["id"], "gpu": st.get("gpu")}
+        run = _new_uuid().hex
+        for name in ("json", "log", "stop"):
+            try:
+                os.remove(_grab_path(name))
+            except OSError:
+                pass
+        bridge = os.path.abspath(__file__)
+        install_dir = os.path.dirname(os.path.dirname(bridge))
+        py = _keeper_python()
+        bundled = os.path.abspath(py).startswith(os.path.join(install_dir, "runtime") + os.sep)
+        cmd = [py] + (["-s"] if bundled else []) + ["-X", "utf8", bridge, "grab_run", "--gpu", gpu, "--id", run]
+        if load:
+            cmd += ["--load", load]
+        if not _spawn_detached(cmd, cwd=install_dir, env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")):
+            return {"ok": False, "error": "抢机进程没有启动"}
+        for _ in range(150):
+            time.sleep(0.1)
+            if grab_status().get("id") == run:
+                return {"ok": True, "id": run, "gpu": gpu}
+    return {"ok": False, "error": "抢机进程没有启动"}
+
+
+def cmd_grab_stop() -> dict:
+    """Ask the grab that runs to stop. It ends once Colab has answered the request in flight."""
+    st = grab_status()
+    if not st["alive"]:
+        return {"ok": True, "running": False}
+    with open(_grab_path("stop"), "w", encoding="ascii") as f:
+        f.write(st["id"])
+    return {"ok": True, "running": True, "id": st["id"]}
+
+
+def _cancel_from_file(run: str) -> threading.Event:
+    """Set once grab.stop names this grab."""
     cancel = threading.Event()
 
-    def listen():
-        try:
-            for line in sys.stdin:
-                if line.strip() == "cancel":
-                    break
-        except Exception:
-            pass
-        cancel.set()
+    def look():
+        while not cancel.is_set():
+            try:
+                with open(_grab_path("stop"), "r", encoding="ascii") as f:
+                    if f.read().strip() == run:
+                        cancel.set()
+                        return
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.5)
 
-    threading.Thread(target=listen, daemon=True).start()
+    threading.Thread(target=look, daemon=True).start()
     return cancel
+
+
+class _GrabLog:
+    """stdout of a grab of its own: grab.log, and told(line) for each line."""
+
+    def __init__(self, path: str, told):
+        self._f, self._told, self._part, self._lock = open(path, "a", encoding="utf-8", newline="\n"), told, "", threading.Lock()
+
+    def write(self, text):
+        with self._lock:
+            *lines, self._part = (self._part + text).split("\n")
+            for line in lines:
+                self._f.write(f"{time.time():.1f}\t{line}\n")
+            self._f.flush()
+        for line in lines:
+            self._told(line)
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+def cmd_grab_run(gpu: str, run: str, load: str = "") -> int:
+    """The process grab_start starts. Billing begins when a machine comes, so the console is opened
+    then, in the tray, for it to be said; and at the end, unless it was stopped as asked."""
+    st = {"id": run, "pid": os.getpid(), "started": time.time(), "gpu": gpu}
+    json_file.replace(_grab_path("json"), st)
+    cancel, said = _cancel_from_file(run), []
+
+    def told(line: str) -> None:
+        if line.startswith("WAKE_MACHINE:"):
+            _open_console_in_tray()
+        elif line.startswith("WAKE_ERROR:"):
+            said.append(line)
+
+    out, was = _GrabLog(_grab_path("log"), told), (sys.stdout, sys.stderr)
+    sys.stdout = sys.stderr = out
+    code = 1
+    try:
+        code = 0 if cmd_wake(gpu, grab=cancel, load=load) else 1
+    except BaseException as e:
+        print(f"WAKE_ERROR: 抢机进程出错了（{type(e).__name__}）", flush=True)
+        raise
+    finally:
+        sys.stdout, sys.stderr = was
+        json_file.replace(_grab_path("json"), dict(st, ended=time.time(), exit=code))
+        if said and not cancel.is_set():
+            _open_console_in_tray()
+    return code
 
 
 class _Unheard:
@@ -1626,19 +1740,22 @@ def _pid_started(pid: int):
     return times[0].value / 1e7 - 11644473600 if ok else None
 
 
+def _still(pid: int, started) -> bool:
+    """Whether the process that wrote down pid, within moments of its start, still runs. After a
+    restart of the PC the number may be another program's."""
+    if not _pid_alive(pid):
+        return False
+    began = _pid_started(pid) if started else None
+    return began is None or abs(began - float(started)) < 120
+
+
 def keeper_status() -> dict:
     try:
         with open(keeper_state_path(), "r", encoding="utf-8") as f:
             st = json.load(f)
     except Exception:
         return {"alive": False}
-    pid = int(st.get("pid") or 0)
-    st["alive"] = not st.get("exit_reason") and _pid_alive(pid)
-    if st["alive"] and st.get("started"):
-        # After a restart of the PC the number may be another program's. A keeper writes down its
-        # start within moments of it.
-        began = _pid_started(pid)
-        st["alive"] = began is None or abs(began - float(st["started"])) < 120
+    st["alive"] = not st.get("exit_reason") and _still(int(st.get("pid") or 0), st.get("started"))
     return st
 
 
@@ -2946,11 +3063,15 @@ def main(argv=None):
         help="Model (its slug in the runners file) a new instance loads by itself once the server is up; "
              "ignored for an instance that was already there",
     )
-    p_wake.add_argument(
-        "--stdin-cancel",
-        action="store_true",
-        help="With --grab: stop on a line saying cancel on stdin, or when stdin closes",
-    )
+
+    for name, what in (("grab_start", "Grab a GPU in a process of its own, which the console shows, and return"), ("grab_run", "That process")):
+        p_grab = sub.add_parser(name, help=what)
+        p_grab.add_argument("--gpu", default="G4")
+        p_grab.add_argument("--load", metavar="SLUG", default="", help="As wake's")
+        if name == "grab_run":
+            p_grab.add_argument("--id", required=True)
+    sub.add_parser("grab_stop", help="Have it stop; a machine that comes at the last moment goes back")
+    sub.add_parser("grab_status")
 
     sub.add_parser("stop_all")
     sub.add_parser("discover_url")
@@ -2992,10 +3113,21 @@ def main(argv=None):
         # Only wake reports failure through its exit code; the JSON commands always exit 0
         # and carry ok/error in their output, which is what the console parses.
         kw = {"server_py_path": args.server_py, "app_py_path": args.app_py, "load": args.load.strip()}
+        if grab_status()["alive"]:
+            print("WAKE_ERROR: 正在后台抢机器。先停止它（grab_stop），再唤醒", flush=True)
+            return 1
         if args.grab:
-            kw["grab"] = _cancel_from_stdin() if args.stdin_cancel else threading.Event()
+            kw["grab"] = threading.Event()
             sys.stdout = _Unheard(sys.stdout, kw["grab"])
         return 0 if cmd_wake(args.gpu, **kw) else 1
+    elif args.cmd == "grab_start":
+        print(json.dumps(cmd_grab_start(args.gpu, args.load.strip()), ensure_ascii=False), flush=True)
+    elif args.cmd == "grab_run":
+        return cmd_grab_run(args.gpu, args.id, args.load.strip())
+    elif args.cmd == "grab_stop":
+        print(json.dumps(cmd_grab_stop(), ensure_ascii=False), flush=True)
+    elif args.cmd == "grab_status":
+        print(json.dumps(grab_status(), ensure_ascii=False), flush=True)
     elif args.cmd == "stop_all":
         cmd_stop_all()
     elif args.cmd == "discover_url":
