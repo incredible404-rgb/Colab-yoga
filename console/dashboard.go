@@ -13,13 +13,22 @@ import (
 )
 
 func (a *App) dashboard() {
-	a.pageHeader("仪表盘", a.dashboardSubtitle)
+	const basis, gap = 420, 20
+	// Read the usable width, including changes when the log drawer opens.
+	header := ui.Column()
+	size := header.Size()
+	header.Children(func() {
+		a.pageHeader("仪表盘", func() string {
+			w := size.Get().Width
+			return a.dashboardSubtitle(w > 0 && w < 2*basis+gap)
+		})
+	})
 	a.reminderBar()
 	// Two cards side by side, wrapping under each other when the window is narrow. The
 	// model card comes first: a wake and a model load show their progress in it, and in a
 	// small window the second card is below the fold.
-	half := s.Of(s.Basis(420), s.Grow(1), s.Shrink(1), s.MinWidth(340))
-	ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Stretch)).Children(func() {
+	half := s.Of(s.Basis(basis), s.Grow(1), s.Shrink(1), s.MinWidth(340))
+	ui.Row().Style(s.Wrap(true), s.Gap(gap), s.Align(s.Stretch)).Children(func() {
 		a.modelCard().Style(half)
 		a.billCard().Style(half)
 	})
@@ -29,15 +38,34 @@ func (a *App) dashboard() {
 // reporting: a server is connected and has said how it is.
 func (a *App) reporting() bool { return a.connected && a.status != nil }
 
-func (a *App) dashboardSubtitle() string {
-	st := a.status
-	if a.connected && st != nil && st.Uptime > 0 {
+func (a *App) uptimeKnown() bool { return a.reporting() && a.status.Uptime > 0 }
+
+func (a *App) canEstimateSpend() bool {
+	return a.uptimeKnown() && !a.billingUnconfirmed() && !a.unpriced()
+}
+
+func (a *App) dashboardSubtitle(stacked bool) string {
+	line := ""
+	if a.uptimeKnown() {
 		now := a.now()
 		up := a.uptimeAt(now)
 		since := now.Add(-time.Duration(up * float64(time.Second))).Format("15:04")
-		return fmt.Sprintf("这台 GPU %s 分配给你，已运行 %s。", since, hms(up))
+		if !stacked {
+			return fmt.Sprintf("这台 GPU %s 分配给你，已运行 %s。", since, hms(up))
+		}
+		line = fmt.Sprintf("%s 分配 · 已运行 %s · ", since, hms(up))
 	}
-	return ""
+	if !stacked || !a.connected && a.acct.Active == 0 {
+		return ""
+	}
+	if a.billingUnconfirmed() {
+		return line + "计费待确认"
+	}
+	line += "扣费速率 " + a.rateReading().value
+	if a.ledgerLive(a.now()) || a.canEstimateSpend() {
+		line += " · 本次已花 " + a.spentReading().value
+	}
+	return line
 }
 
 // ─── Bill ─────────────────────────────────────────────────────────────────────
@@ -142,7 +170,7 @@ func (a *App) billCard() ui.Element {
 		ui.Row().Style(s.Wrap(true), s.GapX(36), s.GapY(14), s.Align(s.Start)).Children(func() {
 			a.metric("扣费速率", 20, a.rateReading)
 			a.clock("本次运行", 20, func() reading {
-				if !a.reporting() {
+				if !a.uptimeKnown() {
 					return reading{value: "—", col: pal.Text3}
 				}
 				return reading{value: hms(a.uptimeAt(a.now())), col: pal.Text, tip: "从这台 GPU 分配给你（开始计费）算起"}
@@ -241,7 +269,7 @@ func (a *App) spentReading() reading {
 	case live:
 		return reading{value: fmt.Sprintf("≥ %.2f CU", led.Spent()), sub: "自 " + led.Session.StartAt.Format("15:04") + " 起实扣" + pending, col: pal.Text,
 			tip: "没记录到开机前的余额，只算从这之后官方账本的实际扣减；「待结算」是还没扣的估计"}
-	case a.reporting():
+	case a.canEstimateSpend():
 		return reading{value: fmt.Sprintf("≈ %.1f CU", a.uptimeAt(now)/3600*a.officialRate()), sub: "估算", col: pal.Text,
 			tip: "运行时长 × 官方报价。后台保活记下账本后改为实扣"}
 	}
