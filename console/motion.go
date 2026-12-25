@@ -46,7 +46,7 @@ var (
 
 	// The view in the colors it had stays, whole, while reveal opens it up.
 	lookMotion = s.Of(
-		ui.Animate(&ui.Transition{ExitDuration: lookSpread + 40*time.Millisecond, ExitEase: func(t float32) float32 { return float32(int(t)) }}),
+		ui.Animate(&ui.Transition{ExitDuration: lookReady + lookSpread + 60*time.Millisecond, ExitEase: func(t float32) float32 { return float32(int(t)) }}),
 		s.Exit(s.Opacity(0)),
 	)
 
@@ -123,8 +123,12 @@ var (
 	crossfade = ui.ContentTransition{Animation: springText}
 )
 
-// lookSpread is how long another look takes to spread over the window.
-const lookSpread = 760 * time.Millisecond
+// lookSpread is how long another look takes to spread over the window, and lookReady how long its
+// view has before that to be drawn for the first time.
+const (
+	lookSpread = 760 * time.Millisecond
+	lookReady  = 30 * time.Millisecond
+)
 
 // stagger is the delay between siblings arriving one after another.
 const stagger = 55 * time.Millisecond

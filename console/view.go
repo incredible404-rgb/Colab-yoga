@@ -53,42 +53,37 @@ func (a *App) from(el ui.Element) {
 }
 
 // reveal shows the view in its new colors in a circle that grows from what was clicked, over the last
-// one, which lookMotion keeps for as long.
+// one, which lookMotion keeps for as long. The circle is a clip with round corners, which costs the
+// GPU next to nothing; a gradient as a Mask took it 20 ms a frame.
 func (a *App) reveal(c *ui.Context, view ui.Element) {
-	const soft = 1 // DIPs of the circle's edge: sharp, and smooth
 	size := c.Size().Peek()
 	at := a.spread
 	a.spread = ui.Point{}
-	if at == (ui.Point{}) { // an agent's, or the start of the day's
+	if at == (ui.Point{}) { // an agent's
 		at = ui.Point{X: size.Width / 2, Y: size.Height / 2}
 	}
-	far := float32(math.Hypot(float64(max(at.X, size.Width-at.X)), float64(max(at.Y, size.Height-at.Y)))) + soft
+	far := float32(math.Hypot(float64(max(at.X, size.Width-at.X)), float64(max(at.Y, size.Height-at.Y))))
 	r := ui.NewAnimated(0, ui.Animation{Duration: lookSpread, Ease: ui.CubicBezier(0.5, 0, 0.2, 1)})
-	open := func(r float32) {
-		if r >= far {
-			view.Mask()
+	open := ui.NewSignal(false)
+	view.Style(s.ClipInset(func() s.Inset {
+		r := r.Get()
+		if open.Get() {
+			return s.Inset{}
+		}
+		return s.Inset{Top: at.Y - r, Left: at.X - r, Bottom: size.Height - at.Y - r, Right: size.Width - at.X - r, Radius: r}
+	}))
+	// The first frame makes the view; the circle opens from the next on.
+	c.After(lookReady, func() {
+		if r.Set(far); r.Peek() < far {
+			c.After(lookSpread, func() { open.Set(true) }) // the window may grow from now on
 			return
 		}
-		view.Mask(ui.Mask{Image: ui.RadialGradient{Radius: r + 1, Center: ui.Point{X: at.X / size.Width, Y: at.Y / size.Height},
-			Stops: []ui.GradientStop{{Color: s.RGB(0, 0, 0), At: max(r-soft, 0) / (r + 1)}, {Color: s.RGBA(0, 0, 0, 0), At: 1}}}})
-	}
-	open(0)
-	ui.Watch(r.Get, func(v, _ float32) { open(v) })
-	if r.Set(far); r.Peek() < far {
-		return
-	}
-	// Under less motion nothing spreads: it was there at once, so it fades in instead.
-	fade := ui.NewAnimated(0, fadeTheme)
-	show := func(share float32) {
-		if share >= 1 {
-			view.Mask()
-			return
-		}
-		view.Mask(ui.Mask{Image: ui.LinearGradient{From: s.RGBA(0, 0, 0, share), To: s.RGBA(0, 0, 0, share)}})
-	}
-	show(0)
-	ui.Watch(fade.Get, func(v, _ float32) { show(v) })
-	fade.Set(1)
+		// Under less motion nothing spreads: the view fades in.
+		open.Set(true)
+		fade := ui.NewAnimated(0, fadeTheme)
+		view.Style(s.Opacity(fade.Get))
+		fade.Set(1)
+	})
 }
 
 // showToast shows the message waiting for a window, once.
