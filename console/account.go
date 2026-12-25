@@ -78,6 +78,11 @@ func (a *App) applyAccountResult(m map[string]any) bool {
 	a.acct, a.acctAt = acct, now
 	dropped := a.dropForeignLedger()
 	a.account.failures = 0
+	if old.Active > 0 && acct.Active == 0 {
+		a.access = Access{}
+		a.accessEpoch++
+	}
+	a.syncMagpie()
 	if !dropped && balance == a.balance() && live == a.ledgerLive(now) && caption == a.balanceStamp(now) && reflect.DeepEqual(old, acct) {
 		return false
 	}
@@ -168,6 +173,11 @@ func (a *App) acceptLedger(ledger Ledger) bool {
 	if a.acct.LoggedIn && a.keeperBilling(now) && ledger.CheckedAt.After(a.acctAt) {
 		a.acct.Active, a.acct.Burn, a.acct.Balance = ledger.Active, ledger.OfficialRate, ledger.Balance
 		a.acctAt = ledger.CheckedAt
+	}
+	if active > 0 && a.acct.Active == 0 {
+		a.access = Access{}
+		a.accessEpoch++
+		a.syncMagpie()
 	}
 	old.CheckedAt = ledger.CheckedAt
 	if active == a.acct.Active && burn == a.acct.Burn && balance == a.balance() && live == a.ledgerLive(now) && stamp == a.balanceStamp(now) && reflect.DeepEqual(old, ledger) {

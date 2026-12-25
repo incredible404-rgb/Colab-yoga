@@ -691,7 +691,9 @@ type LlamaProbe struct {
 
 type MagpieProbe struct {
 	ProviderID, ProviderName string
+	BaseURL                  string
 	Off, Listed              bool
+	ListOff, NoModels        bool
 	Installed                bool // a Magpie providers.json or the magpie command exists
 	GatewayUp                *bool
 	Models                   []string // the provider's model list (never its key)
@@ -865,31 +867,37 @@ func shortErr(err error) string {
 	return s
 }
 
-// findMagpie reads the Magpie provider whose chat URL is the local address or the tailnet's. It never
-// reads or returns the provider's key.
-func findMagpie(bases ...string) MagpieProbe {
-	var out MagpieProbe
+func baseMatches(v, base string) bool {
+	return v != "" && base != "" && strings.HasPrefix(v+"/", strings.TrimRight(base, "/")+"/")
+}
+
+// findMagpies reads every Magpie provider whose chat URL is the local address or the tailnet's.
+// It never reads or returns a provider's key.
+func findMagpies(bases ...string) []MagpieProbe {
 	home, _ := os.UserHomeDir()
 	b, err := magpieProviders.read(filepath.Join(home, ".config", "magpie", "providers.json"))
-	out.Installed = err == nil
 	if err != nil {
-		return out
+		return nil
 	}
 	var doc struct {
 		Providers []map[string]any `json:"providers"`
 	}
 	if json.Unmarshal(b, &doc) != nil {
-		return out
+		return nil
 	}
 	mine := func(v string) bool {
-		return v != "" && slices.ContainsFunc(bases, func(b string) bool { return b != "" && strings.HasPrefix(v+"/", strings.TrimRight(b, "/")+"/") })
+		return slices.ContainsFunc(bases, func(base string) bool { return baseMatches(v, base) })
 	}
+	var found []MagpieProbe
 	for _, p := range doc.Providers {
 		for _, k := range []string{"chat", "url", "baseURL", "base"} {
 			if v, _ := p[k].(string); mine(v) {
+				out := MagpieProbe{Installed: true, BaseURL: v}
 				out.ProviderID, _ = p["id"].(string)
 				out.ProviderName, _ = p["name"].(string)
 				out.Off, _ = p["off"].(bool)
+				out.ListOff, _ = p["listOff"].(bool)
+				out.NoModels, _ = p["noModels"].(bool)
 				if ms, ok := p["models"].([]any); ok {
 					for _, m := range ms {
 						if s, ok := m.(string); ok {
@@ -897,11 +905,26 @@ func findMagpie(bases ...string) MagpieProbe {
 						}
 					}
 				}
-				return out
+				found = append(found, out)
+				break
 			}
 		}
 	}
-	return out
+	return found
+}
+
+// findMagpie reads the first Magpie provider whose chat URL is the local address or the tailnet's.
+// It never reads or returns the provider's key.
+func findMagpie(bases ...string) MagpieProbe {
+	home, _ := os.UserHomeDir()
+	_, err := magpieProviders.read(filepath.Join(home, ".config", "magpie", "providers.json"))
+	if err != nil {
+		return MagpieProbe{}
+	}
+	if found := findMagpies(bases...); len(found) > 0 {
+		return found[0]
+	}
+	return MagpieProbe{Installed: true}
 }
 
 // statCache keeps a file's bytes until its size or modification time changes, so a
@@ -914,6 +937,12 @@ type statCache struct {
 }
 
 var magpieProviders statCache
+
+func (c *statCache) invalidate() {
+	c.mu.Lock()
+	c.b, c.size, c.mod = nil, 0, time.Time{}
+	c.mu.Unlock()
+}
 
 func (c *statCache) read(path string) ([]byte, error) {
 	fi, err := os.Stat(path)

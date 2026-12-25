@@ -111,7 +111,7 @@ Windows 上，地址由一个单独的后台进程提供：有机器在跑时，
 
 - **Claude Code、Codex**：复制启动命令，粘贴到终端。只在那个终端窗口里有效，不改你原来的配置。
 - **OpenCode**：复制配置，合并进 `opencode.json`。
-- **[Magpie](https://github.com/yetone/magpie)**：装了才会出现。点「添加」用它自己的命令加一个供应商，之后在各个 agent 里选 `colab-yoga/colab`；点「移除」撤掉。
+- **[Magpie](https://github.com/yetone/magpie)**：装了才会出现。点「添加」用它自己的命令加一个供应商，之后在各个 agent 里选 `colab-yoga/colab`；点「移除」撤掉。若你自己配置了直连本机或 Tailscale 地址并使用真实模型名的 Magpie 供应商，Colab-yoga 会按当前已加载模型动态注入该模型（并同步上下文/输出/视觉/推理档），未加载或释放后自动清空，避免把没加载的模型塞满 agent 列表。
 
 **让 agent 管这台机器**：`http://127.0.0.1:3427/mcp` 是一个 MCP 服务（Streamable HTTP），能查余额和状态、列出和加载模型、改闲置时间。Claude Code 和 Codex 点「添加」即可，等同于：
 

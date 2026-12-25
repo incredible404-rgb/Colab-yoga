@@ -111,7 +111,7 @@ On Windows a background process of its own serves the address: while a machine r
 
 - **Claude Code, Codex**: copy the start command into a terminal. It holds for that terminal window and changes none of your settings.
 - **OpenCode**: copy the config and merge it into `opencode.json`.
-- **[Magpie](https://github.com/yetone/magpie)**: shown when installed. **添加** (add) has Magpie's own command add a provider; then pick `colab-yoga/colab` in any agent. **移除** takes it away.
+- **[Magpie](https://github.com/yetone/magpie)**: shown when installed. **添加** (add) has Magpie's own command add a provider; then pick `colab-yoga/colab` in any agent. **移除** takes it away. If you configure an alias-based Magpie provider pointing at the local or Tailscale address, Colab-yoga keeps it in step with the single model currently loaded on the GPU (with its context, output, vision and reasoning spec) and clears it when unloaded or released, so unloaded models never clutter agents.
 
 **Letting an agent manage the machine**: `http://127.0.0.1:3427/mcp` is an MCP server (Streamable HTTP) that reads balance and state, lists and loads models, and changes the idle time. The buttons for Claude Code and Codex run:
 

@@ -830,7 +830,7 @@ func TestAgentsRowSpeaksOfMagpieOnlyWhereItIsInTheWay(t *testing.T) {
 		{"no answer about the gateway", with(func(m *MagpieProbe) { m.GatewayUp = nil }), true, "ok", ""},
 		{"off, as the user set it", with(func(m *MagpieProbe) { m.Off = true }), true, "ok", ""},
 		{"not running", with(func(m *MagpieProbe) { m.GatewayUp = &no }), true, "warn", "没有在运行"},
-		{"another model", with(func(m *MagpieProbe) { m.Listed = false }), true, "warn", "重新添加"},
+		{"another model", with(func(m *MagpieProbe) { m.Listed = false }), true, "warn", "没有正在运行的模型"},
 		{"off, but no model either", with(func(m *MagpieProbe) { m.Off = true }), false, "idle", ""},
 	} {
 		a := fakeApp(t)

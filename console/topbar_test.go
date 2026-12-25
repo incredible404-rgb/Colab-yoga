@@ -462,7 +462,7 @@ func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 	if hasTextPart(tt, "加载模型后可用") {
 		t.Error("a way in that works should keep its note for the tooltip")
 	}
-	if !hasTextPart(tt, "点「接入…」重新添加一次") {
+	if !hasTextPart(tt, "正在同步或检查 magpie CLI") {
 		t.Errorf("a way in that needs attention must say what; texts %q", tt.Texts())
 	}
 	if !hasTextPart(tt, "已运行 01:19:50") || hasTextPart(tt, "这里管算力和模型") {

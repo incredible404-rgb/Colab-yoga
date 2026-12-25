@@ -27,6 +27,11 @@ type Model struct {
 	Note            string
 	Base            string // the original model's repository; "" when nobody knows
 	Added           bool   // from a link: removing it forgets it, where another can be put back
+	Context         int    // optional runner context tokens (for Magpie specs)
+	MaxOutput       int    // optional runner max output tokens (for Magpie specs)
+	Vision          *bool  // optional explicit vision flag; nil falls back to MMProj
+	MMProj          bool   // derived from files[].role == "mmproj"
+	Reasoning       *string // optional Magpie reasoning levels ("" means none/auto)
 }
 
 // Runner is what the console reads from one runners entry. The entry's script (`code`,
@@ -39,6 +44,11 @@ type Runner struct {
 	SizeBytes        float64
 	FQDN             string
 	Added            bool
+	Context          int
+	MaxOutput        int
+	Vision           *bool
+	MMProj           bool
+	Reasoning        *string
 }
 
 var (
@@ -85,25 +95,31 @@ func readRunners(path string) ([]Runner, error) {
 			return out, err
 		}
 		var e struct {
-			Slug   string   `json:"slug"`
-			Engine string   `json:"engine"`
-			Alias  string   `json:"alias"`
-			Title  string   `json:"title"`
-			Name   string   `json:"name"`
-			Note   string   `json:"note"`
-			Tags   []string `json:"tags"`
-			Code   string   `json:"code"`
-			Base   string   `json:"base"`
-			Added  bool     `json:"added"`
-			Files  []struct {
+			Slug      string   `json:"slug"`
+			Engine    string   `json:"engine"`
+			Alias     string   `json:"alias"`
+			Title     string   `json:"title"`
+			Name      string   `json:"name"`
+			Note      string   `json:"note"`
+			Tags      []string `json:"tags"`
+			Code      string   `json:"code"`
+			Base      string   `json:"base"`
+			Added     bool     `json:"added"`
+			Context   int      `json:"context"`
+			MaxOutput int      `json:"max_output"`
+			Vision    *bool    `json:"vision"`
+			Reasoning *string  `json:"reasoning"`
+			Files     []struct {
 				Size float64 `json:"size"`
+				Role string  `json:"role"`
 			} `json:"files"`
 		}
 		if json.Unmarshal(raw, &e) != nil {
 			continue
 		}
 		r := Runner{ID: strings.TrimSpace(e.Slug), Engine: strings.TrimSpace(e.Engine), Alias: strings.TrimSpace(e.Alias), Title: e.Title,
-			Name: strings.TrimSpace(e.Name), Note: e.Note, Base: strings.TrimSpace(e.Base), Tags: e.Tags, FQDN: fqdnIn(e.Code), Added: e.Added}
+			Name: strings.TrimSpace(e.Name), Note: e.Note, Base: strings.TrimSpace(e.Base), Tags: e.Tags, FQDN: fqdnIn(e.Code), Added: e.Added,
+			Context: e.Context, MaxOutput: e.MaxOutput, Vision: e.Vision, Reasoning: e.Reasoning}
 		if r.ID == "" {
 			r.ID = strings.TrimSpace(key)
 		}
@@ -112,6 +128,9 @@ func readRunners(path string) ([]Runner, error) {
 		}
 		for _, file := range e.Files {
 			r.SizeBytes += file.Size
+			if file.Role == "mmproj" {
+				r.MMProj = true
+			}
 		}
 		out = append(out, r)
 	}
@@ -124,7 +143,8 @@ func readRunners(path string) ([]Runner, error) {
 func catalogFrom(runners []Runner) []Model {
 	var out []Model
 	for _, r := range runners {
-		m := Model{ID: r.ID, Engine: r.Engine, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Base: r.Base, Added: r.Added}
+		m := Model{ID: r.ID, Engine: r.Engine, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Base: r.Base, Added: r.Added,
+			Context: r.Context, MaxOutput: r.MaxOutput, Vision: r.Vision, MMProj: r.MMProj, Reasoning: r.Reasoning}
 		if m.Name == "" {
 			m.Name = r.Alias
 		}
