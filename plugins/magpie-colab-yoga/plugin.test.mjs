@@ -143,10 +143,11 @@ test("end-to-end lifecycle: offline -> llama.cpp -> Strata hot-swap -> unloaded 
       probeTimeoutMs: 1500,
     })
 
-    // 1. config() never pre-seeds static models.
+    // 1. config() never pre-seeds static models, and auth.icon embeds the original bundled PNG logo.
     const cfg = {}
     await plugin.config(cfg)
     assert.deepEqual(cfg.provider[PROVIDER_ID].models, {})
+    assert.match(plugin.auth.icon, /^data:image\/png;base64,/)
 
     // 2. Keyless auto-detect sign-in works with zero prompts.
     const autoAuth = await plugin.auth.methods[0].authorize()

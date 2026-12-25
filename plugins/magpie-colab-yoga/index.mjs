@@ -2,6 +2,7 @@
 // Exposes only the model currently loaded on the cloud GPU (0 when idle/offline), with exact
 // context, vision, reasoning, and engine-aware protocols — without ever editing providers.json.
 
+import fs from "node:fs"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
 import { loadRunnersMetadata, normalizeBaseURL, resolveEndpoints } from "./lib/discover.mjs"
@@ -11,8 +12,19 @@ const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
 const ACTIVE_CACHE_TTL_MS = 15_000
 const PLACEHOLDER_KEYS = new Set(["auto", "none", "colab-yoga"])
 
-const ICON_DATA_URI =
-  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxMTE4MjciLz48Y2lyY2xlIGN4PSIyNCIgY3k9IjMyIiByPSIxMSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZjU5ZTBiIiBzdHJva2Utd2lkdGg9IjUuNSIvPjxjaXJjbGUgY3g9IjQwIiBjeT0iMzIiIHI9IjExIiBmaWxsPSJub25lIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iNS41Ii8+PC9zdmc+"
+// Original initial Colab-yoga logo (ivory #F0EEE6 tile, clay #D97757 "C" interlocking slate #262624 "O").
+const FALLBACK_ICON_DATA_URI =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxyZWN0IHg9IjU2IiB5PSI1NiIgd2lkdGg9IjkxMiIgaGVpZ2h0PSI5MTIiIHJ4PSIyMTQuMzIiIGZpbGw9IiNGMEVFRTYiIHN0cm9rZT0iI0UzREFDQyIgc3Ryb2tlLXdpZHRoPSIxMCIvPjxjaXJjbGUgY3g9IjYzNiIgY3k9IjUxMiIgcj0iMTg2IiBmaWxsPSJub25lIiBzdHJva2U9IiMyNjI2MjQiIHN0cm9rZS13aWR0aD0iMTA2Ii8+PHBhdGggZD0iTSA1MDcuNTYgNjU0LjQ4IEEgMTg2IDE4NiAwIDEgMSA1MDcuNTYgMzY5LjUyIiBmaWxsPSJub25lIiBzdHJva2U9IiNEOTc3NTciIHN0cm9rZS13aWR0aD0iMTA2IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cGF0aCBkPSJNIDQ2OC44MiA0MzAuNDYgQSAxODYgMTg2IDAgMCAxIDU3OC41MiAzMzUuMTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzI2MjYyNCIgc3Ryb2tlLXdpZHRoPSIxMDYiIHN0cm9rZS1saW5lY2FwPSJidXR0Ii8+PC9zdmc+"
+
+function loadBundledIcon(dir) {
+  try {
+    const png = fs.readFileSync(path.join(dir, "icon.png"))
+    if (png.length > 0) return `data:image/png;base64,${png.toString("base64")}`
+  } catch {}
+  return FALLBACK_ICON_DATA_URI
+}
+
+const ICON_DATA_URI = loadBundledIcon(PLUGIN_DIR)
 
 /**
  * Rewrite a Magpie virtual plugin request URL (`http://colab-yoga.local/v1/<subpath>`) onto the
