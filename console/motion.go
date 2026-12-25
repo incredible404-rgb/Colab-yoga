@@ -38,15 +38,15 @@ var (
 	fadeTheme = ui.Animation{Duration: 360 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 
 	// themeMotion is for what changes color only with the state behind it, colorMotion for what also
-	// answers the pointer. Another look is another view (reveal).
+	// answers the pointer. Another look is another view (waves).
 	themeMotion = ui.Animate(&ui.Transition{Colors: true, Animation: fadeTheme})
 	colorMotion = s.Of(
 		ui.Animate(&ui.Transition{Colors: true, Shadow: true, Animation: fadeColor}),
 	)
 
-	// The view in the colors it had stays, whole, while reveal opens it up.
+	// The view in the colors it had stays, whole, while its wave opens it up.
 	lookMotion = s.Of(
-		ui.Animate(&ui.Transition{ExitDuration: lookReady + lookSpread + 60*time.Millisecond, ExitEase: func(t float32) float32 { return float32(int(t)) }}),
+		ui.Animate(&ui.Transition{ExitDuration: lookReady + lookSpread + 200*time.Millisecond, ExitEase: func(t float32) float32 { return float32(int(t)) }}),
 		s.Exit(s.Opacity(0)),
 	)
 

@@ -142,3 +142,58 @@ func TestAThemeSpreadsFromItsButton(t *testing.T) {
 	tt.Advance(200 * time.Millisecond)
 	tt.Close() // while it spreads
 }
+
+// Clicks that come faster than a look crosses the window send wave after wave: each goes on to its
+// end, and between two of them shows the look of the one ahead.
+func TestQuickClicksSendWaveAfterWave(t *testing.T) {
+	a := fakeApp(t)
+	tt := show(t, a, 1000, 420)
+	tt.Advance(2 * time.Second)
+	b, _ := tt.Find("切换到浅色")
+	x0, y0 := int(b.X+b.W/2), int(b.Y+b.H/2)
+	// How often light and dark take turns along the way from the button to the far corner.
+	turns := func() (n int, corner bool) {
+		img, last := tt.Image(), -1
+		for i := range 400 {
+			x, y := x0+(996-x0)*i/399, y0+(66-y0)*i/399
+			c := img.RGBAAt(x, y)
+			side := -1
+			if c.R > 245 {
+				side = 1
+			} else if c.R < 20 {
+				side = 0
+			}
+			if side >= 0 && side != last {
+				if last >= 0 {
+					n++
+				}
+				last = side
+			}
+		}
+		return n, last == 1
+	}
+	most, corner := 0, []bool{}
+	watch := func(frames int) {
+		for range frames { // of 40 ms
+			tt.Advance(40 * time.Millisecond)
+			n, light := turns()
+			most = max(most, n)
+			if len(corner) == 0 || corner[len(corner)-1] != light {
+				corner = append(corner, light)
+			}
+		}
+	}
+	for i := range 5 {
+		if err := tt.Click([]string{"切换到浅色", "切换到深色"}[i%2]); err != nil {
+			t.Fatal(err)
+		}
+		watch(4) // six clicks a second
+	}
+	watch(24)
+	if most < 3 {
+		t.Errorf("at most %d edges on the way at once", most)
+	}
+	if want := []bool{false, true, false, true, false, true}; !slices.Equal(corner, want) {
+		t.Errorf("the far corner is light, by turns, %v: every click has a wave that gets there, want %v", corner, want)
+	}
+}

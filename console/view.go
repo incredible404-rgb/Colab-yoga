@@ -28,7 +28,7 @@ func (a *App) view() {
 		}
 	})
 	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
-	hole()
+	waves := newWaves(c)
 	var worn ui.Element
 	made := false
 	ui.DynamicOn(a.follow(a.viewKey), func(now string) {
@@ -44,7 +44,8 @@ func (a *App) view() {
 			ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
 		})
 		if made {
-			a.reveal(c, last)
+			waves.send(last, a.spread)
+			a.spread = ui.Point{}
 		}
 		made = true
 	})
@@ -77,40 +78,75 @@ func LayerEffect(pos vec2) vec4 {
 	return holeShader{h, h.Uniform("At"), h.Uniform("Open"), h.Uniform("Shown")}
 })
 
-// reveal opens a hole in the last view, over the one made anew in other colors, that grows from what
-// was clicked. The last view is one picture by then, so that a frame takes the GPU 1 ms (a gradient
-// as a Mask took it 25), and it takes no clicks: the new one does, wherever, from the first moment.
-func (a *App) reveal(c *ui.Context, last ui.Element) {
-	size := c.Size().Peek()
-	at := a.spread
-	a.spread = ui.Point{}
+// waves are the looks on their way over the window. Each view that was left lies over the one that
+// took its place, with a hole that grows from what was clicked: clicks that come faster than a wave
+// crosses the window send one after another, and through each shows the next.
+//
+// A view that was left is one picture by then, so that a wave takes the GPU 1 ms a frame (a gradient
+// as a Mask took it 25). It takes no clicks: the newest view does, wherever, from the first moment.
+type waves struct {
+	c    *ui.Context
+	all  [16]wave // more than anybody clicks while one crosses
+	sent int
+}
+
+// wave belongs to the window, not to a view: what a view makes stops as the view goes, which the next
+// click has it do.
+type wave struct {
+	open, shown *ui.Animated
+	view        ui.Element
+	values      *shader.Values
+	far         float32
+}
+
+func newWaves(c *ui.Context) *waves {
+	w := &waves{c: c}
+	hole := hole()
+	for i := range w.all {
+		x := &w.all[i]
+		x.values = hole.NewValues()
+		x.open = ui.NewAnimated(-1, ui.Animation{Duration: lookSpread, Ease: ui.CubicBezier(0.35, 0.15, 0.55, 1)})
+		x.shown = ui.NewAnimated(1, fadeTheme)
+		ui.Watch(x.open.Get, func(v, _ float32) {
+			if v < x.far { // under less motion it is far at once, and the view fades
+				x.values.Float(hole.open, v)
+				x.view.Repaint()
+			}
+		})
+		ui.Watch(x.shown.Get, func(v, _ float32) {
+			x.values.Float(hole.shown, v)
+			x.view.Repaint()
+		})
+	}
+	return w
+}
+
+// send opens the view that was left from a point on.
+func (w *waves) send(left ui.Element, at ui.Point) {
+	size := w.c.Size().Peek()
 	if at == (ui.Point{}) { // an agent's
 		at = ui.Point{X: size.Width / 2, Y: size.Height / 2}
 	}
+	x := &w.all[w.sent%len(w.all)]
+	w.sent++
 	hole := hole()
-	values := hole.NewValues()
-	values.Vec2(hole.at, at.X, at.Y)
-	values.Float(hole.open, -1)
-	values.Float(hole.shown, 1)
-	last.Style(s.ZIndex(1)).Effect(hole.Effect(shader.Options{Values: values}))
-
-	far := float32(math.Hypot(float64(max(at.X, size.Width-at.X)), float64(max(at.Y, size.Height-at.Y))))
-	r := ui.NewAnimated(-1, ui.Animation{Duration: lookSpread, Ease: ui.CubicBezier(0.5, 0, 0.2, 1)})
-	fade := ui.NewAnimated(1, fadeTheme)
-	ui.Watch(r.Get, func(v, _ float32) {
-		if fade.Peek() == 1 && v < far { // under less motion it is far at once, and fades
-			values.Float(hole.open, v)
-			last.Repaint()
-		}
-	})
-	ui.Watch(fade.Get, func(v, _ float32) {
-		values.Float(hole.shown, v)
-		last.Repaint()
-	})
+	x.view = left
+	x.far = float32(math.Hypot(float64(max(at.X, size.Width-at.X)), float64(max(at.Y, size.Height-at.Y))))
+	x.open.Jump(-1)
+	x.shown.Jump(1)
+	x.values = hole.NewValues()
+	x.values.Vec2(hole.at, at.X, at.Y)
+	x.values.Float(hole.open, -1)
+	x.values.Float(hole.shown, 1)
+	left.Style(s.ZIndex(9999 - w.sent%9999)).Effect(hole.Effect(shader.Options{Values: x.values})) // over the later ones
 	// The first frame makes the view and the picture; the hole opens from the next on.
-	c.After(lookReady, func() {
-		if r.Set(far); r.Peek() >= far {
-			fade.Set(0)
+	sent := w.sent
+	w.c.After(lookReady, func() {
+		if w.sent-sent >= len(w.all) {
+			return
+		}
+		if x.open.Set(x.far); x.open.Peek() >= x.far {
+			x.shown.Set(0)
 		}
 	})
 }

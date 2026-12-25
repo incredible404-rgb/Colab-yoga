@@ -82,7 +82,7 @@ type App struct {
 	dressed        appearance
 	// Where the page and the rail are scrolled to, for a view made anew in other colors.
 	pageScroll, navScroll *ui.ScrollState
-	spread                ui.Point // where the next look spreads from (reveal)
+	spread                ui.Point // where the next look spreads from (waves)
 	ctxK                  int
 	hfToken               string
 	folded                map[string]bool // modelGroup keys folded in the left rail
