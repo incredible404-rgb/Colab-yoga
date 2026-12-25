@@ -466,7 +466,7 @@ func (a *App) variantRow(v variant) {
 		ui.Row().Style(rowShape, s.Cursor(s.CursorDefault)).Children(func() {
 			words(v.Quant, 13, pal.Off, s.SingleLine(true), s.Margin(0, 0, 0, 24), s.Grow(1), s.Shrink(1), s.MinWidth(40))
 			words("放不下", 12, pal.Off, s.NoWrap(true))
-			words(gigabytes(v.SizeGB), 12, pal.Off, digits, s.NoWrap(true))
+			words(gigabytes(v.SizeGB), 12, pal.Off, digits(), s.NoWrap(true))
 		}).Tooltip(v.Why)
 		return
 	}
@@ -483,8 +483,8 @@ func (a *App) variantRow(v variant) {
 		if v.ID == add.best {
 			words("推荐", 12, pal.Accent, s.NoWrap(true))
 		}
-		words(fmt.Sprintf("上下文 %dK", v.Context/1024), 12, pal.Text3, digits, s.NoWrap(true))
-		words(gigabytes(v.SizeGB), 12, pal.Text2, digits, s.NoWrap(true))
+		words(fmt.Sprintf("上下文 %dK", v.Context/1024), 12, pal.Text3, digits(), s.NoWrap(true))
+		words(gigabytes(v.SizeGB), 12, pal.Text2, digits(), s.NoWrap(true))
 	}).Tooltip(fmt.Sprintf("约占 %.0f GB 显存", v.NeedGB))
 }
 
@@ -633,7 +633,7 @@ func (a *App) libraryRow(g modelGroup, m Model, name string, hidden func() bool,
 			words("自己添加", 12, pal.Text3, s.NoWrap(true))
 		}
 		if m.SizeGB > 0 {
-			words(gigabytes(m.SizeGB), 12, pal.Text3, digits, s.NoWrap(true))
+			words(gigabytes(m.SizeGB), 12, pal.Text3, digits(), s.NoWrap(true))
 		}
 		if solo {
 			a.pinButton(

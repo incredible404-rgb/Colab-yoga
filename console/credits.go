@@ -162,7 +162,7 @@ func (a *App) creditsPanel() {
 							words(l.when()+"到期", 13, pal.Text)
 							words(a.follow(func() string { return l.wait(a.now()) }), 12, pal.Text3)
 						})
-						words(thousands(l.Left)+" CU", 13, pal.Text, digits, s.NoWrap(true))
+						words(thousands(l.Left)+" CU", 13, pal.Text, digits(), s.NoWrap(true))
 					})
 				})
 				words("Colab 只给总余额，不列批次。这里按每次到账起 90 天、先到期的先扣来推算。", 12, pal.Text3, s.Pretty(true))

@@ -38,16 +38,10 @@ var (
 	fadeTheme = ui.Animation{Duration: 360 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 
 	// themeMotion is for what changes color only with the state behind it, colorMotion for what also
-	// answers the pointer. Another look is another view (waves).
+	// answers the pointer. Another look is another pane (panes.go).
 	themeMotion = ui.Animate(&ui.Transition{Colors: true, Animation: fadeTheme})
 	colorMotion = s.Of(
 		ui.Animate(&ui.Transition{Colors: true, Shadow: true, Animation: fadeColor}),
-	)
-
-	// The view in the colors it had stays, whole, while its wave opens it up.
-	lookMotion = s.Of(
-		ui.Animate(&ui.Transition{ExitDuration: lookReady + lookSpread + 200*time.Millisecond, ExitEase: func(t float32) float32 { return float32(int(t)) }}),
-		s.Exit(s.Opacity(0)),
 	)
 
 	// The page going away lifts and fades quickly while the next one's cards rise in.
@@ -121,13 +115,6 @@ var (
 	numeric   = ui.ContentTransition{Numeric: true, Animation: springText} // rolls up as a number grows, down as it shrinks
 	morph     = ui.ContentTransition{Morph: true, Animation: springText}
 	crossfade = ui.ContentTransition{Animation: springText}
-)
-
-// lookSpread is how long another look takes to spread over the window, and lookReady how long its
-// view has before that to be drawn for the first time.
-const (
-	lookSpread = 760 * time.Millisecond
-	lookReady  = 30 * time.Millisecond
 )
 
 // stagger is the delay between siblings arriving one after another.

@@ -2,15 +2,12 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 )
 
 // view is the whole window: a top bar that never scrolls (status and the session's
@@ -19,149 +16,8 @@ import (
 func (a *App) view() {
 	a.rail = nil // the catalog and running model can change while the tray alone shows
 	c := ui.Current()
-	var sides *sides
-	key := a.viewKey()
-	ui.Watch(a.follow(a.dressKey), func(string, string) {
-		if key == a.viewKey() { // other fonts alone
-			c.SetTheme(a.dressed.theme(a.themeName))
-			if sides != nil {
-				sides.dressed()
-			}
-		}
-	})
-	ui.Watch(a.turns.Get, func(int, int) {
-		if sides != nil {
-			sides.turn(a.spread)
-		}
-		a.spread = ui.Point{}
-	})
+	a.panes = a.newPanes(c)
 	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
-	sideWaves() // compiled on the side by the time it is needed
-	waves := newWaves(c)
-	var worn ui.Element
-	made := false
-	ui.DynamicOn(a.follow(a.viewKey), func(now string) {
-		key = now
-		dress(a.dressed, a.themeName)
-		if made {
-			c.SetTheme(a.dressed.theme(a.themeName))
-		}
-		still = made // made again in other colors, nothing arrives
-		defer func() { still = false }()
-		last := worn
-		worn = ui.Column().Style(s.Size(s.Fill), lookMotion).Children(func() {
-			sides = a.newSides(c)
-			ui.Themed(func() *ui.Theme { return sides.theme[sides.now.Get()].Get() }).
-				Style(s.Position(s.Absolute), s.Background(s.Transparent)).Children(a.dialogs)
-		})
-		a.sides = sides
-		if made {
-			waves.send(last, a.spread)
-			a.spread = ui.Point{}
-		}
-		made = true
-	})
-}
-
-// from is where the next look spreads from: the middle of what was clicked for it.
-func (a *App) from(el ui.Element) {
-	r := el.Bounds()
-	a.spread = ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
-}
-
-// hole draws what it is on but for a circle, whose edge is sharp and smooth. The window makes it as
-// it opens: it is compiled on the side then, and the process of the local address does without.
-type holeShader struct {
-	*shader.Shader
-	at, open, shown shader.Uniform
-}
-
-var hole = sync.OnceValue(func() holeShader {
-	h := shader.MustCompile(`package main
-
-var At vec2
-var Open float
-var Shown float
-
-func LayerEffect(pos vec2) vec4 {
-	return layerAt(pos) * clamp(distance(pos, At)-Open, 0, 1) * Shown
-}
-`)
-	return holeShader{h, h.Uniform("At"), h.Uniform("Open"), h.Uniform("Shown")}
-})
-
-// waves are looks of other colors on their way over the window (the two sides of one look: sides.go).
-// Each view that was left lies over the one that
-// took its place, with a hole that grows from what was clicked: clicks that come faster than a wave
-// crosses the window send one after another, and through each shows the next.
-//
-// A view that was left is one picture by then, so that a wave takes the GPU 1 ms a frame (a gradient
-// as a Mask took it 25). It takes no clicks: the newest view does, wherever, from the first moment.
-type waves struct {
-	c    *ui.Context
-	all  [maxWaves]lookWave // more than anybody clicks while one crosses
-	sent int
-}
-
-// lookWave belongs to the window, not to a view: what a view makes stops as the view goes, which the next
-// click has it do.
-type lookWave struct {
-	open, shown *ui.Animated
-	view        ui.Element
-	values      *shader.Values
-	far         float32
-}
-
-func newWaves(c *ui.Context) *waves {
-	w := &waves{c: c}
-	hole := hole()
-	for i := range w.all {
-		x := &w.all[i]
-		x.values = hole.NewValues()
-		x.open = ui.NewAnimated(-1, ui.Animation{Duration: lookSpread, Ease: ui.CubicBezier(0.35, 0.15, 0.55, 1)})
-		x.shown = ui.NewAnimated(1, fadeTheme)
-		ui.Watch(x.open.Get, func(v, _ float32) {
-			if v < x.far { // under less motion it is far at once, and the view fades
-				x.values.Float(hole.open, v)
-				x.view.Repaint()
-			}
-		})
-		ui.Watch(x.shown.Get, func(v, _ float32) {
-			x.values.Float(hole.shown, v)
-			x.view.Repaint()
-		})
-	}
-	return w
-}
-
-// send opens the view that was left from a point on.
-func (w *waves) send(left ui.Element, at ui.Point) {
-	size := w.c.Size().Peek()
-	if at == (ui.Point{}) { // an agent's
-		at = ui.Point{X: size.Width / 2, Y: size.Height / 2}
-	}
-	x := &w.all[w.sent%len(w.all)]
-	w.sent++
-	hole := hole()
-	x.view = left
-	x.far = float32(math.Hypot(float64(max(at.X, size.Width-at.X)), float64(max(at.Y, size.Height-at.Y))))
-	x.open.Jump(-1)
-	x.shown.Jump(1)
-	x.values = hole.NewValues()
-	x.values.Vec2(hole.at, at.X, at.Y)
-	x.values.Float(hole.open, -1)
-	x.values.Float(hole.shown, 1)
-	left.Style(s.ZIndex(9999 - w.sent%9999)).Effect(hole.Effect(shader.Options{Values: x.values})) // over the later ones
-	// The first frame makes the view and the picture; the hole opens from the next on.
-	sent := w.sent
-	w.c.After(lookReady, func() {
-		if w.sent-sent >= len(w.all) {
-			return
-		}
-		if x.open.Set(x.far); x.open.Peek() >= x.far {
-			x.shown.Set(0)
-		}
-	})
 }
 
 // showToast shows the message waiting for a window, once.
@@ -222,7 +78,7 @@ func (a *App) topBar() {
 			s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60)).
 			Tooltip(a.follow(func() string { _, _, tip := a.runtimeLine(pal); return tip })).ContentTransition(morph)
 		ui.Show(a.follow(func() bool { return a.waking }), func() {
-			words(a.timed(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true))
+			words(a.timed(a.wakeElapsed), 13, pal.Text3, digits(), s.NoWrap(true))
 		})
 		a.wakeSlot()
 		a.loadSlot()
@@ -502,7 +358,7 @@ func (a *App) pickRow(m Model) {
 			words("上次使用", 12, pal.Accent, s.NoWrap(true))
 		})
 		if m.SizeGB > 0 {
-			words(fmt.Sprintf("%.0f GB", m.SizeGB), 12, pal.Text3, digits, s.NoWrap(true))
+			words(fmt.Sprintf("%.0f GB", m.SizeGB), 12, pal.Text3, digits(), s.NoWrap(true))
 		}
 	})
 }
@@ -638,7 +494,7 @@ func (a *App) nav() {
 }
 
 func (a *App) navList() {
-	ui.ScrollView().TrackScroll(a.navScroll[a.side]).Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
+	ui.ScrollView().TrackScroll(here().nav).Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
 		a.navRow("dashboard", "仪表盘", "算力 · 模型 · 接入")
 		a.navRow("connection", "连接", "实例 · 留多久 · 服务地址")
 		a.navRow("look", "外观", "颜色 · 字体")
@@ -729,22 +585,33 @@ func (a *App) accountChip() {
 // themeButton switches between the dark and the light theme; it shows the one in use.
 func (a *App) themeButton() {
 	var b ui.Element
-	label, icon, other := "切换到浅色", iconMoon, "light"
-	if a.side == lightSide {
-		label, icon, other = "切换到深色", iconSun, "dark"
+	in := here()
+	other := func() string {
+		if in.outfit().light() {
+			return "dark"
+		}
+		return "light"
+	}
+	label := func() string {
+		if in.outfit().light() {
+			return "切换到深色"
+		}
+		return "切换到浅色"
 	}
 	b = ui.ButtonBase().Style(s.Size(34), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised)), colorMotion).
 		Label(label).Tooltip(label).OnClick(func() { // no part of the state changes with it that a view shows
 		a.from(b)
-		a.setTheme(other)
-	}).OnHover(func(in bool) {
-		if in {
-			a.sides.prepare()
-		}
+		a.setTheme(ui.Untrack(other))
 	}).Children(func() {
-		ui.Icon(icon).Style(s.Size(16))
+		ui.Icon(func() *ui.SVG {
+			if in.outfit().light() {
+				return iconSun
+			}
+			return iconMoon
+		}).Style(s.Size(16))
 	})
+	a.changesLook(b)
 	press(b, b, 0.92, nil)
 }
 
@@ -1211,7 +1078,7 @@ func (a *App) modelLoad(m Model) {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 func (a *App) pages() {
-	ui.ScrollView().TrackScroll(a.pageScroll[a.side]).Style(s.Size(s.Fill)).Children(func() {
+	ui.ScrollView().TrackScroll(here().page).Style(s.Size(s.Fill)).Children(func() {
 		// Made anew for each page: the page left lifts and fades out over the next, whose
 		// header and cards rise in one after another (arrive).
 		ui.DynamicOn(a.follow(func() string { return a.page }), func(page string) {
@@ -1625,7 +1492,7 @@ func (a *App) figure(label string, size float32, read func() reading, roll bool)
 		// Lines of a set height: beside each other, one in Chinese and one in Latin letters
 		// would stand at different heights, their fonts asking for different ones.
 		words(label, 12, pal.Text3, s.NoWrap(true), s.FixedLineHeight(17))
-		value := words(func() string { return r.Get().value }, size, func() s.Color { return r.Get().col }, digits,
+		value := words(func() string { return r.Get().value }, size, func() s.Color { return r.Get().col }, digits(),
 			s.NoWrap(true), s.FixedLineHeight(size*1.4), colorMotion)
 		if roll {
 			value.ContentTransition(numeric)

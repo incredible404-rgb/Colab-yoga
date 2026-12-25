@@ -114,13 +114,13 @@ func takeState(to, from *App) {
 // colors until it gets there.
 func TestAThemeSpreadsFromItsButton(t *testing.T) {
 	a := fakeApp(t)
-	tt := show(t, a, 1440, 900)
+	tt := show(t, a, 1000, 640)
 	tt.Advance(2 * time.Second)
 	dark, light := darkPalette.Bg.R, lightPalette.Bg.R
 	b, _ := tt.Find("切换到浅色")
 	at := func(x, y float32) uint8 { return tt.Image().RGBAAt(int(x), int(y)).R }
-	near := func() uint8 { return at(b.X+b.W+60, b.Y) } // in the page beside the rail
-	far := func() uint8 { return at(1436, 70) }
+	near := func() uint8 { return at(300, b.Y-40) } // in the page beside the rail
+	far := func() uint8 { return at(996, 70) }
 	if err := tt.Click("切换到浅色"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,8 +128,8 @@ func TestAThemeSpreadsFromItsButton(t *testing.T) {
 		t.Errorf("it starts from the button, not at once: %d, %d", near(), far())
 	}
 	halfway := false
-	for range 52 {
-		tt.Advance(16 * time.Millisecond)
+	for range 24 {
+		tt.Advance(40 * time.Millisecond)
 		if near() == light && far() == dark {
 			halfway = true
 		}
@@ -206,7 +206,6 @@ func TestBothSidesOfALookAreTheSameView(t *testing.T) {
 	picture := func(theme string, turns ...string) []byte {
 		a := fakeApp(t)
 		a.themeName = theme
-		a.turns = ui.NewSignal(0)
 		tt := show(t, a, 1100, 700)
 		tt.Advance(2 * time.Second)
 		for _, to := range turns {
@@ -215,13 +214,13 @@ func TestBothSidesOfALookAreTheSameView(t *testing.T) {
 			}
 			tt.Advance(100 * time.Millisecond)
 		}
-		if len(turns) > 0 && len(a.sides.waves) != len(turns) {
-			t.Errorf("%d waves for %d clicks", len(a.sides.waves), len(turns))
+		if len(turns) > 0 && len(a.panes.leaving) != len(turns) {
+			t.Errorf("%d waves for %d clicks", len(a.panes.leaving), len(turns))
 		}
 		tt.MoveTo(ui.Point{X: 700, Y: 60})
 		tt.Advance(4 * time.Second)
-		if a.sides.up[0].Peek() == a.sides.up[1].Peek() || len(a.sides.pool) != maxWaves {
-			t.Errorf("%s %v: at rest the window holds %v, %v, and %d waves are free", theme, turns, a.sides.up[0].Peek(), a.sides.up[1].Peek(), len(a.sides.pool))
+		if n := a.panes.made(); n != 1 || a.panes.all[a.panes.now.Peek()].made.Peek() != true {
+			t.Errorf("%s %v: at rest the window holds %d panes", theme, turns, n)
 		}
 		return tt.Image().Pix
 	}

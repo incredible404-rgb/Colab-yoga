@@ -136,7 +136,7 @@ func (a *App) grabRing(won *ui.Signal[bool]) {
 					return strconv.Itoa(a.grab.tries) // the next has yet to set out
 				}
 				return strconv.Itoa(a.grab.tries + 1)
-			}), 15, pal.Text, digits).ContentTransition(numeric)
+			}), 15, pal.Text, digits()).ContentTransition(numeric)
 		})
 	})
 }

@@ -246,7 +246,7 @@ func (a *App) historyPanel() {
 							}
 							words(detail, 12, pal.Text3, s.Pretty(true))
 						})
-						words(p.charge(), 13, pal.Text, digits, s.NoWrap(true))
+						words(p.charge(), 13, pal.Text, digits(), s.NoWrap(true))
 					})
 				})
 			})

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -94,13 +95,13 @@ func TestAnAgentChangesTheAppearance(t *testing.T) {
 	if a.dressed.Colors["dark"]["card"] != "#101820" || a.dressed.Accent != "#E36BAE" {
 		t.Errorf("only what is given changes: %+v", a.dressed)
 	}
-	before := a.dressKey()
+	before := fmt.Sprint(a.themeName, a.dressed)
 	for _, bad := range []string{`{"accent":"pink"}`, `{"colors":{"dark":{"crad":"#101820"}}}`, `{"canvas":{"dark":"#FFFFFF"}}`, `{"mode":"dim"}`, `{"radius":3}`} {
-		if text, failed := call(t, a, "set_appearance", bad); !failed || a.dressKey() != before {
+		if text, failed := call(t, a, "set_appearance", bad); !failed || fmt.Sprint(a.themeName, a.dressed) != before {
 			t.Errorf("%s: %s", bad, text)
 		}
 	}
-	if _, failed := call(t, a, "set_appearance", `{}`); failed || a.dressKey() != before {
+	if _, failed := call(t, a, "set_appearance", `{}`); failed || fmt.Sprint(a.themeName, a.dressed) != before {
 		t.Error("asked only")
 	}
 }
@@ -140,8 +141,8 @@ func TestTheAppearancePageStaysInPlace(t *testing.T) {
 	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 250)
 	tt.Advance(500 * time.Millisecond)
 	was, _ := tt.Find("紫")
-	if a.pageScroll[darkSide].Y() < 100 {
-		t.Fatalf("not scrolled: %v", a.pageScroll[darkSide].Y())
+	if a.pageScroll.Y() < 100 {
+		t.Fatalf("not scrolled: %v", a.pageScroll.Y())
 	}
 	if err := tt.Click("紫"); err != nil {
 		t.Fatal(err)
@@ -217,5 +218,34 @@ func TestEachStyleHasItsIcons(t *testing.T) {
 			}
 			seen[string(icon)] = true
 		}
+	}
+}
+
+// Colors tried one after another, faster than they cross the window, each spread to the end; the
+// window makes no more panes for it than it has room for, and is left in the last one.
+func TestColorsTriedQuicklyEachSpread(t *testing.T) {
+	a := fakeApp(t)
+	a.page = "look"
+	tt := show(t, a, 1100, 900)
+	tt.Advance(2 * time.Second)
+	most := 0
+	for i := range 9 {
+		if err := tt.Click(accents[1+i%5].note); err != nil {
+			t.Fatal(err)
+		}
+		if want := accents[1+i%5].name; a.dressed.Accent != want || a.panes.all[a.panes.now.Peek()].outfit().look.Accent != want {
+			t.Fatalf("click %d: %s, want %s", i, a.dressed.Accent, want)
+		}
+		most = max(most, len(a.panes.leaving))
+		tt.Advance(90 * time.Millisecond)
+	}
+	if most < 4 || a.panes.made() > panesMost {
+		t.Errorf("at most %d looks on their way at once, in %d panes", most, a.panes.made())
+	}
+	tt.Advance(4 * time.Second)
+	r, _ := tt.Find(accents[4].note)
+	c := tt.Image().RGBAAt(int(r.X+r.W/2), int(r.Y+1))
+	if a.panes.made() != 1 || len(a.panes.leaving) != 0 || c.R < 200 {
+		t.Errorf("at rest: %d panes, %d on their way, the ring of the color chosen is %v", a.panes.made(), len(a.panes.leaving), c)
 	}
 }

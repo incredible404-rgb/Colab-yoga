@@ -23,14 +23,13 @@ type Palette struct {
 	Billing                               s.Color // what costs money right now, whatever the accent is
 }
 
-// roles names the colors as a setting or an agent does.
+// roles names the colors that can be set one by one, as a setting or an agent does. The others follow
+// from them.
 func (p *Palette) roles() map[string]*s.Color {
 	return map[string]*s.Color{"background": &p.Bg, "sidebar": &p.Panel, "card": &p.Card, "raised": &p.Raised, "hover": &p.Hover,
 		"border": &p.Border, "borderStrong": &p.BorderStrong, "text": &p.Text, "textSecondary": &p.Text2, "textMuted": &p.Text3,
 		"accent": &p.Accent, "accentHover": &p.AccentHover, "accentText": &p.AccentText,
-		"button": &p.Ink, "buttonHover": &p.InkHover, "buttonText": &p.InkText,
-		"success": &p.Success, "warning": &p.Warning, "danger": &p.Danger, "info": &p.Info, "muted": &p.Muted,
-		"disabled": &p.Off, "gauge": &p.Gauge, "billing": &p.Billing}
+		"button": &p.Ink, "success": &p.Success, "warning": &p.Warning, "danger": &p.Danger, "gauge": &p.Gauge}
 }
 
 // ─── What the user chose ─────────────────────────────────────────────────────
@@ -251,11 +250,26 @@ const (
 	fontMono  = "Anthropic Mono Web, Cascadia Mono, Consolas, Noto Sans SC"
 )
 
-// pal is what the view draws with. Each color shows its dark or its light side as the theme around it
-// says, so that both sides of a look can show at once (sides.go).
-var pal Palette
+// pal is what the view draws with: colors of the theme around it, whatever that is, so that another
+// look is another theme and nothing is made anew for it (panes.go). A theme of MyGo has twenty; worn
+// puts these in them. The grays left over are the text's, seen through; two that a look does not
+// change have a light and a dark side.
+var pal = func() Palette {
+	c := s.Palette
+	seen := func(onDark, onLight float32) s.Color { return s.LightDark(c.Text.Alpha(onLight), c.Text.Alpha(onDark)) }
+	return Palette{
+		Bg: c.InverseText, Panel: c.Scrollbar, Card: c.Background, Raised: c.Surface, Hover: c.SurfaceHover,
+		Border: c.SurfacePressed, BorderStrong: c.Border,
+		Text: c.Text, Text2: c.AccentPressed, Text3: c.TextMuted,
+		Accent: c.Accent, AccentHover: c.AccentHover, AccentText: c.AccentText,
+		Ink: c.Inverse, InkHover: c.Inverse.Alpha(0.86), InkText: c.InverseText,
+		Success: c.Success, Warning: c.Warning, Danger: c.Danger, Gauge: c.BorderStrong,
+		Muted: seen(0.46, 0.42), Off: seen(0.44, 0.48),
+		Info: s.LightDark(lightPalette.Info, darkPalette.Info), Billing: s.LightDark(lightPalette.Billing, darkPalette.Billing),
+	}
+}()
 
-// The styles made of the palette, which dress makes again with it.
+// The styles made of the palette.
 var (
 	barStyle   s.Attr // the bar across the top, of the console and of the sign-in page
 	quietRow   s.Attr // a row at the foot of the rail: an outline that fills in under the pointer
@@ -267,18 +281,17 @@ var (
 	stageLooks [stageFailed + 1]s.Attr
 )
 
-// The faces follow a signal, so that another one makes nothing anew.
-var (
-	serifFaces = ui.NewSignal(false)
-	// digits is for numbers that change in place: every digit as wide as the others.
-	digits = s.Of(s.FontFeatures("tnum"), s.When(serifFaces.Get, s.Font(fontMono)))
-)
+// digits is for numbers that change in place: every digit as wide as the others.
+func digits() s.Attr {
+	return s.Of(s.FontFeatures("tnum"), s.When(here().serif.Get, s.Font(fontMono)))
+}
 
 // titleFace is a heading of a size. The sans face is bold and says as much in a smaller one; a line
 // of either is as high, so that the page stays where it is as they change.
 func titleFace(size func() float32) s.Attr {
+	serif := here().serif
 	return s.Dynamic(func() s.Attr {
-		if serifFaces.Get() {
+		if serif.Get() {
 			return s.Of(s.Font(fontSerif), s.FontSize(size()), s.LineHeight(1.5))
 		}
 		small := float32(int(size()*0.8 + 0.5))
@@ -286,13 +299,7 @@ func titleFace(size func() float32) s.Attr {
 	})
 }
 
-func init() { dress(appearance{Style: defaultStyle}, "dark") }
-
-func dress(l appearance, mode string) {
-	pal = l.palette(mode)
-	if paired(l) {
-		pal = pairPalettes(l.palette("light"), l.palette("dark"))
-	}
+func init() {
 	barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
 	quietRow = s.Of(s.Padding(8, 10), s.Radius(10), s.Cursor(s.CursorPointer), s.BorderWidth(1),
@@ -319,38 +326,13 @@ func dress(l appearance, mode string) {
 	}
 }
 
-// MyGo tells 224 pairs of colors apart, and shows those past them light. pairs are the ones made.
-var pairs = map[[2]s.Color]bool{}
-
-// paired reports whether the colors of a look have, or can still have, two sides. After many looks
-// of the user's own in one session one does without: its view is made anew for the other side.
-func paired(l appearance) bool {
-	light, dark := l.palette("light"), l.palette("dark")
-	left := 180 - len(pairs)
-	d := dark.roles()
-	for role, c := range light.roles() {
-		if !pairs[[2]s.Color{*c, *d[role]}] {
-			left--
-		}
-	}
-	return left >= 0
-}
-
-func pairPalettes(l, d Palette) Palette {
-	var p Palette
-	light, dark := l.roles(), d.roles()
-	for role, c := range p.roles() {
-		pairs[[2]s.Color{*light[role], *dark[role]}] = true
-		*c = s.LightDark(*light[role], *dark[role])
-	}
-	return p
-}
-
-// worn is the theme within the view, whose background is that of what opens over it: dialogs, menus
-// and popovers lie a step above the page, as cards do. The page's own the view paints.
+// worn is the theme within the view, with the colors where pal looks for them. Its background is that
+// of what opens over it: dialogs, menus and popovers lie a step above the page, as cards do.
 func (l appearance) worn(mode string) *ui.Theme {
-	t := l.theme(mode)
-	t.Background = l.palette(mode).Card
+	t, p := l.theme(mode), l.palette(mode)
+	t.Background, t.SurfacePressed, t.AccentPressed, t.BorderStrong = p.Card, p.Border, p.Text2, p.Gauge
+	t.Scrollbar, t.ScrollbarStyle.Thumb = p.Panel, p.BorderStrong
+	t.InverseText = p.Bg
 	return t
 }
 

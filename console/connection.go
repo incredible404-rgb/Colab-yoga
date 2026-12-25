@@ -40,6 +40,9 @@ func (a *App) choice(label string, options []option, at func() int, choose func(
 	sel := ui.NewSignal(ui.Untrack(at))
 	ui.Watch(a.follow(at), func(i, _ int) { sel.Set(i) })
 	parts := ui.SegmentedBase(sel)
+	if label == "明暗" || label == "标题" {
+		a.changesLook(parts.Group)
+	}
 	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() {
 		a.from(parts.Group)
 		choose(sel.Peek())

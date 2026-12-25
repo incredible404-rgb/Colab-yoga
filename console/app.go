@@ -81,12 +81,11 @@ type App struct {
 	themeName      string // "dark" | "light"
 	dressed        appearance
 	// Where the page and the rail are scrolled to, for a view made anew in other colors.
-	pageScroll, navScroll [2]*ui.ScrollState // by side
-	side                  int                // the one being made (sides.go)
-	sides                 *sides
-	turns                 *ui.Signal[int] // counts the changes of the theme
-	themeSaved            *time.Timer
-	spread                ui.Point // where the next look spreads from (waves)
+	pageScroll, navScroll *ui.ScrollState
+	panes                 *panes // of the window, nil without one
+	lookLater             *time.Timer
+	iconWorn              string   // the style the window's icon is in
+	spread                ui.Point // where the next look spreads from (panes.go)
 	ctxK                  int
 	hfToken               string
 	folded                map[string]bool // modelGroup keys folded in the left rail
@@ -198,8 +197,7 @@ func newApp(p Paths) *App {
 		askRelease: ui.NewSignal(false), askSwitch: ui.NewSignal(false),
 		askUnload: ui.NewSignal(false), askLogout: ui.NewSignal(false), add: newAddModel(),
 		untilText: ui.NewSignal(""), capText: ui.NewSignal(defaultCap), askQuit: ui.NewSignal(false), askQuitAll: ui.NewSignal(false),
-		turns:      ui.NewSignal(0),
-		pageScroll: [2]*ui.ScrollState{ui.NewScrollState(), ui.NewScrollState()}, navScroll: [2]*ui.ScrollState{ui.NewScrollState(), ui.NewScrollState()}}
+		pageScroll: ui.NewScrollState(), navScroll: ui.NewScrollState()}
 	m := a.set.Load()
 	a.serverURL = str(m, "colabServerURL", "")
 	a.tsURL.Set(str(m, "accessTailscaleURL", ""))
@@ -222,7 +220,6 @@ func newApp(p Paths) *App {
 		a.themeName = "dark"
 	}
 	a.dressed = readAppearance(m)
-	serifFaces.Set(a.dressed.serif())
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
@@ -1232,23 +1229,33 @@ func (a *App) setTheme(name string) {
 		return
 	}
 	a.themeName = name
-	if paired(a.dressed) {
-		a.turns.Update(func(n int) int { return n + 1 })
-	} else {
-		a.changed()
-	}
-	if !a.live {
-		a.saveTheme()
-		return
-	}
-	// Written once the clicks are over: a file for each would hold up the wave.
-	if a.themeSaved != nil {
-		a.themeSaved.Stop()
-	}
-	a.themeSaved = time.AfterFunc(600*time.Millisecond, func() { a.onMain(a.saveTheme) })
+	a.wear()
+	_ = a.lookChanged()
 }
 
-func (a *App) saveTheme() { _ = a.set.Set(map[string]any{"consoleTheme": a.themeName}) }
+// lookChanged writes down how the console looks and has the icons follow. In a window that waits
+// until the clicks are over: done for each, it would hold up what they send over the window.
+func (a *App) lookChanged() error {
+	if !a.live {
+		return a.settleLook()
+	}
+	if a.lookLater != nil {
+		a.lookLater.Stop()
+	}
+	a.lookLater = time.AfterFunc(500*time.Millisecond, func() {
+		a.onMain(func() {
+			if err := a.settleLook(); err != nil {
+				a.flash("外观没有保存：" + err.Error())
+			}
+		})
+	})
+	return nil
+}
+
+func (a *App) settleLook() error {
+	a.wearIcon()
+	return a.set.Set(map[string]any{"consoleTheme": a.themeName, "appearance": a.dressed})
+}
 
 func readGroupSet(m map[string]any, key string) map[string]bool {
 	out := map[string]bool{}

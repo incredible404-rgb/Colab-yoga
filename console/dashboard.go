@@ -377,7 +377,7 @@ func (a *App) modelCard() ui.Element {
 					Tooltip(text).ContentTransition(change)
 			})
 			ui.Show(func() bool { return h.Get().timer != "" }, func() {
-				words(func() string { return h.Get().timer }, 13, pal.Text3, digits, s.NoWrap(true))
+				words(func() string { return h.Get().timer }, 13, pal.Text3, digits(), s.NoWrap(true))
 			})
 		})
 		ui.Show(func() bool { return h.Get().hint != "" }, func() {
@@ -523,7 +523,7 @@ func (a *App) servedRows() {
 				}), 12, a.follow(func() s.Color {
 					used, total := vram()
 					return fullness(used / max(total, 1))
-				}), digits)
+				}), digits())
 			})
 			a.gauge(func() float64 {
 				used, total := vram()

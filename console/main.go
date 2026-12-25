@@ -39,10 +39,11 @@ func (a *App) icons() (tray, window []byte) {
 // wearIcon has the window show the icon of its style, on the taskbar too.
 func (a *App) wearIcon() {
 	a.updateTray()
-	if a.win == nil {
+	if a.win == nil || a.iconWorn == a.dressed.Style {
 		return
 	}
 	_, icon := a.icons()
+	a.iconWorn = a.dressed.Style
 	if err := a.win.SetIcon(icon); err != nil {
 		a.logf("窗口图标没换成：%s", err)
 	}
@@ -147,6 +148,7 @@ func (a *App) showWindow() {
 	})
 	a.win = win
 	ownTaskbarIcon(win.NativeHandle(), a.paths)
+	a.iconWorn = ""
 	a.wearIcon()
 	// Closing destroys the window, which gives its renderer's memory back; App and the
 	// background loop stay, slowed down, and the tray brings the window back.
