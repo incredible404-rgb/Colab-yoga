@@ -599,7 +599,7 @@ func (a *App) themeButton() {
 		return "切换到浅色"
 	}
 	b = ui.ButtonBase().Style(s.Size(34), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised)), colorMotion).
+		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised))).
 		Label(label).Tooltip(label).OnClick(func() { // no part of the state changes with it that a view shows
 		a.from(b)
 		a.setTheme(ui.Untrack(other))
@@ -612,7 +612,6 @@ func (a *App) themeButton() {
 		}).Style(s.Size(16))
 	})
 	a.changesLook(b)
-	press(b, b, 0.92, nil)
 }
 
 // navRow leads to a page. The one shown lights up in its place.

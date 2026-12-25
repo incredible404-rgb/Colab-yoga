@@ -338,7 +338,9 @@ func (w *panes) rest() {
 	})
 }
 
-// changesLook has the panes ready for a click on el.
+// changesLook has the panes ready for a click on el. Nothing on el may ease or spring: a pane under way
+// is a picture, and what moves in it has all of it drawn again for every frame. The circle that sets
+// out from it is answer enough.
 func (a *App) changesLook(el ui.Element) ui.Element {
 	return el.OnHover(func(in bool) {
 		if in && a.panes != nil {

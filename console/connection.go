@@ -40,7 +40,9 @@ func (a *App) choice(label string, options []option, at func() int, choose func(
 	sel := ui.NewSignal(ui.Untrack(at))
 	ui.Watch(a.follow(at), func(i, _ int) { sel.Set(i) })
 	parts := ui.SegmentedBase(sel)
+	item := s.Of(choiceItem, colorMotion)
 	if label == "明暗" || label == "标题" {
+		item = choiceItem
 		a.changesLook(parts.Group)
 	}
 	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() {
@@ -50,7 +52,7 @@ func (a *App) choice(label string, options []option, at func() int, choose func(
 	})).Children(func() {
 		for i, o := range options {
 			chosen := func() bool { return sel.Get() == i }
-			parts.Segment().Style(choiceItem).Label(o.name).Children(func() {
+			parts.Segment().Style(item).Label(o.name).Children(func() {
 				ui.Text(o.name).Style(s.FontSize(13), s.FontWeight(600), s.NoWrap(true))
 				if o.note != "" {
 					words(o.note, 11, pal.Text3, s.When(chosen, s.TextColor(pal.Accent)), s.MaxWidth(300), s.SingleLine(true), colorMotion).Tooltip(o.note)

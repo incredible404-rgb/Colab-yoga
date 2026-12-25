@@ -163,7 +163,7 @@ func (a *App) styleTile(x styleOf) {
 	var tile ui.Element
 	tile = ui.ButtonBase().Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(10), s.Padding(8, 8, 10, 8), s.Radius(12), s.BorderWidth(1),
 		s.Width(210), s.Cursor(s.CursorPointer), s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
-		s.Hover(s.BorderColor(pal.BorderStrong)), s.When(on, s.BorderColor(pal.Accent)), colorMotion).
+		s.Hover(s.BorderColor(pal.BorderStrong)), s.When(on, s.BorderColor(pal.Accent))).
 		Label(func() string { return "样式：" + name() }).OnClick(func() {
 		a.from(tile)
 		a.restyle(func(l *appearance) { *l = appearance{Style: x.id, Font: l.Font} })
