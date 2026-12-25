@@ -336,7 +336,7 @@ func TestWakeStagesFollowTheBridge(t *testing.T) {
 	a.noteWake("已启动后台保活")
 	a.acct.Active, a.disableBackground = 1, true
 	a.wake()
-	if !a.redeploying || a.wakeTitle() != "正在重新部署服务端" || a.wakeStage != 0 || a.wakeLine != "" {
+	if !a.redeploying || a.wakeTitle() != "正在重新部署后端" || a.wakeStage != 0 || a.wakeLine != "" {
 		t.Errorf("a wake over a runtime that is assigned is a redeploy and starts its stages over: %v %q %d %q", a.redeploying, a.wakeTitle(), a.wakeStage, a.wakeLine)
 	}
 	a.waking = false

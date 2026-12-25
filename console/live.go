@@ -84,7 +84,7 @@ func (a *App) wakeTitle() string {
 		return a.grab.grabTitle()
 	}
 	if a.redeploying {
-		return "正在重新部署服务端"
+		return "正在重新部署后端"
 	}
 	return "正在唤醒 " + a.gpu
 }

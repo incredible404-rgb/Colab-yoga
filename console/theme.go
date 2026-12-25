@@ -47,17 +47,18 @@ type appearance struct {
 }
 
 type styleOf struct {
-	id, name, note string
-	dark, light    Palette
-	accent         [2]string // dark, light
-	serif          bool
+	id, note    string
+	name        [2]string // of its dark and its light side
+	dark, light Palette
+	accent      [2]string // dark, light
+	serif       bool
 }
 
 const defaultStyle = "black"
 
 var styles = []styleOf{
-	{id: "black", name: "纯黑", note: "默认", dark: darkPalette, light: lightPalette, accent: [2]string{blueOnDark, blueOnLight}},
-	{id: "warm", name: "暖灰", note: "衬线标题", dark: warmDark, light: warmLight, accent: [2]string{"#D97757", "#D97757"}, serif: true},
+	{id: "black", name: [2]string{"纯黑", "纯白"}, note: "默认", dark: darkPalette, light: lightPalette, accent: [2]string{blueOnDark, blueOnLight}},
+	{id: "warm", name: [2]string{"暖灰", "米白"}, note: "衬线标题", dark: warmDark, light: warmLight, accent: [2]string{"#D97757", "#D97757"}, serif: true},
 }
 
 const (
@@ -260,19 +261,34 @@ var pal Palette
 
 // The styles made of the palette, which dress makes again with it.
 var (
-	// digits is for numbers that change in place: every digit as wide as the others.
-	digits, titleFace s.Attr
-	barStyle          s.Attr // the bar across the top, of the console and of the sign-in page
-	quietRow          s.Attr // a row at the foot of the rail: an outline that fills in under the pointer
-	hairline          s.Attr
-	choiceRow         s.Attr
-	choiceItem        s.Attr
-	flySurface        s.Color
-	// titleSize: a heading in the sans face is bold, and says as much in a smaller size.
-	titleSize  func(serif float32) float32
+	barStyle   s.Attr // the bar across the top, of the console and of the sign-in page
+	quietRow   s.Attr // a row at the foot of the rail: an outline that fills in under the pointer
+	hairline   s.Attr
+	choiceRow  s.Attr
+	choiceItem s.Attr
+	flySurface s.Color
 	looks      [gray + 1]s.Attr
 	stageLooks [stageFailed + 1]s.Attr
 )
+
+// The faces follow a signal, so that another one makes nothing anew.
+var (
+	serifFaces = ui.NewSignal(false)
+	// digits is for numbers that change in place: every digit as wide as the others.
+	digits = s.Of(s.FontFeatures("tnum"), s.When(serifFaces.Get, s.Font(fontMono)))
+)
+
+// titleFace is a heading of a size. The sans face is bold and says as much in a smaller one; a line
+// of either is as high, so that the page stays where it is as they change.
+func titleFace(size func() float32) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		if serifFaces.Get() {
+			return s.Of(s.Font(fontSerif), s.FontSize(size()), s.LineHeight(1.5))
+		}
+		small := float32(int(size()*0.8 + 0.5))
+		return s.Of(s.FontWeight(600), s.FontSize(small), s.LineHeight(1.5*size()/small))
+	})
+}
 
 func init() { dress(appearance{Style: defaultStyle}, "dark") }
 
@@ -282,14 +298,6 @@ func dress(l appearance, mode string) {
 	} else {
 		pal = pairPalettes(l.palette("light"), l.palette("dark"))
 	}
-	digits = s.Of(s.Font(l.sans()), s.FontFeatures("tnum"))
-	titleFace = s.Of(s.Font(l.sans()), s.FontWeight(600))
-	titleSize = func(size float32) float32 { return float32(int(size*0.8 + 0.5)) }
-	if l.serif() {
-		titleSize = func(size float32) float32 { return size }
-		digits = s.Of(s.Font(fontMono), s.FontFeatures("tnum"))
-		titleFace = s.Of(s.Font(fontSerif))
-	}
 	barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
 	quietRow = s.Of(s.Padding(8, 10), s.Radius(10), s.Cursor(s.CursorPointer), s.BorderWidth(1),
@@ -298,7 +306,7 @@ func dress(l appearance, mode string) {
 	hairline = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderStrong.Alpha(0.7)))
 	choiceRow = s.Of(s.AlignSelf(s.Start), s.Align(s.Stretch), s.Padding(3), s.Gap(2), s.Radius(12), s.Background(pal.Panel), themeMotion)
 	choiceItem = s.Of(s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(1), s.Padding(7, 18), s.MinWidth(76),
-		s.Radius(9), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Checked(s.TextColor(pal.Text)), colorMotion)
+		s.Radius(9), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Background(pal.Hover.Alpha(0)), s.Checked(s.TextColor(pal.Text), s.Background(pal.Hover)), colorMotion)
 	flySurface = pal.Raised
 	stageLooks = [...]s.Attr{
 		stageAhead:   s.Of(s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Background(pal.Success.Alpha(0))),

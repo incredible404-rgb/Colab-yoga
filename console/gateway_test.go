@@ -183,7 +183,7 @@ func TestGatewaySaysWhatIsWrong(t *testing.T) {
 		{"an old server", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Server", "uvicorn")
 			w.WriteHeader(404)
-		}, "重新部署服务端", 1},
+		}, "重新部署后端", 1},
 		{"the machine is gone", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }, "没有应答", 1},
 		{"another token", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(serverMark, "1.5.0")

@@ -215,6 +215,7 @@ func newApp(p Paths) *App {
 		a.themeName = "dark"
 	}
 	a.dressed = readAppearance(m)
+	serifFaces.Set(a.dressed.serif())
 	a.ctxK = int(num(m, "contextLengthK", 256))
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
@@ -464,7 +465,7 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			a.failures++
 			if a.connected && a.statusFailedFor(5) {
 				a.connected = false
-				a.logf("云端服务连不上了（%s），等待自动找回…", shortErr(err))
+				a.logf("后端连不上了（%s），等待自动找回…", shortErr(err))
 				return true
 			}
 			return discovering != a.discovering || !a.connected && a.page == "connection"
@@ -892,7 +893,7 @@ func (a *App) discover(manual bool) {
 			case manual && a.acct.Active == 0:
 				a.flash("账号下没有运行中的实例，点顶栏的「唤醒」申请一台")
 			case manual:
-				a.flash("实例在运行，但 Colab-yoga 服务端没在跑：点顶栏的「重新部署」会复用这台机器")
+				a.flash("实例在运行，但 后端没在跑：点顶栏的「重新部署」会复用这台机器")
 			}
 		})
 	})
@@ -1143,8 +1144,8 @@ func (a *App) startWake(grab *grabRun) {
 				case strings.HasPrefix(line, "WAKE_URL:"):
 					a.setServerURL(strings.TrimSpace(strings.TrimPrefix(line, "WAKE_URL:")), false)
 					firstStatus = a.requestStatus()
-					a.wakeStage, a.wakeLine = len(wakeStages)-1, "云端服务已就绪"
-					a.logf("云端服务已就绪")
+					a.wakeStage, a.wakeLine = len(wakeStages)-1, "后端已就绪"
+					a.logf("后端已就绪")
 				case strings.HasPrefix(line, "WAKE_ERROR:"):
 					reported = true
 					why := strings.TrimSpace(strings.TrimPrefix(line, "WAKE_ERROR:"))

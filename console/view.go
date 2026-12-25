@@ -27,7 +27,7 @@ func (a *App) view() {
 		defer func() { still = false }()
 		made = true
 		a.dialogs()
-		ui.Column().Style(s.Size(s.Fill), s.Background(pal.Bg), themeMotion).Children(func() {
+		ui.Column().Style(s.Size(s.Fill), s.Background(pal.Bg), lookMotion).Children(func() {
 			ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
 		})
 	})
@@ -222,10 +222,10 @@ func (a *App) wakeSlot() {
 				a.stopGrabButton(s.Grow(1))
 			case done:
 				doneStep("已唤醒", s.Grow(1)).
-					Tooltip("实例在运行。要重启服务端，去「连接」页点「重新部署服务端」")
+					Tooltip("实例在运行。要重启后端，去「连接」页点「重新部署后端」")
 			case redeploy:
 				a.button("重新部署", button{look: is(warn), off: a.wakeOff, do: a.wake,
-					tip: is("实例在计费但服务端没连上：复用这台机器重启服务端，:8081 上的模型不受影响")}, s.Grow(1))
+					tip: is("实例在计费但服务端没连上：复用这台机器重启后端，:8081 上的模型不受影响")}, s.Grow(1))
 			case wake:
 				a.wakeButton()
 			}
@@ -322,7 +322,7 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 			case a.waking:
 				return "唤醒完成后可用"
 			case a.acct.Active > 0:
-				return "云端服务端没连上：找回地址或重新部署后可用"
+				return "后端没连上：找回地址或重新部署后可用"
 			}
 			return "先唤醒实例"
 		},
@@ -411,7 +411,7 @@ func (a *App) chatSlot() {
 			case a.waking:
 				return "唤醒完成并加载模型后可用"
 			case a.acct.Active > 0:
-				return "云端服务端没连上：找回地址或重新部署后可用"
+				return "后端没连上：找回地址或重新部署后可用"
 			}
 			return "先唤醒实例并加载模型"
 		},
@@ -595,10 +595,18 @@ func (a *App) accountChip() {
 	})
 }
 
+// fadeTo changes the theme with every color on the same curve.
+func (a *App) fadeTo(c *ui.Context, name string) {
+	switchingTheme.Set(true)
+	ui.Flush() // the colors take the theme's curve before the theme changes
+	c.After(fadeTheme.Duration, func() { switchingTheme.Set(false) })
+	a.setTheme(name)
+}
+
 // themeButton switches between the dark and the light theme; it shows the one in use.
 func (a *App) themeButton() {
 	c := ui.Current()
-	ui.OnCleanup(func() { switchingTheme.Set(false) }) // a window that closes drops the timer below
+	ui.OnCleanup(func() { switchingTheme.Set(false) }) // a window that closes drops the timer of fadeTo
 	isLight := func() bool { return a.themeName == "light" }
 	label := a.follow(func() string {
 		if isLight() {
@@ -609,13 +617,10 @@ func (a *App) themeButton() {
 	b := ui.ButtonBase().Style(s.Size(34), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised)), colorMotion).
 		Label(label).Tooltip(label).OnClick(a.on(func() {
-		switchingTheme.Set(true)
-		ui.Flush() // the colors take the theme's curve before the theme changes
-		c.After(fadeTheme.Duration, func() { switchingTheme.Set(false) })
 		if isLight() {
-			a.setTheme("dark")
+			a.fadeTo(c, "dark")
 		} else {
-			a.setTheme("light")
+			a.fadeTo(c, "light")
 		}
 	})).Children(func() {
 		ui.Icon(a.follow(func() *ui.SVG {
@@ -628,23 +633,13 @@ func (a *App) themeButton() {
 	press(b, b, 0.92, nil)
 }
 
-// navHighlight is the identity of the active page's highlight: one element that, as the
-// page changes, flies from the row it left to the one chosen (a shared-element
-// transition, as motion.dev's layoutId), rather than one fading out as another fades in.
-type navHighlight struct{}
-
-var navGlide = ui.Animate(&ui.Transition{Match: navHighlight{}, Animation: springPop, Position: true, Size: true, Colors: true})
-
+// navRow leads to a page. The one shown lights up in its place.
 func (a *App) navRow(page, name, sub string) {
 	active := a.follow(func() bool { return a.page == page })
 	row := ui.Box().Style(s.Padding(10, 12), s.Radius(10), s.Gap(2), s.Cursor(s.CursorPointer),
 		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
-		s.When(active, s.Hover(s.Background(pal.Raised.Alpha(0)))), colorMotion).
+		s.When(active, s.Background(pal.Raised), s.Hover(s.Background(pal.Raised))), colorMotion).
 		Role(ui.RoleButton).Label(name).OnClick(a.on(func() { a.page = page })).Children(func() {
-		ui.Show(active, func() {
-			ui.Box().Style(s.Position(s.Absolute), s.Size(s.Fill), s.ZIndex(-1), s.Radius(10), s.Background(pal.Raised), navGlide).
-				IgnoreInput(true)
-		})
 		words(name, 14, pal.Text2, s.FontWeight(500), s.When(active, s.FontWeight(650), s.TextColor(pal.Text)), colorMotion)
 		words(sub, 12, pal.Text3, s.SingleLine(true))
 	})
@@ -1157,7 +1152,7 @@ func (a *App) logBody() ui.Element {
 		ui.ScrollView().Style(s.Grow(1), s.Padding(12), s.Radius(10), s.Background(pal.Card), s.BorderWidth(1),
 			s.BorderColor(pal.Border), s.Gap(3), themeMotion).Children(func() {
 			server := a.follow(func() []logLine { return logLines(a.serverLog[max(0, len(a.serverLog)-120):]) })
-			ui.Show(a.follow(func() bool { return len(a.serverLog) > 0 }), func() { words("云端服务端", 12, pal.Text3) })
+			ui.Show(a.follow(func() bool { return len(a.serverLog) > 0 }), func() { words("后端", 12, pal.Text3) })
 			ui.For(server, logLineKey, line)
 			words("本机", 12, pal.Text3, s.Margin(8, 0, 0, 0))
 			ui.For(a.follow(func() []logLine { return logLines(a.logs) }), logLineKey, line)
@@ -1277,7 +1272,7 @@ func words[V ui.StringValue, C s.ColorValue](v V, size float32, col C, attrs ...
 
 // title is a heading, in the face the style has for them.
 func title(text string, size float32, attrs ...s.Attr) ui.Element {
-	return words(text, titleSize(size), pal.Text, titleFace).Style(attrs...)
+	return words(text, size, pal.Text, titleFace(is(size))).Style(attrs...)
 }
 
 // pill is a status badge. Its tint eases to a new state's color, its width springs to

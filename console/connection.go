@@ -24,7 +24,8 @@ func (a *App) connectionPage() {
 	a.pageHeader("连接", is("申请哪种机器、留多久，以及可选的接法。"))
 	a.runtimeCard()
 	a.keepCard()
-	a.serverCard()
+	// Without a machine there is no server either, and nothing to say of it.
+	ui.Show(a.follow(func() bool { return a.connected || a.waking || a.acct.Active > 0 || a.serverURL != "" && !a.gone() }), func() { a.serverCard() })
 	a.devicesCard()
 	a.bridgeCard()
 }
@@ -32,24 +33,17 @@ func (a *App) connectionPage() {
 // option is one of a choice: its name, and what there is to know of it, if anything.
 type option struct{ name, note string }
 
-// choiceGlide is the identity of a choice's highlight, which slides from the option left to
-// the one chosen, as the left rail's does.
-type choiceGlide struct{ of string }
-
 // choice is a labeled row of options of which one is chosen: at reads which from the state,
-// and choose hears of the user choosing another.
+// and choose hears of the user choosing another. The one chosen lights up in its place: a highlight
+// that moves there would also be seen to fly when the page scrolls or is laid out anew.
 func (a *App) choice(label string, options []option, at func() int, choose func(int)) {
 	sel := ui.NewSignal(ui.Untrack(at))
 	ui.Watch(a.follow(at), func(i, _ int) { sel.Set(i) })
-	glide := ui.Animate(&ui.Transition{Match: choiceGlide{label}, Animation: springPop, Position: true, Size: true, Colors: true})
 	parts := ui.SegmentedBase(sel)
 	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() { choose(sel.Peek()) })).Children(func() {
 		for i, o := range options {
 			chosen := func() bool { return sel.Get() == i }
 			parts.Segment().Style(choiceItem).Label(o.name).Children(func() {
-				ui.Show(chosen, func() {
-					ui.Box().Style(s.Position(s.Absolute), s.Size(s.Fill), s.ZIndex(-1), s.Radius(9), s.Background(pal.Hover), glide).IgnoreInput(true)
-				})
 				ui.Text(o.name).Style(s.FontSize(13), s.FontWeight(600), s.NoWrap(true))
 				if o.note != "" {
 					words(o.note, 11, pal.Text3, s.When(chosen, s.TextColor(pal.Accent)), s.MaxWidth(300), s.SingleLine(true), colorMotion).Tooltip(o.note)
@@ -97,7 +91,7 @@ func (a *App) runtimeCard() {
 				case a.waking && a.grab == nil:
 					return "唤醒部署中…"
 				case a.acct.Active > 0:
-					return "重新部署服务端"
+					return "重新部署后端"
 				}
 				return "唤醒 " + a.gpu
 			}), button{off: func() string {
@@ -108,7 +102,7 @@ func (a *App) runtimeCard() {
 					return "正在唤醒并部署"
 				}
 				return a.redeployOff()
-			}, tip: is("已有实例时复用同一台机器，只重启服务端；:8081 上的模型不受影响"), do: a.wake})
+			}, tip: is("已有实例时复用同一台机器，只重启后端；:8081 上的模型不受影响"), do: a.wake})
 			ui.Show(a.follow(func() bool { return a.grab != nil }), func() { a.stopGrabButton() }, func() {
 				a.grabButton(func() string { return "一直抢 " + a.gpu })
 			})
@@ -117,13 +111,13 @@ func (a *App) runtimeCard() {
 }
 
 func (a *App) serverCard() {
-	card(3, "云端服务", "装在 Colab 机器上的程序，负责加载模型和计时释放。连接断了会自动找回。", nil, func() {
+	card(3, "Colab 上的后端", "跑在那台机器上的程序，管加载模型和到点释放。平时不用管，断了会自己连回来。", nil, func() {
 		state := func() (s.Color, string) {
 			switch {
 			case a.connected:
 				return pal.Success, "已连接"
 			case a.discovering:
-				return pal.Warning, "正在从云端找回…"
+				return pal.Warning, "正在连接…"
 			case a.serverURL == "" || a.gone():
 				return pal.Muted, "没有实例"
 			}
@@ -132,10 +126,10 @@ func (a *App) serverCard() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			a.statusDot(func() s.Color { col, _ := state(); return col }, 7, func() bool { return a.discovering })
 			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2, s.Grow(1)).ContentTransition(crossfade)
-			a.button("重新找回", button{off: func() string {
+			a.button("重新连接", button{off: func() string {
 				switch {
 				case a.discovering:
-					return "正在从云端找回…"
+					return "正在连接…"
 				case a.acct.Active == 0 && !a.connected:
 					return "没有实例"
 				}

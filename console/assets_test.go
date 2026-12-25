@@ -106,7 +106,7 @@ func TestPostAssets(t *testing.T) {
 			a.changed()
 			r.play(step.d, 12, false)
 		}
-		a.wakeStage, a.wakeLine = len(wakeStages)-1, "云端服务已就绪"
+		a.wakeStage, a.wakeLine = len(wakeStages)-1, "后端已就绪"
 		a.changed()
 		r.play(650*time.Millisecond, 12, false)
 

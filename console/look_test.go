@@ -60,6 +60,12 @@ func TestTheAppearancePage(t *testing.T) {
 	if at() != "#FFFFFF" || a.dressed.Canvas["dark"] != "#141416" {
 		t.Errorf("%s %+v", at(), a.dressed)
 	}
+	if _, ok := tt.Find("米白"); !ok || !tt.HasText("纯白") || tt.HasText("纯黑") {
+		t.Error("the light sides have names of their own")
+	}
+	if _, ok := tt.Find("墨黑"); ok {
+		t.Error("the backgrounds are still the dark ones")
+	}
 	click("深色")
 	click("样式：暖灰")
 	if at() != "#1F1E1D" || a.dressed.own() {
@@ -163,5 +169,37 @@ func TestTheStagesOfAWakeAreSeen(t *testing.T) {
 	}
 	if !seen {
 		t.Error("the stage ahead has no ring")
+	}
+}
+
+// The option chosen lights up where it is: nothing moves, not even the page as the headings change.
+func TestAChoiceStaysInPlace(t *testing.T) {
+	a := fakeApp(t)
+	a.page = "look"
+	tt := show(t, a, 1100, 700)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 900)
+	tt.Advance(500 * time.Millisecond)
+	was, _ := tt.Find("衬线")
+	other, _ := tt.Find("黑体")
+	if err := tt.Click("衬线"); err != nil {
+		t.Fatal(err)
+	}
+	lit := func(r ui.Rect) uint8 { return tt.Image().RGBAAt(int(r.X)+8, int(r.Y+r.H/2)).R }
+	last := lit(was)
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+		if now, _ := tt.Find("衬线"); now != was {
+			t.Fatalf("from %v to %v", was, now)
+		}
+		if l := lit(was); l+1 < last {
+			t.Fatalf("it flickers: %d after %d", l, last)
+		} else {
+			last = l
+		}
+	}
+	if hover := darkPalette.Hover.R; last != hover || lit(other) == hover || !a.dressed.serif() {
+		t.Errorf("lit %d, the other %d", last, lit(other))
 	}
 }

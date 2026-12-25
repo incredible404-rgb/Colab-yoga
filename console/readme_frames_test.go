@@ -572,7 +572,7 @@ func TestReadmeFrames(t *testing.T) {
 		a.changed()
 		r.play(l.d, 25, false)
 	}
-	a.wakeStage, a.wakeLine = len(wakeStages)-1, "云端服务已就绪"
+	a.wakeStage, a.wakeLine = len(wakeStages)-1, "后端已就绪"
 	a.changed()
 	r.play(400*time.Millisecond, 25, false)
 

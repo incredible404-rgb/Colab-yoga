@@ -24,7 +24,6 @@ var (
 	easeStandard = ui.CubicBezier(0.2, 0, 0, 1)
 
 	springGentle = ui.Animation{Spring: ui.SpringOptions{Duration: 520 * time.Millisecond}}               // bars and gauges
-	springPop    = ui.Animation{Spring: ui.SpringOptions{Duration: 440 * time.Millisecond, Bounce: 0.22}} // nav highlight, badges
 	springLift   = ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.2}}  // hover and press
 	springEnter  = ui.Animation{Spring: ui.SpringOptions{Duration: 620 * time.Millisecond, Bounce: 0.1}}  // cards arriving
 	springSize   = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond, Bounce: 0.08}} // widths that follow text
@@ -48,6 +47,12 @@ var (
 		s.When(switchingTheme, themeMotion),
 	)
 	switchingTheme = ui.NewSignal(false)
+
+	// The view in the colors it had fades out over the one made anew in others.
+	lookMotion = s.Of(
+		ui.Animate(&ui.Transition{Colors: true, Animation: fadeTheme, ExitDuration: 240 * time.Millisecond, ExitEase: easeStandard}),
+		s.Exit(s.Opacity(0)),
+	)
 
 	// The page going away lifts and fades quickly while the next one's cards rise in.
 	pageMotion = s.Of(

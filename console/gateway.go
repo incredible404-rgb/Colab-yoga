@@ -312,8 +312,8 @@ func (g *gateway) rewrite(pr *httputil.ProxyRequest) {
 }
 
 var (
-	errOldServer  = errors.New("云端服务是旧版，还不支持本机地址。在「连接」页点「重新部署服务端」，模型不受影响。")
-	errLostServer = errors.New("云端服务暂时没有应答，几秒后再试。")
+	errOldServer  = errors.New("后端是旧版，还不支持本机地址。在「连接」页点「重新部署后端」，模型不受影响。")
+	errLostServer = errors.New("后端暂时没有应答，几秒后再试。")
 	errBadToken   = errors.New("控制令牌已换，正在从云端重新取，几秒后再试。")
 )
 

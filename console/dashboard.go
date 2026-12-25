@@ -374,7 +374,7 @@ func (a *App) modelCard() ui.Element {
 					change = morph
 				}
 				text := func() string { return h.Get().text }
-				ui.Text(text).Style(titleFace, s.FontSize(func() float32 { return titleSize(h.Get().size) }),
+				ui.Text(text).Style(titleFace(func() float32 { return h.Get().size }),
 					s.TextColor(func() s.Color { return h.Get().col }), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60), colorMotion).
 					Tooltip(text).ContentTransition(change)
 			})
@@ -577,14 +577,14 @@ func (a *App) servedRows() {
 				}
 				a.button(label, button{off: func() string {
 					if !a.connected {
-						return "云端服务端没连上"
+						return "后端没连上"
 					}
 					return "模型库是空的"
 				}})
 			})
 			unload := a.button("卸载", button{look: is(danger), off: func() string {
 				if !a.connected {
-					return "云端服务端没连上"
+					return "后端没连上"
 				}
 				return ""
 			}, do: func() { a.askUnload.Set(true) }})
@@ -787,7 +787,7 @@ func (a *App) waysIn() []wayIn {
 	case a.waking:
 		note = "正在唤醒，加载模型后可用。"
 	case !a.connected:
-		state, note = "down", "云端服务没连上，正在自动找回。"
+		state, note = "down", "后端没连上，正在自动找回。"
 	case !online:
 		note = "还没有加载模型。"
 	default:

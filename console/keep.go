@@ -302,16 +302,16 @@ var smallButton = s.Of(s.Padding(5, 14), s.FontSize(13))
 
 func (a *App) keepIdlePanel() {
 	words("从哪里来的对话都算在用。", 13, pal.Text3, s.Pretty(true))
-	ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-		for _, minutes := range idleChoices {
-			a.button(fmt.Sprintf("闲置 %d 分钟", minutes), button{off: func() string {
-				if c := a.kept(); c.Mode == keepIdle && c.Minutes == minutes {
-					return "现在就是这样"
-				}
-				return ""
-			}, do: func() { a.setKeep(keepChoice{Mode: keepIdle, Minutes: minutes}) }}, smallButton)
+	options := make([]option, len(idleChoices))
+	for i, minutes := range idleChoices {
+		options[i].name = fmt.Sprintf("闲置 %d 分钟", minutes)
+	}
+	a.choice("闲置多久", options, func() int {
+		if c := a.kept(); c.Mode == keepIdle {
+			return slices.Index(idleChoices, c.Minutes)
 		}
-	})
+		return -1 // it is kept in another way, and one of these would change that
+	}, func(i int) { a.setKeep(keepChoice{Mode: keepIdle, Minutes: idleChoices[i]}) })
 }
 
 func (a *App) keepUntilPanel() {
@@ -349,7 +349,7 @@ func (a *App) keepHoldPanel() {
 		v, err := strconv.ParseFloat(text, 64)
 		return v, err == nil && v > 0 && v <= 100_000
 	}
-	words("没有模型、长时间没人用、云端服务出错，都不会释放它。Colab 自己仍会在约 12 小时（Pro+ 最长约 24 小时）后收回。", 13, pal.Text3, s.Pretty(true))
+	words("没有模型、长时间没人用、后端出错，都不会释放它。Colab 自己仍会在约 12 小时（Pro+ 最长约 24 小时）后收回。", 13, pal.Text3, s.Pretty(true))
 	ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 		words("再花满", 13, pal.Text2)
 		ui.TextInput(a.capText).Placeholder("不提醒").Style(field, s.Width(84)).Label("提醒线")
@@ -583,7 +583,7 @@ func (a *App) serverOutdated() bool {
 // redeployOff: a server that goes down while it loads a model takes the load with it.
 func (a *App) redeployOff() string {
 	if a.acct.Active > 0 && a.loadingModel() {
-		return "模型正在加载，等它完成再重启云端服务"
+		return "模型正在加载，等它完成再更新后端"
 	}
 	return a.wakeOff()
 }
@@ -595,9 +595,9 @@ func (a *App) serverVersionRow() {
 				if a.status == nil {
 					return ""
 				}
-				return fmt.Sprintf("云端服务是 %s，这个版本带的是 %s。更新只重启管理服务，GPU 和正在跑的模型都不受影响。", a.status.ServerVersion, a.serverHere)
+				return fmt.Sprintf("后端是 %s，这个版本带的是 %s。更新只重启管理服务，GPU 和正在跑的模型都不受影响。", a.status.ServerVersion, a.serverHere)
 			}), 13, pal.Text2, s.Grow(1), s.Shrink(1), s.MinWidth(240), s.Pretty(true))
-			a.button("更新云端服务", button{off: a.redeployOff, do: a.wake}, smallButton)
+			a.button("更新后端", button{off: a.redeployOff, do: a.wake}, smallButton)
 		})
 	})
 }

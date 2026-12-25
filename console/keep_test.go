@@ -226,13 +226,13 @@ func TestAnOlderServerIsOfferedAnUpdate(t *testing.T) {
 	a.page = "connection"
 	a.status.ServerVersion, a.serverHere = "1.3.0", "1.3.0"
 	tt := show(t, a, 1100, 900)
-	if tt.HasText("更新云端服务") {
+	if tt.HasText("更新后端") {
 		t.Error("nothing to update")
 	}
 	a.status.ServerVersion = "1.2.0"
 	tt.Frame()
 	tt.Advance(time.Second)
-	if !tt.HasText("更新云端服务") || !tt.HasText("云端服务是 1.2.0") {
+	if !tt.HasText("更新后端") || !tt.HasText("后端是 1.2.0") {
 		t.Error("the older server must be named")
 	}
 	if v := serverVersionHere(Paths{AppDir: ".."}); v == "" {
@@ -342,5 +342,31 @@ func TestAFreeNotebookDoesNotBill(t *testing.T) {
 	tt := show(t, a, 1440, 900)
 	if !tt.HasText("未计费") || tt.HasText("计费中") {
 		t.Errorf("%q", tt.Texts())
+	}
+}
+
+// Of the idle times the one in use is the one that is lit, not a grayed one.
+func TestTheIdleTimeInUseIsLit(t *testing.T) {
+	a := fakeApp(t)
+	a.page = "connection"
+	a.setKeep(keepChoice{Mode: keepIdle, Minutes: 30})
+	tt := show(t, a, 1440, 1200)
+	lit := func(name string) bool {
+		tt.Frame()
+		tt.Advance(time.Second)
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("no %q", name)
+		}
+		return tt.Image().RGBAAt(int(r.X)+8, int(r.Y+r.H/2)).R == darkPalette.Hover.R
+	}
+	if !lit("闲置 30 分钟") || lit("闲置 60 分钟") {
+		t.Error("30 minutes are in use")
+	}
+	if err := tt.Click("闲置 60 分钟"); err != nil {
+		t.Fatal(err)
+	}
+	if lit("闲置 30 分钟") || !lit("闲置 60 分钟") {
+		t.Error("60 minutes were chosen")
 	}
 }
