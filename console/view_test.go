@@ -709,7 +709,7 @@ func TestLessMotionIsStill(t *testing.T) {
 	}
 }
 
-// The hardware card is three figures that change in place: a reading costs a frame, not an
+// The machine's memory and disk are figures that change in place: a reading costs a frame, not an
 // animation.
 func TestHardwareReadingsDoNotAnimate(t *testing.T) {
 	a := fakeApp(t)
@@ -720,7 +720,7 @@ func TestHardwareReadingsDoNotAnimate(t *testing.T) {
 	if tt.FrameRequested() || tt.moving() {
 		t.Error("a new reading must not keep the window drawing")
 	}
-	for _, want := range []string{"52.4 / 96 GB", "71.2 / 177 GB", "50.3 / 236 GB"} {
+	for _, want := range []string{"52.4 / 95.6 GB", "71.2 / 177 GB", "50.3 / 236 GB"} {
 		if !slices.Contains(tt.Texts(), want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}

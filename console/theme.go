@@ -114,7 +114,7 @@ func derive(canvas, accent s.Color) Palette {
 		return mix(canvas, fg, onLight)
 	}
 	p := Palette{
-		Bg: canvas, Panel: at(0, 0.02), Card: at(0.055, 0), Raised: at(0.13, 0.055), Hover: at(0.20, 0.10),
+		Bg: canvas, Panel: at(0, 0.02), Card: at(0.065, 0), Raised: at(0.13, 0.055), Hover: at(0.20, 0.10),
 		Border: at(0.115, 0.10), BorderStrong: at(0.23, 0.20),
 		Text: fg, Text2: at(0.80, 0.78), Text3: at(0.64, 0.62),
 		Accent: accent, AccentHover: mix(accent, fg, 0.16), AccentText: s.Hex("#FFFFFF"),
@@ -313,6 +313,14 @@ func dress(l appearance, mode string) {
 		warn:    face(pal.Warning.Alpha(0.14), pal.Warning.Alpha(0.26), pal.Warning, pal.Warning.Alpha(0.55)),
 		gray:    s.Of(face(pal.Raised.Alpha(0), pal.Raised.Alpha(0), pal.Off, s.Transparent), s.Cursor(s.CursorDefault)),
 	}
+}
+
+// worn is the theme within the view, whose background is that of what opens over it: dialogs, menus
+// and popovers lie a step above the page, as cards do. The page's own the view paints.
+func (l appearance) worn(mode string) *ui.Theme {
+	t := l.theme(mode)
+	t.Background = l.palette(mode).Card
+	return t
 }
 
 // theme makes MyGo's own widgets (inputs, choices, dialogs, scroll bars) match.

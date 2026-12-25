@@ -23,8 +23,6 @@ func (a *App) dashboard() {
 		a.modelCard().Style(half)
 		a.billCard().Style(half)
 	})
-	// Charts of nothing say nothing: the hardware card shows once a server reports.
-	ui.Show(a.follow(a.reporting), a.hardwareCard)
 	a.accessCard()
 }
 
@@ -522,7 +520,10 @@ func (a *App) servedRows() {
 				words(a.follow(func() string {
 					used, total := vram()
 					return fmt.Sprintf("%.1f / %.1f GB", used, total)
-				}), 12, pal.Text, digits).ContentTransition(numeric)
+				}), 12, a.follow(func() s.Color {
+					used, total := vram()
+					return fullness(used / max(total, 1))
+				}), digits)
 			})
 			a.gauge(func() float64 {
 				used, total := vram()
@@ -531,6 +532,10 @@ func (a *App) servedRows() {
 				}
 				return used / total
 			}, is(pal.Gauge), "显存占用")
+		})
+		ui.Row().Style(s.Wrap(true), s.GapX(32), s.GapY(12), liveMotion).Children(func() {
+			a.meter("系统内存", func(st *Status) (used, total float64) { return st.RAMUsed, st.RAMTotal })
+			a.meter("机器磁盘", func(st *Status) (used, total float64) { return st.DiskUsed, st.DiskTotal })
 		})
 	})
 	// With no server and no model answering there is nothing to count: no row of dashes.
@@ -662,20 +667,10 @@ func chip(text string) {
 
 // ─── Hardware ─────────────────────────────────────────────────────────────────
 
-func (a *App) hardwareCard() {
-	card(3, "硬件", "已用 / 总量；快满时变色", nil, func() {
-		ui.Row().Style(s.Wrap(true), s.GapX(56), s.GapY(12)).Children(func() {
-			a.meter("GPU 显存", func(st *Status) (used, total float64) { return st.VRAMUsed, st.VRAMTotal })
-			a.meter("系统内存", func(st *Status) (used, total float64) { return st.RAMUsed, st.RAMTotal })
-			a.meter("实例磁盘", func(st *Status) (used, total float64) { return st.DiskUsed, st.DiskTotal })
-		})
-	})
-}
-
 // meter shows what is used of one of the server's resources, in the color of how full it
 // is. It changes in place: the machine's load is no reason to keep the window drawing.
 func (a *App) meter(label string, read func(*Status) (used, total float64)) {
-	a.figure(label, 20, func() reading {
+	a.figure(label, 16, func() reading {
 		if a.reporting() {
 			if used, total := read(a.status); total > 0 {
 				return reading{value: fmt.Sprintf("%.1f / %.0f GB", used, total), col: fullness(used / total)}

@@ -440,7 +440,7 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 		t.Errorf("no instance: MCP shows red %q", text)
 	}
 	tt := show(t, a, 1440, 900)
-	if hasTextPart(tt, "硬件") || hasTextPart(tt, "正在回答") {
+	if hasTextPart(tt, "系统内存") || hasTextPart(tt, "正在回答") {
 		t.Errorf("no instance: empty charts and dashes still show; texts %q", tt.Texts())
 	}
 	stateLost(a)

@@ -19,13 +19,12 @@ import (
 func (a *App) view() {
 	a.rail = nil // the catalog and running model can change while the tray alone shows
 	c := ui.Current()
-	theme := ui.NewSignal(a.dressed.theme(a.themeName)) // of the view as it is
+	theme := ui.NewSignal(a.dressed.worn(a.themeName)) // of the view as it is
 	key := a.viewKey()
 	ui.Watch(a.follow(a.dressKey), func(string, string) {
-		now := a.dressed.theme(a.themeName)
-		c.SetTheme(now)
+		c.SetTheme(a.dressed.theme(a.themeName))
 		if key == a.viewKey() { // other fonts alone
-			theme.Set(now)
+			theme.Set(a.dressed.worn(a.themeName))
 		}
 	})
 	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
@@ -35,7 +34,7 @@ func (a *App) view() {
 	ui.DynamicOn(a.follow(a.viewKey), func(now string) {
 		dress(a.dressed, a.themeName)
 		if key = now; made {
-			theme = ui.NewSignal(a.dressed.theme(a.themeName))
+			theme = ui.NewSignal(a.dressed.worn(a.themeName))
 		}
 		still = made // made again in other colors, nothing arrives
 		defer func() { still = false }()
