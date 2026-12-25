@@ -125,6 +125,8 @@ func main() {
 	save(black.render(1024), filepath.Join("resources", "icon.png"))
 	// The tray icon, embedded by main.go: 16 points, 32 pixels at 200% scaling.
 	save(black.render(32), filepath.Join("resources", "tray.png"))
+	// The window's, which Windows takes over the program's where it is given one.
+	save(black.render(256), filepath.Join("resources", "icon-black.png"))
 	// The same in the warm style, for the window and the tray while it is worn.
 	save(warm.render(256), filepath.Join("resources", "icon-warm.png"))
 	save(warm.render(32), filepath.Join("resources", "tray-warm.png"))

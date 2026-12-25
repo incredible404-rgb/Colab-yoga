@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -201,5 +203,18 @@ func TestAChoiceStaysInPlace(t *testing.T) {
 	}
 	if hover := darkPalette.Hover.R; last != hover || lit(other) == hover || !a.dressed.serif() {
 		t.Errorf("lit %d, the other %d", last, lit(other))
+	}
+}
+
+func TestEachStyleHasItsIcons(t *testing.T) {
+	seen := map[string]bool{}
+	for _, x := range styles {
+		tray, window := (&App{dressed: appearance{Style: x.id}}).icons()
+		for _, icon := range [][]byte{tray, window} {
+			if _, err := png.Decode(bytes.NewReader(icon)); err != nil || seen[string(icon)] {
+				t.Errorf("%s: %v, seen before %v", x.id, err, seen[string(icon)])
+			}
+			seen[string(icon)] = true
+		}
 	}
 }

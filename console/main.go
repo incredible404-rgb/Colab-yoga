@@ -25,12 +25,15 @@ var warmTrayIcon []byte
 //go:embed resources/icon-warm.png
 var warmIcon []byte
 
-// icons are the tray's and the window's in the style worn; nil is the program's own.
+//go:embed resources/icon-black.png
+var blackIcon []byte
+
+// icons are the tray's and the window's in the style worn.
 func (a *App) icons() (tray, window []byte) {
 	if a.dressed.Style == "warm" {
 		return warmTrayIcon, warmIcon
 	}
-	return trayIcon, nil
+	return trayIcon, blackIcon
 }
 
 // wearIcon has the window show the icon of its style, on the taskbar too.
