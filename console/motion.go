@@ -37,20 +37,16 @@ var (
 	fadeColor = ui.Animation{Duration: 220 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 	fadeTheme = ui.Animation{Duration: 360 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 
-	// themeMotion is for what changes color only with the theme: a switch crossfades every
-	// color rather than flashing. colorMotion is for what also answers the pointer or the
-	// state, and takes the theme's longer curve while the theme is switching, so that the
-	// whole window goes together.
+	// themeMotion is for what changes color only with the state behind it, colorMotion for what also
+	// answers the pointer. Another look is another view (reveal).
 	themeMotion = ui.Animate(&ui.Transition{Colors: true, Animation: fadeTheme})
 	colorMotion = s.Of(
 		ui.Animate(&ui.Transition{Colors: true, Shadow: true, Animation: fadeColor}),
-		s.When(switchingTheme, themeMotion),
 	)
-	switchingTheme = ui.NewSignal(false)
 
-	// The view in the colors it had fades out over the one made anew in others.
+	// The view in the colors it had stays, whole, while reveal opens it up.
 	lookMotion = s.Of(
-		ui.Animate(&ui.Transition{Colors: true, Animation: fadeTheme, ExitDuration: 240 * time.Millisecond, ExitEase: easeStandard}),
+		ui.Animate(&ui.Transition{ExitDuration: lookSpread + 40*time.Millisecond, ExitEase: func(t float32) float32 { return float32(int(t)) }}),
 		s.Exit(s.Opacity(0)),
 	)
 
@@ -113,7 +109,6 @@ var (
 			Shadow:    true,
 			Opacity:   true,
 		}),
-		s.When(switchingTheme, themeMotion),
 	)
 	flyCardShadow = s.Shadow(
 		s.BoxShadow{Y: 14, Blur: 30, Spread: -6, Color: s.LightDark(s.RGBA(0, 0, 0, 0.18), s.RGBA(0, 0, 0, 0.58))},
@@ -127,6 +122,9 @@ var (
 	morph     = ui.ContentTransition{Morph: true, Animation: springText}
 	crossfade = ui.ContentTransition{Animation: springText}
 )
+
+// lookSpread is how long another look takes to spread over the window.
+const lookSpread = 760 * time.Millisecond
 
 // stagger is the delay between siblings arriving one after another.
 const stagger = 55 * time.Millisecond
@@ -212,46 +210,15 @@ func press(pressed, shown ui.Element, scale float32, usable func() bool) {
 // theme alike. The function returned is for Draw, which el runs again as the color moves.
 func tone(el ui.Element, col func() s.Color) func() s.Color {
 	c := ui.AnimateColorTo(col, fadeColor)
-	return lit(el, c.Get, c.Peek)
-}
-
-// steady is the tone of a color that only the theme changes.
-func steady(el ui.Element, col s.Color) func() s.Color { return lit(el, is(col), is(col)) }
-
-// lit eases a color, followed by get and read by peek, from its one side to its other as the
-// theme switches.
-func lit(el ui.Element, get, peek func() s.Color) func() s.Color {
-	light := ui.AnimateTo(func() float32 {
-		if ui.Current().Theme().Dark {
-			return 0
-		}
-		return 1
-	}, fadeTheme)
 	ui.Effect(func() {
-		get()
-		light.Get()
+		c.Get()
 		el.Repaint()
 	})
-	return func() s.Color { return between(peek(), light.Peek()) }
+	return c.Peek
 }
 
-// between is a color of pal t of the way from its dark side (0) to its light one (1), mixed
-// in Oklab so the ivory and slate ramps pass through clean mid-tones rather than a muddy
-// gray. A color with no sides stays as it is.
-func between(c s.Color, t float32) s.Color {
-	l, d, ok := c.Pair()
-	if !ok {
-		return c
-	}
-	k := float32(c.A) / 255
-	switch {
-	case t <= 0:
-		return d.Alpha(k)
-	case t >= 1:
-		return l.Alpha(k)
-	}
-	return d.MixOklab(l, t).Alpha(k)
-}
+// steady is a color that does not change, where tone gives one that does.
+func steady(_ ui.Element, col s.Color) func() s.Color { return is(col) }
 
 // is a value that never changes, where one that may is asked for.
 func is[T any](v T) func() T { return func() T { return v } }

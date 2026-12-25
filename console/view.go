@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -16,21 +17,78 @@ import (
 func (a *App) view() {
 	a.rail = nil // the catalog and running model can change while the tray alone shows
 	c := ui.Current()
-	// Switching themes crossfades every color of the palette rather than flashing: each
-	// element's Transition eases it (themeMotion, colorMotion), and tone what Draw paints.
-	ui.Watch(a.follow(a.dressKey), func(string, string) { c.SetTheme(a.dressed.theme(a.themeName)) })
+	theme := ui.NewSignal(a.dressed.theme(a.themeName)) // of the view as it is
+	key := a.viewKey()
+	ui.Watch(a.follow(a.dressKey), func(string, string) {
+		now := a.dressed.theme(a.themeName)
+		c.SetTheme(now)
+		if key == a.viewKey() { // other fonts alone
+			theme.Set(now)
+		}
+	})
 	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
 	made := false
-	ui.DynamicOn(a.follow(a.viewKey), func(string) {
+	ui.DynamicOn(a.follow(a.viewKey), func(now string) {
 		dress(a.dressed, a.themeName)
+		if key = now; made {
+			theme = ui.NewSignal(a.dressed.theme(a.themeName))
+		}
 		still = made // made again in other colors, nothing arrives
 		defer func() { still = false }()
-		made = true
-		a.dialogs()
-		ui.Column().Style(s.Size(s.Fill), s.Background(pal.Bg), lookMotion).Children(func() {
+		view := ui.Themed(theme).Style(s.Size(s.Fill), s.Background(pal.Bg), lookMotion).Children(func() {
+			a.dialogs()
 			ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
 		})
+		if made {
+			a.reveal(c, view)
+		}
+		made = true
 	})
+}
+
+// from is where the next look spreads from: the middle of what was clicked for it.
+func (a *App) from(el ui.Element) {
+	r := el.Bounds()
+	a.spread = ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+}
+
+// reveal shows the view in its new colors in a circle that grows from what was clicked, over the last
+// one, which lookMotion keeps for as long.
+func (a *App) reveal(c *ui.Context, view ui.Element) {
+	const soft = 1 // DIPs of the circle's edge: sharp, and smooth
+	size := c.Size().Peek()
+	at := a.spread
+	a.spread = ui.Point{}
+	if at == (ui.Point{}) { // an agent's, or the start of the day's
+		at = ui.Point{X: size.Width / 2, Y: size.Height / 2}
+	}
+	far := float32(math.Hypot(float64(max(at.X, size.Width-at.X)), float64(max(at.Y, size.Height-at.Y)))) + soft
+	r := ui.NewAnimated(0, ui.Animation{Duration: lookSpread, Ease: ui.CubicBezier(0.5, 0, 0.2, 1)})
+	open := func(r float32) {
+		if r >= far {
+			view.Mask()
+			return
+		}
+		view.Mask(ui.Mask{Image: ui.RadialGradient{Radius: r + 1, Center: ui.Point{X: at.X / size.Width, Y: at.Y / size.Height},
+			Stops: []ui.GradientStop{{Color: s.RGB(0, 0, 0), At: max(r-soft, 0) / (r + 1)}, {Color: s.RGBA(0, 0, 0, 0), At: 1}}}})
+	}
+	open(0)
+	ui.Watch(r.Get, func(v, _ float32) { open(v) })
+	if r.Set(far); r.Peek() < far {
+		return
+	}
+	// Under less motion nothing spreads: it was there at once, so it fades in instead.
+	fade := ui.NewAnimated(0, fadeTheme)
+	show := func(share float32) {
+		if share >= 1 {
+			view.Mask()
+			return
+		}
+		view.Mask(ui.Mask{Image: ui.LinearGradient{From: s.RGBA(0, 0, 0, share), To: s.RGBA(0, 0, 0, share)}})
+	}
+	show(0)
+	ui.Watch(fade.Get, func(v, _ float32) { show(v) })
+	fade.Set(1)
 }
 
 // showToast shows the message waiting for a window, once.
@@ -595,18 +653,9 @@ func (a *App) accountChip() {
 	})
 }
 
-// fadeTo changes the theme with every color on the same curve.
-func (a *App) fadeTo(c *ui.Context, name string) {
-	switchingTheme.Set(true)
-	ui.Flush() // the colors take the theme's curve before the theme changes
-	c.After(fadeTheme.Duration, func() { switchingTheme.Set(false) })
-	a.setTheme(name)
-}
-
 // themeButton switches between the dark and the light theme; it shows the one in use.
 func (a *App) themeButton() {
-	c := ui.Current()
-	ui.OnCleanup(func() { switchingTheme.Set(false) }) // a window that closes drops the timer of fadeTo
+	var b ui.Element
 	isLight := func() bool { return a.themeName == "light" }
 	label := a.follow(func() string {
 		if isLight() {
@@ -614,13 +663,14 @@ func (a *App) themeButton() {
 		}
 		return "切换到浅色"
 	})
-	b := ui.ButtonBase().Style(s.Size(34), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	b = ui.ButtonBase().Style(s.Size(34), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised)), colorMotion).
 		Label(label).Tooltip(label).OnClick(a.on(func() {
+		a.from(b)
 		if isLight() {
-			a.fadeTo(c, "dark")
+			a.setTheme("dark")
 		} else {
-			a.fadeTo(c, "light")
+			a.setTheme("light")
 		}
 	})).Children(func() {
 		ui.Icon(a.follow(func() *ui.SVG {

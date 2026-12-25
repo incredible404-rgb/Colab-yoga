@@ -108,13 +108,37 @@ func takeState(to, from *App) {
 	to.pickOpen.Set(from.pickOpen.Peek())
 }
 
-func TestClosingAWindowEndsTheThemeSwitch(t *testing.T) {
-	tt := show(t, fakeApp(t), 1024, 640)
-	if err := tt.Click("切换到浅色"); err != nil || !switchingTheme.Peek() {
-		t.Fatalf("no switch under way: %v", err)
+// Another theme spreads from its button: what is near shows it first, what is far keeps its own
+// colors until it gets there.
+func TestAThemeSpreadsFromItsButton(t *testing.T) {
+	a := fakeApp(t)
+	tt := show(t, a, 1440, 900)
+	tt.Advance(2 * time.Second)
+	dark, light := darkPalette.Bg.R, lightPalette.Bg.R
+	b, _ := tt.Find("切换到浅色")
+	at := func(x, y float32) uint8 { return tt.Image().RGBAAt(int(x), int(y)).R }
+	near := func() uint8 { return at(b.X+b.W+60, b.Y) } // in the page beside the rail
+	far := func() uint8 { return at(1436, 70) }
+	if err := tt.Click("切换到浅色"); err != nil {
+		t.Fatal(err)
 	}
-	tt.Close()
-	if switchingTheme.Peek() {
-		t.Error("the next window would ease every hover on the theme's curve")
+	if near() == light || far() != dark {
+		t.Errorf("it starts from the button, not at once: %d, %d", near(), far())
 	}
+	halfway := false
+	for range 52 {
+		tt.Advance(16 * time.Millisecond)
+		if near() == light && far() == dark {
+			halfway = true
+		}
+	}
+	if !halfway || near() != light || far() != light {
+		t.Errorf("halfway %v, at the end %d and %d", halfway, near(), far())
+	}
+	tt.Advance(time.Second)
+	if err := tt.Click("切换到深色"); err != nil { // the button works as before
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Close() // while it spreads
 }

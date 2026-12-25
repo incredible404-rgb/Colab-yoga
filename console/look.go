@@ -28,7 +28,7 @@ func readAppearance(m map[string]any) appearance {
 	return l
 }
 
-// dressKey changes with every look; viewKey only where the view has to be made anew for it.
+// dressKey changes with every look; viewKey only with its colors, for which the view is made anew.
 func (a *App) dressKey() string {
 	b, _ := json.Marshal(a.dressed)
 	return a.themeName + string(b)
@@ -38,10 +38,7 @@ func (a *App) viewKey() string {
 	colors := a.dressed
 	colors.Titles, colors.Font = "", ""
 	b, _ := json.Marshal(colors)
-	if a.dressed.own() {
-		return a.themeName + string(b)
-	}
-	return string(b)
+	return a.themeName + string(b)
 }
 
 func (a *App) setAppearance(l appearance) error {
@@ -53,6 +50,7 @@ func (a *App) setAppearance(l appearance) error {
 	}
 	a.dressed = l
 	serifFaces.Set(l.serif())
+	a.wearIcon()
 	return nil
 }
 
@@ -76,15 +74,18 @@ var canvases = map[string][]option{
 var accents = []option{{blueOnDark, "蓝"}, {"#8B7CF6", "紫"}, {"#E36BAE", "粉"}, {"#D97757", "陶土"}, {"#E0A030", "琥珀"}, {"#3FB68B", "绿"}, {"#A1A1AA", "灰"}}
 
 func (a *App) lookPage() {
-	c := ui.Current()
 	a.pageHeader("外观", is("改了马上生效，只存在这台电脑。"))
 	card(1, "样式", "从一套开始，再改下面的颜色和字体。", func() {
-		a.button("恢复默认", button{look: is(ghost), off: func() string {
+		var reset ui.Element
+		reset = a.button("恢复默认", button{look: is(ghost), off: func() string {
 			if reflect.DeepEqual(a.dressed, appearance{Style: defaultStyle}) {
 				return "现在就是默认"
 			}
 			return ""
-		}, do: func() { a.restyle(func(l *appearance) { *l = appearance{Style: defaultStyle} }) }})
+		}, do: func() {
+			a.from(reset)
+			a.restyle(func(l *appearance) { *l = appearance{Style: defaultStyle} })
+		}})
 	}, func() {
 		ui.Row().Style(s.Gap(14), s.Wrap(true)).Children(func() {
 			for _, x := range styles {
@@ -96,11 +97,11 @@ func (a *App) lookPage() {
 				return 1
 			}
 			return 0
-		}, func(i int) { a.fadeTo(c, []string{"dark", "light"}[i]) })
+		}, func(i int) { a.setTheme([]string{"dark", "light"}[i]) })
 	})
 	card(2, "颜色", "选一个底色和一个强调色，其余的颜色会跟着算好。", nil, func() {
 		labeled("底色", func() {
-			a.swatches(canvases["dark"], canvases["light"], func() string { return hexOf(a.dressed.palette(a.themeName).Bg) }, func(v string) {
+			a.swatches(canvases[a.themeName], func() string { return hexOf(a.dressed.palette(a.themeName).Bg) }, func(v string) {
 				a.restyle(func(l *appearance) {
 					if l.Canvas == nil {
 						l.Canvas = map[string]string{}
@@ -110,7 +111,7 @@ func (a *App) lookPage() {
 			})
 		})
 		labeled("强调色", func() {
-			a.swatches(accents, accents, func() string { return a.dressed.accent(a.themeName) }, func(v string) {
+			a.swatches(accents, func() string { return a.dressed.accent(a.themeName) }, func(v string) {
 				a.restyle(func(l *appearance) { l.Accent = v })
 			})
 		})
@@ -144,32 +145,31 @@ func labeled(name string, body func()) {
 
 // styleTile shows a style by a small window in its own colors.
 func (a *App) styleTile(x styleOf) {
-	p := pairPalettes(x.light, x.dark)
-	name := a.follow(func() string {
-		if a.themeName == "light" {
-			return x.name[1]
-		}
-		return x.name[0]
-	})
+	p, name := x.dark, x.name[0]
+	if a.themeName == "light" {
+		p, name = x.light, x.name[1]
+	}
 	on := a.follow(func() bool { return a.dressed.Style == x.id })
 	bar := func(w, h float32, c s.Color) {
-		ui.Box().Style(s.Width(w), s.Height(h), s.Radius(h/2), s.Background(c), themeMotion)
+		ui.Box().Style(s.Width(w), s.Height(h), s.Radius(h/2), s.Background(c))
 	}
-	ui.ButtonBase().Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(10), s.Padding(8, 8, 10, 8), s.Radius(12), s.BorderWidth(1),
+	var tile ui.Element
+	tile = ui.ButtonBase().Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(10), s.Padding(8, 8, 10, 8), s.Radius(12), s.BorderWidth(1),
 		s.Width(210), s.Cursor(s.CursorPointer), s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
 		s.Hover(s.BorderColor(pal.BorderStrong)), s.When(on, s.BorderColor(pal.Accent)), colorMotion).
-		Label(func() string { return "样式：" + name() }).OnClick(a.on(func() {
+		Label("样式：" + name).OnClick(a.on(func() {
+		a.from(tile)
 		a.restyle(func(l *appearance) { *l = appearance{Style: x.id, Font: l.Font} })
 	})).Children(func() {
-		ui.Row().Style(s.Height(84), s.Radius(7), s.Overflow(s.Clip), s.Background(p.Bg), s.BorderWidth(1), s.BorderColor(p.Border), themeMotion).Children(func() {
-			ui.Column().Style(s.Width(52), s.Padding(9, 7), s.Gap(6), s.Background(p.Panel), themeMotion).Children(func() {
+		ui.Row().Style(s.Height(84), s.Radius(7), s.Overflow(s.Clip), s.Background(p.Bg), s.BorderWidth(1), s.BorderColor(p.Border)).Children(func() {
+			ui.Column().Style(s.Width(52), s.Padding(9, 7), s.Gap(6), s.Background(p.Panel)).Children(func() {
 				bar(26, 4, p.Text)
-				ui.Box().Style(s.Height(11), s.Radius(3), s.Background(p.Raised), themeMotion)
+				ui.Box().Style(s.Height(11), s.Radius(3), s.Background(p.Raised))
 				bar(30, 4, p.Text3)
 				bar(22, 4, p.Text3)
 			})
 			ui.Column().Style(s.Grow(1), s.Padding(9), s.Gap(7)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.Padding(8), s.Gap(7), s.Radius(5), s.Background(p.Card), s.BorderWidth(1), s.BorderColor(p.Border), themeMotion).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Padding(8), s.Gap(7), s.Radius(5), s.Background(p.Card), s.BorderWidth(1), s.BorderColor(p.Border)).Children(func() {
 					bar(54, 5, p.Text)
 					bar(88, 4, p.Gauge)
 					ui.Row().Style(s.Gap(5)).Children(func() {
@@ -180,18 +180,16 @@ func (a *App) styleTile(x styleOf) {
 			})
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(0, 4)).Children(func() {
-			words(name, 13, pal.Text, s.FontWeight(600)).ContentTransition(crossfade)
+			words(name, 13, pal.Text, s.FontWeight(600))
 			words(x.note, 12, pal.Text3)
 		})
 	})
 }
 
-// swatches are colors to pick from, and a field for any other. Those for the dark side and those for
-// the light one stand in the same places, and pass into each other as the window does.
-func (a *App) swatches(dark, light []option, now func() string, pick func(string)) {
-	isLight := func() bool { return a.themeName == "light" }
+// swatches are colors to pick from, and a field for any other.
+func (a *App) swatches(of []option, now func() string, pick func(string)) {
 	typed := ui.NewSignal(now())
-	ui.Watch(a.follow(now), func(v, _ string) { typed.Set(v) })
+	var use ui.Element
 	take := func() {
 		v := strings.TrimSpace(typed.Peek())
 		if v != "" && v[0] != '#' {
@@ -201,27 +199,21 @@ func (a *App) swatches(dark, light []option, now func() string, pick func(string
 			a.flash("颜色写成 #4C7DFF 这样的六位")
 			return
 		}
+		a.from(use)
 		pick(strings.ToUpper(v))
 	}
 	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
-		for i := range dark {
-			it := func() option {
-				if isLight() {
-					return light[i]
-				}
-				return dark[i]
-			}
-			on := a.follow(func() bool { return strings.EqualFold(now(), it().name) })
-			ui.ButtonBase().Style(s.Size(30), s.Radius(15), s.Padding(0), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		for _, o := range of {
+			on := a.follow(func() bool { return strings.EqualFold(now(), o.name) })
+			var dot ui.Element
+			dot = ui.ButtonBase().Style(s.Size(30), s.Radius(15), s.Padding(0), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 				s.Background(s.Transparent), s.BorderWidth(2), s.BorderColor(pal.Text.Alpha(0)), s.When(on, s.BorderColor(pal.Text)), colorMotion).
-				Label(a.follow(func() string { return it().note })).Tooltip(a.follow(func() string { return it().note + " " + it().name })).
-				OnClick(a.on(func() { pick(it().name) })).Children(func() {
-				ui.Box().Style(s.Size(22), s.Radius(11), s.Background(s.LightDark(s.Hex(light[i].name), s.Hex(dark[i].name))),
-					s.BorderWidth(1), s.BorderColor(pal.BorderStrong), themeMotion)
+				Label(o.note).Tooltip(o.note + " " + o.name).OnClick(a.on(func() { a.from(dot); pick(o.name) })).Children(func() {
+				ui.Box().Style(s.Size(22), s.Radius(11), s.Background(s.Hex(o.name)), s.BorderWidth(1), s.BorderColor(pal.BorderStrong))
 			})
 		}
 		ui.TextInput(typed).OnSubmit(a.on(take)).Style(field, s.Width(104)).Label("自定义颜色")
-		a.button("用这个", button{look: is(ghost), do: take}, smallButton)
+		use = a.button("用这个", button{look: is(ghost), do: take}, smallButton)
 	})
 }
 

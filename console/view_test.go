@@ -735,18 +735,6 @@ func TestFullnessColors(t *testing.T) {
 	}
 }
 
-func TestColorsBlendBetweenTheThemes(t *testing.T) {
-	if between(pal.Bg, 0) != darkPalette.Bg || between(pal.Bg, 1) != lightPalette.Bg {
-		t.Error("the blend must land exactly on each theme")
-	}
-	if mid := between(pal.Bg, 0.5); mid == darkPalette.Bg || mid == lightPalette.Bg {
-		t.Error("halfway should be between the two")
-	}
-	if half := between(pal.Danger.Alpha(0.5), 0); half != darkPalette.Danger.Alpha(0.5) {
-		t.Errorf("a tint keeps its strength: %+v", half)
-	}
-}
-
 // TestMotionSnapshots writes frames caught mid-animation, to review the motion by eye:
 // SNAP_DIR=... go test -run MotionSnapshots
 func TestMotionSnapshots(t *testing.T) {

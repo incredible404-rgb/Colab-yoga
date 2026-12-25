@@ -43,18 +43,19 @@ const histLen = 48
 // follow, and only those whose value differs redraw. What a widget writes itself (the text
 // of a field, whether a question is open) is a signal of its own.
 type App struct {
-	rev      *ui.Signal[int]
-	clocks   map[int]func() bool
-	clockID  int
-	live     bool         // running under mygo (false in tests)
-	win      *mygo.Window // nil while only the tray icon shows
-	tray     *mygo.Tray
-	menu     trayMenu
-	trayHeld bool // the tray icon carries the mark of a machine held
-	paths    Paths
-	set      *Settings
-	server   *Server
-	bridge   *Bridge
+	rev       *ui.Signal[int]
+	clocks    map[int]func() bool
+	clockID   int
+	live      bool         // running under mygo (false in tests)
+	win       *mygo.Window // nil while only the tray icon shows
+	tray      *mygo.Tray
+	menu      trayMenu
+	trayHeld  bool   // the tray icon carries the mark of a machine held
+	trayStyle string // the style its icon is in
+	paths     Paths
+	set       *Settings
+	server    *Server
+	bridge    *Bridge
 
 	// persisted (settings.json)
 	serverURL      string
@@ -81,6 +82,7 @@ type App struct {
 	dressed        appearance
 	// Where the page and the rail are scrolled to, for a view made anew in other colors.
 	pageScroll, navScroll *ui.ScrollState
+	spread                ui.Point // where the next look spreads from (reveal)
 	ctxK                  int
 	hfToken               string
 	folded                map[string]bool // modelGroup keys folded in the left rail

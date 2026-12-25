@@ -68,7 +68,7 @@ func TestTheAppearancePage(t *testing.T) {
 	}
 	click("深色")
 	click("样式：暖灰")
-	if at() != "#1F1E1D" || a.dressed.own() {
+	if at() != "#1F1E1D" || a.dressed.Canvas != nil || a.dressed.Accent != "" {
 		t.Errorf("a style starts anew: %s %+v", at(), a.dressed)
 	}
 	click("恢复默认")

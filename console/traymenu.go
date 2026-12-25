@@ -117,14 +117,14 @@ func (a *App) updateTray() {
 		a.tray.SetToolTip(a.trayTip(t.text))
 		a.tray.SetMenu(a.menu.snapshot())
 	}
-	if t.held != a.trayHeld {
-		icon := trayIcon
+	if t.held != a.trayHeld || a.dressed.Style != a.trayStyle {
+		icon, _ := a.icons()
 		if t.held {
-			icon = heldIcon(trayIcon)
+			icon = heldIcon(icon)
 		}
 		if err := a.tray.SetIcon(icon, false); err != nil {
 			a.logf("托盘图标没换成：%s", err)
 		}
-		a.trayHeld = t.held
+		a.trayHeld, a.trayStyle = t.held, a.dressed.Style
 	}
 }

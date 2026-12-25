@@ -205,9 +205,6 @@ func (l appearance) base() styleOf {
 	return styles[slices.IndexFunc(styles, func(x styleOf) bool { return x.id == l.Style })]
 }
 
-// own reports colors of the user's own, beyond the style's.
-func (l appearance) own() bool { return l.Accent != "" || len(l.Canvas) > 0 || len(l.Colors) > 0 }
-
 func (l appearance) serif() bool {
 	return l.Titles == "serif" || l.Titles == "" && l.base().serif
 }
@@ -254,9 +251,7 @@ const (
 	fontMono  = "Anthropic Mono Web, Cascadia Mono, Consolas, Noto Sans SC"
 )
 
-// pal is what the view draws with. For a style as it comes each color shows its light or its dark
-// side, as the window's theme says, so that a switch between them runs no part of the view again.
-// Colors of the user's own are plain ones (MyGo tells few pairs apart), and the view is made anew.
+// pal is what the view draws with. In another look the view is made anew (App.view).
 var pal Palette
 
 // The styles made of the palette, which dress makes again with it.
@@ -293,11 +288,7 @@ func titleFace(size func() float32) s.Attr {
 func init() { dress(appearance{Style: defaultStyle}, "dark") }
 
 func dress(l appearance, mode string) {
-	if l.own() {
-		pal = l.palette(mode)
-	} else {
-		pal = pairPalettes(l.palette("light"), l.palette("dark"))
-	}
+	pal = l.palette(mode)
 	barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
 	quietRow = s.Of(s.Padding(8, 10), s.Radius(10), s.Cursor(s.CursorPointer), s.BorderWidth(1),
@@ -322,15 +313,6 @@ func dress(l appearance, mode string) {
 		warn:    face(pal.Warning.Alpha(0.14), pal.Warning.Alpha(0.26), pal.Warning, pal.Warning.Alpha(0.55)),
 		gray:    s.Of(face(pal.Raised.Alpha(0), pal.Raised.Alpha(0), pal.Off, s.Transparent), s.Cursor(s.CursorDefault)),
 	}
-}
-
-func pairPalettes(l, d Palette) Palette {
-	var p Palette
-	light, dark := l.roles(), d.roles()
-	for role, c := range p.roles() {
-		*c = s.LightDark(*light[role], *dark[role])
-	}
-	return p
 }
 
 // theme makes MyGo's own widgets (inputs, choices, dialogs, scroll bars) match.

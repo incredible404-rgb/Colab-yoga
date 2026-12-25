@@ -19,6 +19,32 @@ import (
 //go:embed resources/tray.png
 var trayIcon []byte
 
+//go:embed resources/tray-warm.png
+var warmTrayIcon []byte
+
+//go:embed resources/icon-warm.png
+var warmIcon []byte
+
+// icons are the tray's and the window's in the style worn; nil is the program's own.
+func (a *App) icons() (tray, window []byte) {
+	if a.dressed.Style == "warm" {
+		return warmTrayIcon, warmIcon
+	}
+	return trayIcon, nil
+}
+
+// wearIcon has the window show the icon of its style, on the taskbar too.
+func (a *App) wearIcon() {
+	a.updateTray()
+	if a.win == nil {
+		return
+	}
+	_, icon := a.icons()
+	if err := a.win.SetIcon(icon); err != nil {
+		a.logf("窗口图标没换成：%s", err)
+	}
+}
+
 func userHome() (string, error) { return os.UserHomeDir() }
 
 func main() {
@@ -72,7 +98,9 @@ func main() {
 func (a *App) makeTray() {
 	state := a.trayState()
 	a.menu = a.newTrayMenu(state)
-	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: trayIcon, ToolTip: a.trayTip(state.text), Menu: a.menu.snapshot()})
+	icon, _ := a.icons()
+	a.trayStyle = a.dressed.Style
+	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: icon, ToolTip: a.trayTip(state.text), Menu: a.menu.snapshot()})
 	if err != nil {
 		log.Printf("tray: %v", err)
 		return
@@ -115,6 +143,8 @@ func (a *App) showWindow() {
 		Content:         ui.View(a.view),
 	})
 	a.win = win
+	ownTaskbarIcon(win.NativeHandle(), a.paths)
+	a.wearIcon()
 	// Closing destroys the window, which gives its renderer's memory back; App and the
 	// background loop stay, slowed down, and the tray brings the window back.
 	win.OnClosed(func() {
