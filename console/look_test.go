@@ -59,8 +59,7 @@ func TestTheAppearancePage(t *testing.T) {
 	if again := newApp(a.paths).dressed; again.Canvas["dark"] != "#141416" || again.Accent != "#8B7CF6" {
 		t.Errorf("not remembered: %+v", again)
 	}
-	click("浅色")                 // the background chosen was for dark
-	tt.Advance(3 * time.Second) // the dark side is kept for another click, and then goes
+	click("浅色") // the background chosen was for dark
 	if at() != "#FFFFFF" || a.dressed.Canvas["dark"] != "#141416" {
 		t.Errorf("%s %+v", at(), a.dressed)
 	}
@@ -114,7 +113,8 @@ func TestLookPictures(t *testing.T) {
 	}
 	for name, set := range map[string]func(*App){
 		"black": func(*App) {}, "light": func(a *App) { a.themeName = "light" },
-		"warm": func(a *App) { a.dressed = appearance{Style: "warm"} },
+		"warm":  func(a *App) { a.dressed = appearance{Style: "warm"} },
+		"ivory": func(a *App) { a.dressed = appearance{Style: "warm"}; a.themeName = "light" },
 		"own": func(a *App) {
 			a.dressed = appearance{Style: "black", Canvas: map[string]string{"dark": "#0B1020"}, Accent: "#E36BAE"}
 		},
@@ -151,6 +151,17 @@ func TestTheAppearancePageStaysInPlace(t *testing.T) {
 	tt.Advance(time.Second)
 	if now, _ := tt.Find("紫"); now.Y != was.Y || a.dressed.Accent == "" {
 		t.Errorf("from %v to %v", was.Y, now.Y)
+	}
+	// The same input stays mounted. Applying it again must keep a font
+	// picked by an agent while this page was open.
+	if _, failed := call(t, a, "set_appearance", `{"font":"Segoe UI"}`); failed {
+		t.Fatal("could not change the font")
+	}
+	tt.Advance(time.Second)
+	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 900)
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Click("应用"); err != nil || a.dressed.Font != "Segoe UI" {
+		t.Errorf("applying the font again: %q, %v", a.dressed.Font, err)
 	}
 }
 
@@ -221,31 +232,31 @@ func TestEachStyleHasItsIcons(t *testing.T) {
 	}
 }
 
-// Colors tried one after another, faster than they cross the window, each spread to the end; the
-// window makes no more panes for it than it has room for, and is left in the last one.
+// Colors tried faster than they cross the window each spread without rebuilding the page.
 func TestColorsTriedQuicklyEachSpread(t *testing.T) {
 	a := fakeApp(t)
 	a.page = "look"
 	tt := show(t, a, 1100, 900)
 	tt.Advance(2 * time.Second)
 	most := 0
+	made := tt.Stats().Made
 	for i := range 9 {
 		if err := tt.Click(accents[1+i%5].note); err != nil {
 			t.Fatal(err)
 		}
-		if want := accents[1+i%5].name; a.dressed.Accent != want || a.panes.all[a.panes.now.Peek()].outfit().look.Accent != want {
-			t.Fatalf("click %d: %s, want %s", i, a.dressed.Accent, want)
-		}
 		most = max(most, len(a.panes.leaving))
 		tt.Advance(90 * time.Millisecond)
+		if want := accents[1+i%5].name; a.dressed.Accent != want || a.panes.outfit().look.Accent != want {
+			t.Fatalf("click %d: %s, want %s", i, a.dressed.Accent, want)
+		}
 	}
-	if most < 4 || a.panes.made() > panesMost {
-		t.Errorf("at most %d looks on their way at once, in %d panes", most, a.panes.made())
+	if most < 4 || most > maxWaves || tt.Stats().Made != made {
+		t.Errorf("up to %d waves at once, %d new elements", most, tt.Stats().Made-made)
 	}
 	tt.Advance(4 * time.Second)
 	r, _ := tt.Find(accents[4].note)
 	c := tt.Image().RGBAAt(int(r.X+r.W/2), int(r.Y+1))
-	if a.panes.made() != 1 || len(a.panes.leaving) != 0 || c.R < 200 {
-		t.Errorf("at rest: %d panes, %d on their way, the ring of the color chosen is %v", a.panes.made(), len(a.panes.leaving), c)
+	if len(a.panes.leaving) != 0 || c.R < 200 {
+		t.Errorf("at rest: %d waves on their way, the ring of the color chosen is %v", len(a.panes.leaving), c)
 	}
 }

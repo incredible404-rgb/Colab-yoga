@@ -124,6 +124,7 @@ func (a *App) updateTray() {
 		}
 		if err := a.tray.SetIcon(icon, false); err != nil {
 			a.logf("托盘图标没换成：%s", err)
+			return
 		}
 		a.trayHeld, a.trayStyle = t.held, a.dressed.Style
 	}

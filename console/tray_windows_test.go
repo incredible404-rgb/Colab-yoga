@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo"
 )
@@ -83,6 +86,36 @@ func TestTrayRemovedOnQuit(t *testing.T) {
 	hideWindow(cmd)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("native tray lifecycle: %v\n%s", err, output)
+	}
+}
+
+// A fixed group icon wins over every later SetIcon. Read back the shell
+// properties on a real, hidden window, independent of Explorer's pin cache.
+func TestTaskbarUsesTheWindowIcon(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	user := syscall.NewLazyDLL("user32.dll")
+	class, _ := syscall.UTF16PtrFromString("STATIC")
+	h, _, err := user.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 1, 1, 0, 0, 0, 0)
+	if h == 0 {
+		t.Fatal(err)
+	}
+	defer user.NewProc("DestroyWindow").Call(h)
+	ownTaskbarIcon(h, Paths{AppDir: t.TempDir()})
+	var store *struct{ calls *[8]uintptr }
+	if r, _, _ := propertyStoreOf.Call(h, uintptr(unsafe.Pointer(&iidPropertyStore)), uintptr(unsafe.Pointer(&store))); r != 0 || store == nil {
+		t.Fatalf("window property store: %#x", r)
+	}
+	self := uintptr(unsafe.Pointer(store))
+	defer syscall.SyscallN(store.calls[2], self)
+	clear := syscall.NewLazyDLL("ole32.dll").NewProc("PropVariantClear")
+	for id, want := range map[uint32]uint16{5: 31, 3: 0} { // AppUserModelID is set, RelaunchIconResource absent.
+		key, value := propertyKey{appUserModel, id}, propVariant{}
+		r, _, _ := syscall.SyscallN(store.calls[5], self, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&value)))
+		if int32(r) < 0 || value.kind != want {
+			t.Errorf("property %d: HRESULT %#x, type %d, want %d", id, r, value.kind, want)
+		}
+		clear.Call(uintptr(unsafe.Pointer(&value)))
 	}
 }
 

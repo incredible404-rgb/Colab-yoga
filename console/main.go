@@ -43,10 +43,11 @@ func (a *App) wearIcon() {
 		return
 	}
 	_, icon := a.icons()
-	a.iconWorn = a.dressed.Style
 	if err := a.win.SetIcon(icon); err != nil {
 		a.logf("窗口图标没换成：%s", err)
+		return
 	}
+	a.iconWorn = a.dressed.Style
 }
 
 func userHome() (string, error) { return os.UserHomeDir() }

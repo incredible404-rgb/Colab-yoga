@@ -71,29 +71,29 @@ var (
 )
 
 var warmDark = Palette{
-	Bg: s.Hex("#1F1E1D"), Panel: s.Hex("#1A1918"), Card: s.Hex("#262624"),
-	Raised: s.Hex("#30302E"), Hover: s.Hex("#3D3D3A"),
-	Border: s.Hex("#30302E"), BorderStrong: s.Hex("#4D4C48"),
-	Text: s.Hex("#FAF9F5"), Text2: s.Hex("#C2C0B6"), Text3: s.Hex("#9C9A92"),
+	Bg: s.Hex("#1F1E1D"), Panel: s.Hex("#1B1918"), Card: s.Hex("#2B2826"),
+	Raised: s.Hex("#3B3633"), Hover: s.Hex("#48413D"),
+	Border: s.Hex("#3B3633"), BorderStrong: s.Hex("#554D48"),
+	Text: s.Hex("#FAF9F5"), Text2: s.Hex("#D3CBC5"), Text3: s.Hex("#B5AAA3"),
 	Accent: s.Hex("#D97757"), AccentHover: s.Hex("#E08A6D"), AccentText: s.Hex("#141413"),
-	Ink: s.Hex("#FAF9F5"), InkHover: s.Hex("#E8E6DC"), InkText: s.Hex("#141413"),
+	Ink: s.Hex("#FAF9F5"), InkHover: s.Hex("#E9E1D9"), InkText: s.Hex("#141413"),
 	Success: s.Hex("#9CB27A"), Warning: s.Hex("#D9A55B"), Danger: s.Hex("#E07A6A"),
-	Info: s.Hex("#90C3F6"), Muted: s.Hex("#73726C"),
-	Off:     s.Hex("#73726C"),
+	Info: s.Hex("#90C3F6"), Muted: s.Hex("#726961"),
+	Off:     s.Hex("#726961"),
 	Gauge:   s.Hex("#6A9BCC"),
 	Billing: s.Hex("#D97757"),
 }
 
 var warmLight = Palette{
-	Bg: s.Hex("#FAF9F5"), Panel: s.Hex("#F5F4ED"), Card: s.Hex("#FFFFFF"),
-	Raised: s.Hex("#F0EEE6"), Hover: s.Hex("#E8E6DC"),
-	Border: s.Hex("#E8E6DC"), BorderStrong: s.Hex("#D1CFC5"),
-	Text: s.Hex("#141413"), Text2: s.Hex("#3D3D3A"), Text3: s.Hex("#73726C"),
+	Bg: s.Hex("#FAF9F5"), Panel: s.Hex("#F7F3EF"), Card: s.Hex("#FFFFFF"),
+	Raised: s.Hex("#F1EBE5"), Hover: s.Hex("#E9E1D9"),
+	Border: s.Hex("#E9E1D9"), BorderStrong: s.Hex("#D5CAC1"),
+	Text: s.Hex("#141413"), Text2: s.Hex("#48413D"), Text3: s.Hex("#726961"),
 	Accent: s.Hex("#D97757"), AccentHover: s.Hex("#C6613F"), AccentText: s.Hex("#FFFFFF"),
-	Ink: s.Hex("#141413"), InkHover: s.Hex("#30302E"), InkText: s.Hex("#FAF9F5"),
+	Ink: s.Hex("#141413"), InkHover: s.Hex("#3B3633"), InkText: s.Hex("#FAF9F5"),
 	Success: s.Hex("#788C5D"), Warning: s.Hex("#B5822E"), Danger: s.Hex("#BF4D43"),
-	Info: s.Hex("#6A9BCC"), Muted: s.Hex("#B0AEA5"),
-	Off:     s.Hex("#8F8D85"), // Muted is too faint for a label on ivory
+	Info: s.Hex("#6A9BCC"), Muted: s.Hex("#B5AAA3"),
+	Off:     s.Hex("#92867E"), // Muted is too faint for a label on ivory
 	Gauge:   s.Hex("#6A9BCC"),
 	Billing: s.Hex("#C6613F"),
 }
@@ -120,6 +120,16 @@ func derive(canvas, accent s.Color) Palette {
 		Ink: fg, InkHover: at(0.86, 0.86), InkText: canvas,
 		Muted: at(0.46, 0.42), Off: at(0.44, 0.48), Gauge: at(0.62, 0.55),
 		Success: s.Hex("#55D0A2"), Warning: s.Hex("#E5B454"), Danger: s.Hex("#FD6366"), Info: s.Hex("#7AA2FF"), Billing: s.Hex("#F5A15B"),
+	}
+	if dark && canvas == s.Hex("#000000") {
+		p.Panel, p.Card = s.Hex("#0B0B0B"), s.Hex("#191919")
+		p.Raised, p.Hover = s.Hex("#2A2A2A"), s.Hex("#343434")
+		p.Border, p.BorderStrong = s.Hex("#2F2F2F"), s.Hex("#454545")
+		p.Text, p.Text2, p.Text3 = s.Hex("#EEEEEE"), s.Hex("#C9C9C9"), s.Hex("#9C9C9C")
+		p.Ink = p.Text
+	}
+	if !dark && canvas == s.Hex("#FFFFFF") {
+		p.Card, p.Raised, p.Hover = s.Hex("#F7F7F7"), s.Hex("#EDEDED"), s.Hex("#E2E2E2")
 	}
 	if !dark {
 		p.Success, p.Warning, p.Danger, p.Info, p.Billing = s.Hex("#0E8A5F"), s.Hex("#A66A00"), s.Hex("#D13438"), s.Hex("#2F62F0"), s.Hex("#C2570C")
@@ -245,8 +255,8 @@ func (l appearance) palette(mode string) Palette {
 
 // Fonts installed on this machine; DirectWrite falls back along each list, CJK included.
 const (
-	fontSerif = "Anthropic Serif, Anthropic Serif Web Display Light, Noto Serif SC, Georgia"
-	fontSans  = "Segoe UI Variable Text, Segoe UI, Noto Sans SC, Microsoft YaHei UI"
+	fontSerif = "Anthropic Serif Web Display Light, Anthropic Serif, Noto Serif SC, Songti SC, Georgia"
+	fontSans  = "Anthropic Sans Web Display Light, Anthropic Sans Web Text, Anthropic Sans, Segoe UI Variable Text, Segoe UI, Noto Sans SC, Microsoft YaHei UI"
 	fontMono  = "Anthropic Mono Web, Cascadia Mono, Consolas, Noto Sans SC"
 )
 
@@ -292,9 +302,9 @@ func titleFace(size func() float32) s.Attr {
 	serif := here().serif
 	return s.Dynamic(func() s.Attr {
 		if serif.Get() {
-			return s.Of(s.Font(fontSerif), s.FontSize(size()), s.LineHeight(1.5))
+			return s.Of(s.Font(fontSerif), s.FontWeight(480), s.FontSize(size()), s.LineHeight(1.5))
 		}
-		small := float32(int(size()*0.8 + 0.5))
+		small := float32(int(size()*0.9 + 0.5))
 		return s.Of(s.FontWeight(600), s.FontSize(small), s.LineHeight(1.5*size()/small))
 	})
 }
@@ -302,13 +312,13 @@ func titleFace(size func() float32) s.Attr {
 func init() {
 	barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
-	quietRow = s.Of(s.Padding(8, 10), s.Radius(10), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+	quietRow = s.Of(s.Padding(8, 10), s.Radius(14), s.Cursor(s.CursorPointer), s.BorderWidth(1),
 		s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
 		s.Hover(s.Background(pal.Raised.Alpha(0.55)), s.BorderColor(pal.BorderStrong)), colorMotion)
 	hairline = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderStrong.Alpha(0.7)))
-	choiceRow = s.Of(s.AlignSelf(s.Start), s.Align(s.Stretch), s.Padding(3), s.Gap(2), s.Radius(12), s.Background(pal.Panel), themeMotion)
+	choiceRow = s.Of(s.AlignSelf(s.Start), s.Align(s.Stretch), s.Padding(3), s.Gap(2), s.Radius(16), s.Background(pal.Panel), themeMotion)
 	choiceItem = s.Of(s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(1), s.Padding(7, 18), s.MinWidth(76),
-		s.Radius(9), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Background(pal.Hover.Alpha(0)), s.Checked(s.TextColor(pal.Text), s.Background(pal.Hover)))
+		s.Radius(13), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Background(pal.Hover.Alpha(0)), s.Checked(s.TextColor(pal.Text), s.Background(pal.Hover)))
 	flySurface = pal.Raised
 	stageLooks = [...]s.Attr{
 		stageAhead:   s.Of(s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Background(pal.Success.Alpha(0))),
@@ -351,7 +361,7 @@ func (l appearance) theme(mode string) *ui.Theme {
 	t.Selection = p.Accent.Alpha(0.35)
 	t.Inverse, t.InverseText = p.Ink, p.InkText
 	t.Scrollbar = p.BorderStrong
-	t.Radius = 8
+	t.Radius = 12
 	t.FontSize = 14
 	t.Font = l.sans()
 	return t

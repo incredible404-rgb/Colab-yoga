@@ -8,7 +8,8 @@ less than 30 minutes idle, 31 means new input. Repeat the same command to
 resume from FILE.partial. No global mouse/keyboard events are generated.
 --focus runs only the idle phases of a window that has the keyboard, loses it to
 another window, is minimized and is closed to the tray, on the private desktop.
---vary has the readings differ in every report, which the default fixture holds still.
+--vary changes each report during idle sampling. The poll-to-frame test
+always changes a reading since identical reports no longer cause frames.
 Use --rounding-edge to reproduce the original 3220 s fixture. Prefer the
 default for idle: its static uptime never repeatedly crosses a billing digit.
 """
@@ -167,7 +168,7 @@ def instrument(home, env):
     patch(src / "backend.go",
           ('resp, err := s.http.Do(req)', 'mark("request"); resp, err := s.http.Do(req);mark("http")'),
           ('return &st, nil', 'mark("decode");return &st, nil'),
-          ('cmd := exec.Command(python,', 'if args[0]!="auth_status"{panic("unexpected bridge")}; benchCount("child."+args[0]);cmd := exec.Command(python,'))
+          ('cmd := exec.Command(python,', 'if args[0]!="auth_status" && args[0]!="model_init"{panic("unexpected bridge: "+args[0])}; benchCount("child."+args[0]);cmd := exec.Command(python,'))
     patch(src / "view.go", ("func (a *App) view() {", 'func (a *App) view() { defer benchTimer("tree")()'))
     # Frame timestamps straddle scene generation and windowHost.present.
     # Read the same Effects counter as Tester.Stats even when no frame ran.
@@ -199,6 +200,16 @@ def instrument(home, env):
             if !ok {panic("hover target not found")}
             p:=r.Center()
             BenchPointer(float64(p.X),float64(p.Y),0)
+        }
+        func BenchClick(label string) {
+            t:=&Tester{e:benchHost.e}
+            id,err:=t.clickTarget(label)
+            if err!=nil {panic(err)}
+            p:=t.e.windowRect(t.e.shownBox(id)).Center()
+            x,y:=float64(p.X),float64(p.Y)
+            BenchPointer(x,y,0)
+            benchHost.event(platform.SurfaceEvent{Kind:platform.PointerDown,X:x,Y:y,Clicks:1})
+            benchHost.event(platform.SurfaceEvent{Kind:platform.PointerUp,X:x,Y:y})
         }
         type Content struct {"""))
     shutil.copyfile(SRC / "bench_console_windows_test.go", src / "probe_windows.go")
@@ -233,9 +244,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/status" and self.headers.get("Authorization") != "Bearer fixture":
             return self.send_error(401)
-        if self.path == "/api/status" and self.server.vary:
-            self.server.vary += 1
-            self.server.responses[self.path] = vary(self.server.responses[self.path], self.server.vary)
+        if self.path == "/api/status" and (self.server.vary or self.server.poll):
+            self.server.reading += 1
+            self.server.responses[self.path] = vary(self.server.responses[self.path], self.server.reading)
         body = self.server.responses.get(self.path)
         if body is None:
             return self.send_error(404)
@@ -248,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def fixtures(home, server, mode):
     mode = mode.removesuffix(".focus")
+    server.poll = mode == "poll"
+    server.reading = 1
     cfg = home / "Colab-yoga"
     cfg.mkdir(exist_ok=True)
     url = f"http://127.0.0.1:{server.server_port}"
@@ -257,7 +270,8 @@ def fixtures(home, server, mode):
     account = dict(ok=True, logged_in=True, email="bench@example.com", active_assignments=int(online),
                    sessions=[dict(endpoint="gpu-bench", accelerator="Test GPU")] if online else [],
                    paid_balance=250, burn_rate_hourly=10 if online else 0)
-    (bridge / "colab_yoga_bridge.py").write_text(f"print({json.dumps(account)!r})\n")
+    (bridge / "colab_yoga_bridge.py").write_text(
+        f"import sys\nprint('{{\"ok\":true}}' if 'model_init' in sys.argv else {json.dumps(account)!r})\n")
     code = "# synthetic\n" * 100 + "SERVICE_FQDN = 'fixture.ts.net'\n" + "# placeholder\n" * 4300
     runners = {f"item{i}": dict(base=f"lab/Group{i//2}", name=f"Group{i//2} Q{i%2+4}", alias=f"model{i}",
                                tags=["GGUF", "chat"], files=[dict(size=15_000_000_000)], code=code) for i in range(12)}

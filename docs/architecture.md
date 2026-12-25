@@ -55,6 +55,21 @@ colab-gpu-llm-service's `colab_kernel.py` exports it. Looked up in `<install>\` 
 `%LOCALAPPDATA%\Programs\Colab-yoga\` (which only differs for a package unzipped elsewhere); the
 first that exists wins.
 
+### The console window
+
+The rail and page follow the same selection. On a page change the previous page slides up and
+fades as a single layer for 110 ms while the next page's cards rise on springs. A full-page blur
+would force MyGo to render that layer again on each frame.
+
+`console/panes.go` keeps one live view. A change of appearance captures its old colors in a
+texture, then reveals the new theme through a growing circle. With reduced motion the texture
+fades. Up to five outgoing textures can overlap. Switching pages finishes the reveal early.
+Dialogs and toasts follow the same local theme so retiring a texture never changes window colors.
+
+The style selects the tray and window icons immediately. Only the settings write waits for
+clicks to settle. On Windows the console sets its own AppUserModelID and leaves
+`RelaunchIconResource` unset so Explorer follows the window icon.
+
 ### The model list
 
 The models are the entries of that file: one per slug, with `alias` (the name llama-server

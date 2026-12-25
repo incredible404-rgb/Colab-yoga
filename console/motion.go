@@ -38,7 +38,7 @@ var (
 	fadeTheme = ui.Animation{Duration: 360 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 
 	// themeMotion is for what changes color only with the state behind it, colorMotion for what also
-	// answers the pointer. Another look is another pane (panes.go).
+	// answers the pointer. Changes of look reveal the same view through an image (panes.go).
 	themeMotion = ui.Animate(&ui.Transition{Colors: true, Animation: fadeTheme})
 	colorMotion = s.Of(
 		ui.Animate(&ui.Transition{Colors: true, Shadow: true, Animation: fadeColor}),
@@ -52,7 +52,9 @@ var (
 			ExitDuration: 110 * time.Millisecond,
 			ExitEase:     ui.EaseOut, // out of the way at once: the next page is already rising
 		}),
-		s.Exit(s.Opacity(0), s.Y(-10), s.Blur(3)),
+		// Blur invalidates the whole outgoing layer on every frame. Opacity
+		// and translation alone let the GPU reuse the same picture.
+		s.Exit(s.Opacity(0), s.Y(-10)),
 	)
 	popIn = s.Of(
 		ui.Animate(&ui.Transition{Animation: ui.Bouncy}),
@@ -120,8 +122,6 @@ var (
 // stagger is the delay between siblings arriving one after another.
 const stagger = 55 * time.Millisecond
 
-var still bool // the view is made again in place, and nothing in it arrives
-
 // arrive brings el in once, as it is made: lowered and a touch smaller, it rises into place
 // on a spring after delay. It does not fade in. On the GPU (seen with MyGo 0.8.3, Direct3D
 // 11) an area whose opacity animates flickers: recorded off a 120 Hz screen, 10 to 24
@@ -133,11 +133,7 @@ var still bool // the view is made again in place, and nothing in it arrives
 func arrive(el ui.Element, delay time.Duration, lift bool) ui.Element {
 	in := springEnter
 	in.Delay = delay
-	from, small := float32(18), float32(0.985)
-	if still {
-		from, small = 0, 1
-	}
-	y, scale := ui.NewAnimated(from, in), ui.NewAnimated(small, in)
+	y, scale := ui.NewAnimated(18, in), ui.NewAnimated(0.985, in)
 	y.Set(0)
 	scale.Set(1)
 	if lift {

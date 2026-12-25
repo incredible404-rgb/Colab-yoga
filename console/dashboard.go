@@ -660,7 +660,7 @@ func (a *App) mcpSummary(p Palette) (string, s.Color) {
 }
 
 func chip(text string) {
-	ui.Box().Style(s.Padding(3, 10), s.Radius(999), s.BorderWidth(1), s.BorderColor(pal.BorderStrong), themeMotion).Children(func() {
+	ui.Box().Style(s.Padding(3, 9), s.Radius(8), s.Background(pal.Raised), themeMotion).Children(func() {
 		words(text, 12, pal.Text2, s.NoWrap(true))
 	})
 }

@@ -39,6 +39,9 @@ func (a *App) setAppearance(l appearance) error {
 		a.dressed = was
 		return err
 	}
+	if l.Style != was.Style {
+		a.wearIcon()
+	}
 	a.wear()
 	return nil
 }
@@ -67,7 +70,6 @@ func (a *App) lookPage() {
 	a.pageHeader("外观", is("改了马上生效，只存在这台电脑。"))
 	card(1, "样式", "从一套开始，再改下面的颜色和字体。", func() {
 		var reset ui.Element
-		defer func() { a.changesLook(reset) }()
 		reset = a.button("恢复默认", button{look: is(ghost), off: func() string {
 			if reflect.DeepEqual(in.outfit().look, appearance{Style: defaultStyle}) {
 				return "现在就是默认"
@@ -115,7 +117,9 @@ func (a *App) lookPage() {
 			return 0
 		}, func(i int) { a.restyle(func(l *appearance) { l.Titles = []string{"sans", "serif"}[i] }) })
 		labeled("界面字体", func() {
-			name := ui.NewSignal(a.dressed.Font)
+			font := func() string { return in.outfit().look.Font }
+			name := ui.NewSignal("")
+			ui.Watch(font, func(value, _ string) { name.Set(value) })
 			save := func() { a.restyle(func(l *appearance) { l.Font = strings.TrimSpace(name.Peek()) }) }
 			ui.Row().Style(s.Gap(8), s.MaxWidth(420), s.Width(s.Fill)).Children(func() {
 				ui.TextInput(name).Placeholder("已装字体的名字，留空用默认").OnSubmit(a.on(save)).
@@ -161,14 +165,14 @@ func (a *App) styleTile(x styleOf) {
 		ui.Box().Style(s.Width(w), s.Height(h), s.Radius(h/2), s.Background(c))
 	}
 	var tile ui.Element
-	tile = ui.ButtonBase().Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(10), s.Padding(8, 8, 10, 8), s.Radius(12), s.BorderWidth(1),
+	tile = ui.ButtonBase().Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(10), s.Padding(8, 8, 10, 8), s.Radius(18), s.BorderWidth(1),
 		s.Width(210), s.Cursor(s.CursorPointer), s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
 		s.Hover(s.BorderColor(pal.BorderStrong)), s.When(on, s.BorderColor(pal.Accent))).
 		Label(func() string { return "样式：" + name() }).OnClick(func() {
 		a.from(tile)
 		a.restyle(func(l *appearance) { *l = appearance{Style: x.id, Font: l.Font} })
 	}).Children(func() {
-		ui.Row().Style(s.Height(84), s.Radius(7), s.Overflow(s.Clip), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).Children(func() {
+		ui.Row().Style(s.Height(84), s.Radius(11), s.Overflow(s.Clip), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).Children(func() {
 			ui.Column().Style(s.Width(52), s.Padding(9, 7), s.Gap(6), s.Background(panel)).Children(func() {
 				bar(26, 4, text)
 				ui.Box().Style(s.Height(11), s.Radius(3), s.Background(raised))
@@ -191,7 +195,6 @@ func (a *App) styleTile(x styleOf) {
 			words(x.note, 12, pal.Text3)
 		})
 	})
-	a.changesLook(tile)
 }
 
 // swatches are colors to pick from, on the dark side and on the light one, and a field for any other.
@@ -228,7 +231,6 @@ func (a *App) swatches(dark, light []option, now func() string, pick func(string
 				OnClick(func() { a.from(dot); pick(ui.Untrack(it).name) }).Children(func() {
 				ui.Box().Style(s.Size(22), s.Radius(11), s.Background(func() s.Color { return s.Hex(it().name) }), s.BorderWidth(1), s.BorderColor(pal.BorderStrong))
 			})
-			a.changesLook(dot)
 		}
 		ui.TextInput(typed).OnSubmit(a.on(take)).Style(field, s.Width(104)).Label("自定义颜色")
 		use = a.button("用这个", button{look: is(ghost), do: take}, smallButton)

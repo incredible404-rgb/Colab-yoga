@@ -43,7 +43,6 @@ func (a *App) choice(label string, options []option, at func() int, choose func(
 	item := s.Of(choiceItem, colorMotion)
 	if label == "明暗" || label == "标题" {
 		item = choiceItem
-		a.changesLook(parts.Group)
 	}
 	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() {
 		a.from(parts.Group)

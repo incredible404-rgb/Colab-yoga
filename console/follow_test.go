@@ -2,10 +2,11 @@ package main
 
 import (
 	"bytes"
-	"github.com/egoist/mygo/ui"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestAWindowFollowsTheState: a window that was open through every change says what one
@@ -145,6 +146,95 @@ func TestAThemeSpreadsFromItsButton(t *testing.T) {
 	tt.Close() // while it spreads
 }
 
+// After the circle has gone, retiring its layer must not replay the theme
+// change. A hover without a click must leave the same colors, too.
+func TestNoSecondChangeOfColor(t *testing.T) {
+	a := fakeApp(t)
+	tt := show(t, a, 1100, 720)
+	tt.Advance(2 * time.Second)
+	for _, action := range []string{"hover", "切换到浅色", "切换到深色"} {
+		if action == "hover" {
+			if err := tt.Hover("切换到浅色"); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := tt.Click(action); err != nil {
+			t.Fatal(err)
+		}
+		tt.MoveTo(ui.Point{X: 500, Y: 70})
+		tt.Advance(time.Second)
+		want := a.dressed.palette(a.themeName).Panel.R
+		if got := tt.Image().RGBAAt(4, 100).R; got != want {
+			t.Errorf("%s: rail color %d, want %d", action, got, want)
+		}
+		start := tt.Stats().Frames
+		tt.Advance(2 * time.Second)
+		if n := tt.Stats().Frames - start; n > 1 { // Advance itself finishes with one frame.
+			t.Errorf("%s: %d more frames after the window had settled", action, n)
+		}
+	}
+}
+
+// A wave must neither cover a new page nor cut its arrival short later.
+func TestPageKeepsMovingAfterAChangeOfLook(t *testing.T) {
+	for _, delay := range []time.Duration{120 * time.Millisecond, 2110 * time.Millisecond} {
+		a := fakeApp(t)
+		tt := show(t, a, 1100, 720)
+		tt.Advance(2 * time.Second)
+		if err := tt.Click("切换到浅色"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(delay)
+		if err := tt.Click("连接"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(150 * time.Millisecond)
+		if len(a.panes.leaving) != 0 {
+			t.Error("the old page still covers the entrance")
+		}
+		mid, ok := tt.Find("云端实例")
+		tt.Advance(time.Second)
+		if end, found := tt.Find("云端实例"); !ok || !found || mid.Y <= end.Y {
+			t.Errorf("page stopped early: %v to %v", mid, end)
+		}
+	}
+}
+
+// The outgoing page is one fading picture. Passing over a color control
+// before navigating must not build or animate additional copies of the page.
+func TestPageSwitchPaintsOneExit(t *testing.T) {
+	a := fakeApp(t)
+	tt := show(t, a, 1100, 720)
+	tt.Advance(2 * time.Second)
+	switchPage := func() int {
+		t.Helper()
+		start := tt.Stats()
+		if err := tt.Click("连接"); err != nil {
+			t.Fatal(err)
+		}
+		first, ok := tt.Find("云端实例")
+		tt.Advance(350 * time.Millisecond)
+		if end, found := tt.Find("云端实例"); !ok || !found || first.Y <= end.Y {
+			t.Errorf("the new card must rise: %v to %v", first, end)
+		}
+		if layers := tt.Stats().Layers - start.Layers; layers != 1 {
+			t.Errorf("expected one cached exit, painted %d layers", layers)
+		}
+		return tt.Stats().Made - start.Made
+	}
+	one := switchPage()
+	if err := tt.Click("仪表盘"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(2 * time.Second)
+	if err := tt.Hover("切换到浅色"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(100 * time.Millisecond)
+	if made := switchPage(); made != one {
+		t.Errorf("made %d nodes, the same navigation without the hover made %d", made, one)
+	}
+}
+
 // Clicks that come faster than a look crosses the window send wave after wave: each goes on to its
 // end, and between two of them shows the look of the one ahead.
 func TestQuickClicksSendWaveAfterWave(t *testing.T) {
@@ -219,8 +309,10 @@ func TestBothSidesOfALookAreTheSameView(t *testing.T) {
 		}
 		tt.MoveTo(ui.Point{X: 700, Y: 60})
 		tt.Advance(4 * time.Second)
-		if n := a.panes.made(); n != 1 || a.panes.all[a.panes.now.Peek()].made.Peek() != true {
-			t.Errorf("%s %v: at rest the window holds %d panes", theme, turns, n)
+		for _, w := range a.panes.pool {
+			if w.image != nil {
+				t.Fatalf("%s %v: the window kept an old image after the last wave", theme, turns)
+			}
 		}
 		return tt.Image().Pix
 	}

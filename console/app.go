@@ -79,7 +79,7 @@ type App struct {
 	idleMin        int
 	themeName      string // "dark" | "light"
 	dressed        appearance
-	// Where the page and the rail are scrolled to, for a view made anew in other colors.
+	// The window keeps these when the tray is all that shows.
 	pageScroll, navScroll *ui.ScrollState
 	panes                 *panes // of the window, nil without one
 	lookLater             *time.Timer
@@ -287,6 +287,9 @@ func (a *App) redraw() {
 func (a *App) changed() {
 	a.rail = nil
 	a.rev.Update(func(n int) int { return n + 1 })
+	if a.panes != nil {
+		a.panes.navigate(a.page)
+	}
 }
 
 // follow makes fn, which derives a value from the state, one that a binding runs again as
@@ -1256,8 +1259,7 @@ func (a *App) setTheme(name string) {
 	_ = a.lookChanged()
 }
 
-// lookChanged writes down how the console looks and has the icons follow. In a window that waits
-// until the clicks are over: done for each, it would hold up what they send over the window.
+// Only the settings write waits for a pause between clicks.
 func (a *App) lookChanged() error {
 	if !a.live {
 		return a.settleLook()
@@ -1276,7 +1278,6 @@ func (a *App) lookChanged() error {
 }
 
 func (a *App) settleLook() error {
-	a.wearIcon()
 	return a.set.Set(map[string]any{"consoleTheme": a.themeName, "appearance": a.dressed})
 }
 

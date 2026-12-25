@@ -6,9 +6,9 @@ import (
 	"unsafe"
 )
 
-// The taskbar shows the icon of a Start menu shortcut to the same program in place of the window's
-// own, and keeps it when either changes. A window with an identity of its own is shown by its own
-// icon. What it is pinned by goes with the identity.
+// Keep the window independent of the Start menu shortcut. Do not supply
+// RelaunchIconResource (3): Explorer keeps that icon for the group, even
+// after WM_SETICON and even if the resource path itself changes.
 
 type propertyKey struct {
 	set syscall.GUID
@@ -43,7 +43,7 @@ func ownTaskbarIcon(window uintptr, p Paths) {
 	for _, v := range []struct {
 		id   uint32
 		text string
-	}{{2, `"` + exe + `"`}, {4, "Colab-yoga"}, {3, exe + ",0"}, {5, windowIdentity}} { // RelaunchCommand, its name and icon, ID
+	}{{2, `"` + exe + `"`}, {4, "Colab-yoga"}, {5, windowIdentity}} { // RelaunchCommand, display name, ID
 		text, err := syscall.UTF16PtrFromString(v.text)
 		if err != nil {
 			continue

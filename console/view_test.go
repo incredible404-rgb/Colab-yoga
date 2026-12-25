@@ -669,8 +669,8 @@ func TestMotionKeepsControlsUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(300 * time.Millisecond)
-	if !a.logsOpen || a.themeName != "light" {
-		t.Fatalf("logs %v theme %q", a.logsOpen, a.themeName)
+	if !a.logsOpen || a.themeName != "light" || len(a.panes.leaving) != 0 {
+		t.Fatalf("logs %v theme %q waves %d", a.logsOpen, a.themeName, len(a.panes.leaving))
 	}
 	if err := tt.Click("收起"); err != nil {
 		t.Fatalf("drawer controls must work while it opens: %v", err)
