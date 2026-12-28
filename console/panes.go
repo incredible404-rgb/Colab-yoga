@@ -72,7 +72,8 @@ type panes struct {
 // Headings and figures are also built in components that take no App.
 // The context is stable for the lifetime of a window, unlike its theme.
 var paneOf = map[*ui.Context]*panes{}
-var noPane = &panes{visible: ui.NewSignal(&outfit{"dark", appearance{Style: defaultStyle}}), serif: ui.NewSignal(false)}
+var noPane = &panes{visible: ui.NewSignal(&outfit{"dark", appearance{Style: defaultStyle}}), serif: ui.NewSignal(false),
+	theme: ui.NewSignal(appearance{Style: defaultStyle}.worn("dark"))}
 
 func here() *panes {
 	if w := paneOf[ui.Current()]; w != nil {

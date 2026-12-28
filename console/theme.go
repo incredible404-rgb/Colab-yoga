@@ -367,7 +367,10 @@ func (l appearance) theme(mode string) *ui.Theme {
 	t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed = p.Bg, p.Raised, p.Hover, p.BorderStrong
 	t.Border, t.Text, t.TextMuted = p.BorderStrong, p.Text, p.Text3
 	t.Accent, t.AccentHover, t.AccentPressed, t.AccentText = p.Accent, p.AccentHover, p.AccentHover, p.AccentText
-	t.InactiveAccent = p.Accent
+	// None, not the accent itself: with one MyGo fades the accents each time the keyboard leaves the
+	// window, AccentPressed too, where worn keeps the color of text, and eases every color anew out of
+	// the look the window was opened in.
+	t.InactiveAccent = s.Color{}
 	t.Danger, t.Warning, t.Success = p.Danger, p.Warning, p.Success
 	t.Focus = p.Accent
 	t.Selection = p.Accent.Alpha(0.35)

@@ -210,10 +210,27 @@ func press(pressed, shown ui.Element, scale float32, usable func() bool) {
 }
 
 // tone is a color that el's Draw paints with. A style's colors ease by the element's
-// Transition; what Draw paints has to ease by itself, from state to state and from theme to
-// theme alike. The function returned is for Draw, which el runs again as the color moves.
+// Transition; what Draw paints has to ease by itself, from state to state. The function
+// returned is for Draw, which el runs again as the color moves. The color eases as the view's
+// theme shows it: left to MyGo it would set out from what the window's own theme makes of it, the
+// one the window was opened in. Another look is no change of state, and the circle that brings it
+// (panes.go) shows it whole.
 func tone(el ui.Element, col func() s.Color) func() s.Color {
-	c := ui.AnimateColorTo(col, fadeColor)
+	theme := here().theme
+	type shade struct {
+		in *ui.Theme
+		of s.Color
+	}
+	now := func() shade { return shade{theme.Get(), col()} }
+	at := ui.Untrack(now)
+	c := ui.NewAnimatedColor(at.in.Resolve(at.of), fadeColor)
+	ui.Watch(now, func(to, was shade) {
+		if to.in != was.in {
+			c.Jump(to.in.Resolve(to.of))
+		} else {
+			c.Set(to.in.Resolve(to.of))
+		}
+	})
 	ui.Effect(func() {
 		c.Get()
 		el.Repaint()
