@@ -23,11 +23,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import requests  # noqa: E402
 
+import colab_account as account  # noqa: E402
 import colab_yoga_bridge as cb  # noqa: E402
 
 
 def refused(status: int, headers: dict | None = None) -> Exception:
-    return cb.ColabRequestError("refused", request=None,
+    return account.ColabRequestError("refused", request=None,
                                 response=types.SimpleNamespace(status_code=status, headers=headers or {}))
 
 
@@ -89,7 +90,7 @@ class GrabTests(unittest.TestCase):
             sync_sessions=lambda: (dict(self.sessions), list(self.assignments)),
             client=types.SimpleNamespace(assign=assign, unassign=unassign, _get_assignment=look),
             prune_session=lambda name: None,
-            store=types.SimpleNamespace(add=self.added.append, list=lambda: list(self.sessions.values())),
+            store=types.SimpleNamespace(add=self.added.append, list=lambda: dict(self.sessions)),
             history=None,
         )
 
@@ -100,17 +101,23 @@ class GrabTests(unittest.TestCase):
         for name, value in {
             "state": state, "_has_valid_token": lambda: True, "ledger_poll": lambda *a: None,
             "_wait_for_runtime_ready": lambda s, timeout_s=0: True, "ContentsClient": no_deploy,
-            "SessionState": lambda **kw: types.SimpleNamespace(**kw), "spawn_keeper": lambda: self.fail("no keeper here"),
+            "spawn_keeper": lambda: self.fail("no keeper here"),
             "_colab_yoga_config_dir": lambda: cfg,
         }.items():
             self.enterContext(mock.patch.object(cb, name, value))
+        for name, value in {"connect": lambda: state, "SessionState": lambda **kw: types.SimpleNamespace(**kw)}.items():
+            self.enterContext(mock.patch.object(account, name, value))
         self.enterContext(mock.patch.object(cb.time, "monotonic", lambda: self.clock.now))
         self.enterContext(mock.patch.object(cb.time, "sleep", lambda *_: None))
         self.enterContext(mock.patch.dict(os.environ))
 
     @staticmethod
+    def listed(endpoint: str):
+        return types.SimpleNamespace(endpoint=endpoint, accelerator=types.SimpleNamespace(value="G4"))
+
+    @staticmethod
     def machine(endpoint: str = "new"):
-        return cb.Assignment(endpoint=endpoint, runtimeProxyInfo={"token": "t", "tokenExpiresInSeconds": 60, "url": "u"})
+        return account.Assignment(endpoint=endpoint, runtimeProxyInfo={"token": "t", "tokenExpiresInSeconds": 60, "url": "u"})
 
     def wake(self, gpu: str = "G4") -> str:
         out = io.StringIO()
@@ -134,9 +141,9 @@ class GrabTests(unittest.TestCase):
 
     def test_refusals_that_come_at_once_are_spaced(self) -> None:
         self.took = 0.5
-        self.answers = [cb.TooManyAssignmentsError("412"), refused(503), self.machine()]
+        self.answers = [account.TooManyAssignmentsError("412"), refused(503), self.machine()]
         self.wake()
-        self.assertEqual([a["at"] for a in self.asked], [0, cb.GRAB_EVERY_S, 2 * cb.GRAB_EVERY_S])
+        self.assertEqual([a["at"] for a in self.asked], [0, account.WAIT_EVERY_S, 2 * account.WAIT_EVERY_S])
 
     def test_every_request_names_the_same_notebook(self) -> None:
         # An answer that got lost may have been a yes: only the same notebook finds that machine.
@@ -193,7 +200,7 @@ class GrabTests(unittest.TestCase):
             if stop:
                 self.cancel.set()
             self.mine = self.machine("lost")
-            self.assignments = [types.SimpleNamespace(endpoint="lost")]
+            self.assignments = [self.listed("lost")]
             self.answers = [self.mine]  # the same notebook finds it
             return requests.exceptions.ReadTimeout("lost")
         return answer
@@ -248,7 +255,7 @@ class GrabTests(unittest.TestCase):
     def test_an_absurd_retry_after_is_not_waited_out(self) -> None:
         self.answers = [refused(429, {"Retry-After": "86400"}), self.machine()]
         self.wake()
-        self.assertEqual(self.clock.waits, [cb.GRAB_LONGEST_WAIT_S])
+        self.assertEqual(self.clock.waits, [account.WAIT_RETRY_AFTER_MAX_S])
 
     def test_a_reader_that_went_stops_it(self) -> None:
         class Broken(io.StringIO):
@@ -270,13 +277,13 @@ class GrabTests(unittest.TestCase):
 
     def test_stops_when_the_account_got_one_elsewhere(self) -> None:
         def elsewhere():
-            self.assignments = [types.SimpleNamespace(endpoint="web")]
-            return cb.TooManyAssignmentsError("412")
+            self.assignments = [self.listed("web")]
+            return account.TooManyAssignmentsError("412")
 
         self.answers = [refused(503), elsewhere]
         out = self.wake()
         self.assertIn("别处开的实例", out)
-        self.assertLessEqual(self.clock.now, 2 * cb.GRAB_RECHECK_S)
+        self.assertLessEqual(self.clock.now, 60)
         self.assertEqual(self.unassigned, [])
 
     def test_gives_up_in_the_end(self) -> None:
@@ -286,11 +293,50 @@ class GrabTests(unittest.TestCase):
         self.assertLess(self.clock.now, cb.GRAB_LIMIT_S + 2 * self.took)
         self.assertEqual(out.count("同意条款"), 1)
 
-    def test_a_plain_wake_does_not_ask_again(self) -> None:
+    def plain(self) -> str:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.ok = cb.cmd_wake("G4", server_py_path="colab_yoga_server.py")
+        return out.getvalue()
+
+    def test_a_plain_wake_tries_for_a_minute_and_says_why_not(self) -> None:
         self.answers = [refused(503)]
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertFalse(cb.cmd_wake("G4", server_py_path="colab_yoga_server.py"))
-        self.assertEqual(len(self.asked), 1)
+        out = self.plain()
+        self.assertEqual([a["at"] for a in self.asked], [0, 30, 60])
+        self.assertIn("暂时没有空闲机器", out)
+        self.asked.clear()
+        self.answers = [refused(503), self.machine()]
+        self.assertIn("成功分配 G4", self.plain())
+        self.asked.clear()
+        for answer, why in ((refused(400), "用不了 G4"), (account.TooManyAssignmentsError("412"), "暂时不给分配"),
+                            (refused(429, {"Retry-After": "600"}), "请求太频繁")):
+            self.asked.clear()
+            self.answers = [answer]
+            self.assertIn(why, self.plain())
+            self.assertEqual(len(self.asked), 1, "told no, it does not ask twice")
+
+    def test_an_answer_nobody_can_read_may_have_been_a_yes(self) -> None:
+        def odd():
+            self.lost_yes()()
+            raise ValueError("an accelerator nobody knows")
+        self.answers = [odd]
+        self.assertIn("成功分配 G4", self.wake())
+
+    def test_neither_readable_nor_to_be_told_is_said(self) -> None:
+        def odd():
+            self.mine = ValueError("odd as well")
+            raise ValueError("an accelerator nobody knows")
+        self.answers = [odd]
+        self.assertIn("没收到回音", self.wake())
+
+    def test_a_machine_that_could_not_be_given_back_is_said(self) -> None:
+        def both():
+            self.assignments = [self.listed("web"), self.listed("mine")]
+            self.unassign_fails = 9
+            return self.machine("mine")
+        self.answers = [both]
+        out = self.wake()
+        self.assertIn("没能退回，还在计费", out)
+        self.assertEqual(self.unassigned, [])
 
 
 class ApartTests(unittest.TestCase):
@@ -366,7 +412,7 @@ class ApartTests(unittest.TestCase):
 GRAB_PROCESS = """
 import os, sys, time, types
 sys.path.insert(0, sys.argv[1])
-import colab_yoga_bridge as cb
+import colab_account as account, colab_yoga_bridge as cb
 gone, opened = sys.argv[2] + '/released', sys.argv[2] + '/opened'
 cb._colab_yoga_config_dir = lambda: sys.argv[2]
 asked = []
@@ -374,17 +420,18 @@ def assign(*a, **k):
     asked.append(1)
     time.sleep(0.4)
     if len(asked) < 3:
-        raise cb.ColabRequestError('refused', request=None, response=types.SimpleNamespace(status_code=503, headers={}))
+        raise account.ColabRequestError('refused', request=None, response=types.SimpleNamespace(status_code=503, headers={}))
     print('last one', flush=True)
     time.sleep(1.5)
     return types.SimpleNamespace(endpoint='late', runtime_proxy_info=types.SimpleNamespace(token='t', url='u', expires_at=lambda: None))
 def broken(*a):
     raise RuntimeError('deployment is not under test')
-cb.GRAB_EVERY_S = 0.1
+account.WAIT_EVERY_S = 0.1
 cb.state = types.SimpleNamespace(sync_sessions=lambda: ({}, []), prune_session=lambda n: None,
     client=types.SimpleNamespace(assign=assign, unassign=lambda ep: open(gone, 'w').write(ep), _get_assignment=lambda *a: None),
     store=types.SimpleNamespace(add=lambda s: None, list=lambda: []), history=None)
-cb.SessionState = lambda **k: types.SimpleNamespace(**k)
+account.connect = lambda: cb.state
+account.SessionState = lambda **k: types.SimpleNamespace(**k)
 cb._has_valid_token = lambda: True
 cb.ledger_poll = lambda *a: None
 cb.spawn_keeper = lambda: True

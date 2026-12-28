@@ -29,7 +29,7 @@
 - Windows：`%LOCALAPPDATA%\Colab-yoga`
 - macOS：`~/Library/Application Support/Colab-yoga`
 
-Google 登录信息存在系统的凭据管理器或钥匙串里，和 colab-gpu-llm-service 共用。在左下角账号菜单里可以退出。
+Google 登录信息存在系统的凭据管理器或钥匙串里，和命令行工具 colab-llm 共用。在左下角账号菜单里可以退出，两边会一起退出。
 
 ## 一次使用的过程
 

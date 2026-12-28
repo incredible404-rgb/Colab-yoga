@@ -36,6 +36,15 @@ class Case(unittest.TestCase):
         self.dir = Path(self.enter(tempfile.TemporaryDirectory()))
 
 
+class SharedFilesTests(unittest.TestCase):
+    def test_what_the_bridge_shares_is_the_pinned_file(self) -> None:
+        lock = json.loads(model_kit.LOCK.read_text(encoding="utf-8"))
+        self.assertEqual(set(lock["bridge"]), set(model_kit.BRIDGE_FILES))
+        for name, want in lock["bridge"].items():
+            data = (model_kit.BRIDGE / Path(name).name).read_bytes()
+            self.assertEqual(model_kit._sha(data), want, f"{name} is changed in {model_kit.REPOSITORY}, then pinned here")
+
+
 class ListTests(Case):
     def setUp(self) -> None:
         super().setUp()

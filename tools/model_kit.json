@@ -1,17 +1,21 @@
 {
   "repository": "incredible404-rgb/colab-gpu-llm-service",
-  "commit": "be1faf98c317600a1eaac10cc054bb3b88d75484",
+  "commit": "1fa6935db88ed640bb157b3680a35728ffe12cf5",
   "files": {
     "LICENSE": "9f263802025113437bb1198b3075fd4f101bf8f9ee90b1f49e56cf6aeb730c35",
-    "scripts/add_model.py": "493519542d52fcca8cbf52daf81aaf2feb92b0d6ae3d466117f315e2783568d3",
+    "scripts/add_model.py": "ea6ea25d1b7d939c67a4e429935843b26592452580c62397e8836bf182e440e2",
     "scripts/archived_models.py": "2f9baedb3d3343745325b05df34be5c72cadb68a3e33dba124731e1add3488aa",
-    "scripts/colab_kernel.py": "5e0838528f391108594d0339bd7d98c166cae29bd33dedbdd89b773ef2f75fa6",
-    "scripts/colab_sync.py": "e8de86e496b49f100bfeaeb62599dd23f819ee507e3cba6fb4d6ef7666744486",
+    "scripts/colab_kernel.py": "83f6a7b31393e08254c728154536cfed7fd43e073ee42160e1194506218427af",
+    "scripts/colab_sync.py": "3db993cac57767afaf42a836a2e61c961dce2de38b292ad8466775a3b0e04b46",
     "scripts/gguf_remote.py": "968c8103f2f504b3a0ac7020fc0c1f0b754de67547c0044ab868db567ca0fe17",
     "scripts/local_mcp.mjs": "318fbacba8024a170c7f152ef41173cfa0009f069f4cbb6204b0bdaa9ba047c7",
     "scripts/local_mcp.py": "7ace23905b94cb49f1eabc805b3ab52a9bb66c545b9e153fe42d0a6a3fb61695",
-    "scripts/secrets_config.py": "4a563e94808bcfcdeb966aa3f445749968c9e29f23ebc87af872a95890f92f76",
+    "scripts/secrets_config.py": "55782deff82cb83f7fa2f04d4ae34ae86922f9c79b49877bc2f06fa1b15b860d",
     "scripts/stdio_utf8.py": "ad831c1fec93827a1d6aa7636a1d3f56e2a97d87f8d84bc03695e47918685e07",
     "scripts/webui_console.py": "fbc2b48929f952d0050cb2cdc90881e3df0ecec265e2f65d50080abcb8eed6be"
+  },
+  "bridge": {
+    "scripts/colab_account.py": "a19e0539a35716d32e47e8d9be2c0804573d3aa87b7a76d7ac07a0d9cd7255b1",
+    "scripts/lazy_import.py": "bcd0c35d62e43277d877b54574c8e4929c309ffadd38387a18f0a2e76dad21dc"
   }
 }

@@ -29,10 +29,13 @@ import json
 import time
 import threading
 import argparse
+import pathlib
+import uuid
 from functools import partial
 
 # The bundled Windows Python searches only what its ._pth lists, not the folder of the script it runs.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import colab_account as account
 import json_file
 import keep_policy
 from lazy_import import Lazy as _Lazy
@@ -55,29 +58,16 @@ _ensure_utf8_stdio()
 books = _Lazy("books")
 credit_lots = _Lazy("credit_lots")
 requests = _Lazy("requests")
-keyring = _Lazy("keyring")
-keyring_errors = _Lazy("keyring.errors")
-google_errors = _Lazy("google.auth.exceptions")
-Request = _Lazy("google.auth.transport.requests", "Request")
-AuthorizedSession = _Lazy("google.auth.transport.requests", "AuthorizedSession")
-Credentials = _Lazy("google.oauth2.credentials", "Credentials")
-InstalledAppFlow = _Lazy("google_auth_oauthlib.flow", "InstalledAppFlow")
-_cli_auth = _Lazy("colab_cli.auth")
-state = _Lazy("colab_cli.common", "state")
-SessionState = _Lazy("colab_cli.state", "SessionState")
-StateStore = _Lazy("colab_cli.state", "StateStore")
-Client = _Lazy("colab_cli.client", "Client")
-Prod = _Lazy("colab_cli.client", "Prod")
-Accelerator = _Lazy("colab_cli.client", "Accelerator")
-Variant = _Lazy("colab_cli.client", "Variant")
-Shape = _Lazy("colab_cli.client", "Shape")
-resolve_assign_shape = _Lazy("colab_cli.client", "resolve_assign_shape")
-PostAssignmentResponse = _Lazy("colab_cli.client", "PostAssignmentResponse")
-Assignment = _Lazy("colab_cli.client", "Assignment")
-ColabRequestError = _Lazy("colab_cli.client", "ColabRequestError")
-TooManyAssignmentsError = _Lazy("colab_cli.client", "TooManyAssignmentsError")
-ColabRuntime = _Lazy("colab_cli.runtime", "ColabRuntime")
-ContentsClient = _Lazy("colab_cli.contents", "ContentsClient")
+# google-colab-cli, its token and Colab's own endpoints: colab_account.py knows them, for this bridge and for
+# colab-gpu-llm-service, which owns that file.
+state = account.state
+SessionState = account.SessionState
+StateStore = account.StateStore
+Accelerator = account.Accelerator
+Variant = account.Variant
+Shape = account.Shape
+ColabRuntime = account.ColabRuntime
+ContentsClient = account.ContentsClient
 
 _NO_WINDOW = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
 
@@ -105,114 +95,6 @@ def _contents(sess):
     return client
 
 
-def _load_client_config() -> dict:
-    cfg_path = os.path.expanduser("~/.colab-cli-oauth-config.json")
-    if os.path.exists(cfg_path):
-        with open(cfg_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    from importlib import resources
-
-    res = resources.files("colab_cli").joinpath("oauth_config.json")
-    return json.loads(res.read_text(encoding="utf-8"))
-
-
-class _FromColabCli:
-    """A class attribute whose value is colab_cli.auth's, read when it is asked for."""
-
-    def __init__(self, name: str):
-        self._name = name
-
-    def __get__(self, _obj, _owner):
-        return getattr(_cli_auth, self._name)
-
-
-class TokenStore:
-    """The Google OAuth token, shared with the colab CLI and colab-gpu-llm-service: the CLI's
-    own OS keyring entry (Windows Credential Manager, macOS Keychain) since colab-cli 0.7.6.
-    A token.json left by colab-cli 0.7.5 or older is moved into the keyring on first read,
-    as the CLI itself does, and deleted once that write succeeded; if the write fails the file
-    is kept and still used. A keyring entry that is not JSON gives way to a usable file.
-    Raises KeyringError (every backend failure, whatever type the backend used) or OSError
-    when the store cannot be read, ValueError when nothing saved can be parsed."""
-
-    service = _FromColabCli("KEYRING_SERVICE_NAME")
-    username = _FromColabCli("KEYRING_USERNAME")
-    legacy_path = _FromColabCli("LEGACY_TOKEN_PATH")
-
-    @staticmethod
-    def _call(func, *args):
-        # The Windows backend re-raises Credential Manager failures (e.g. 1312, no logon session
-        # over SSH) as win32ctypes' pywintypes.error, which is neither KeyringError nor OSError.
-        try:
-            return func(*args)
-        except keyring_errors.KeyringError:
-            raise
-        except Exception as err:
-            raise keyring_errors.KeyringError("%s: %s" % (type(err).__name__, err)) from err
-
-    def read(self):
-        raw = self._call(keyring.get_password, self.service, self.username)
-        has_legacy = os.path.exists(self.legacy_path)
-        if raw:
-            try:
-                json.loads(raw)
-            except ValueError:
-                if not has_legacy:
-                    raise
-            else:
-                self._remove_legacy()
-                return raw
-        if not has_legacy:
-            return None
-        with open(self.legacy_path, "r", encoding="utf-8") as f:
-            raw = f.read()
-        json.loads(raw)  # a corrupt file stays where it is (ValueError: offer rebinding)
-        try:
-            self._call(keyring.set_password, self.service, self.username, raw)
-        except keyring_errors.KeyringError:
-            return raw
-        self._remove_legacy()
-        return raw
-
-    def write(self, raw: str) -> None:
-        self._call(keyring.set_password, self.service, self.username, raw)
-        self._remove_legacy()
-
-    def delete(self) -> None:
-        try:
-            self._call(keyring.delete_password, self.service, self.username)
-        except keyring_errors.PasswordDeleteError:
-            # The macOS backend raises this for any Keychain failure, not only "not found".
-            if self._call(keyring.get_password, self.service, self.username) is not None:
-                raise
-        self._remove_legacy()
-
-    def _remove_legacy(self) -> None:
-        # Best effort, as in colab-cli: a stale file the keyring already supersedes must not
-        # turn a successful keyring write into an error.
-        try:
-            os.remove(self.legacy_path)
-        except OSError:
-            pass
-
-
-TOKEN_STORE = TokenStore()
-
-
-def _load_saved_creds():
-    """The saved Credentials, or None when no account is bound. ValueError for a token that
-    cannot be parsed; KeyringError / OSError when the store cannot be read."""
-    raw = TOKEN_STORE.read()
-    if not raw:
-        return None
-    return Credentials.from_authorized_user_info(json.loads(raw), _cli_auth.PUBLIC_SCOPES)
-
-
-_CHECKED_CREDS = None  # what _has_valid_token just validated or refreshed, for the same process to reuse
-AUTH_REFRESH_ATTEMPTS = 3
-AUTH_REFRESH_TIMEOUT_S = 5
-
-
 def _reason(err: BaseException) -> str:
     """What an error says, for a line people read, log and paste into issues. requests names the whole
     address, and the query of the runtime's carries its proxy token."""
@@ -235,61 +117,26 @@ def _auth_unavailable(err: AuthUnavailableError) -> None:
     print(json.dumps(result))
 
 
-def _signed_in(creds) -> bool:
-    """These credentials are good: the rest of this process works with them, colab-cli's client too,
-    which would read the keyring a second time for its own."""
-    global _CHECKED_CREDS
-    _CHECKED_CREDS = creds
-    session = AuthorizedSession(creds)
-    # Its own default is 120 s, six minutes for the three tries of _safe_sync_sessions, all of them
-    # without a beat. Colab holds a request for a machine for some 30 s; --grab names its own limit.
-    session.request = partial(session.request, timeout=HTTP_TIMEOUT_S)
-    state._client = Client(Prod(), session)
+def _has_valid_token() -> bool:
+    """Whether an account is bound and its credentials are good: the rest of this process works with them.
+    AuthUnavailableError when that cannot be told now."""
+    try:
+        account.connect()
+    except account.AccountError as err:
+        p = account.Problem
+        if err.problem is p.SIGNED_OUT:
+            return False
+        said = {
+            p.BAD_TOKEN: "本地 Google 凭据格式无效，请重新绑定账号",
+            p.KEYRING: "无法读写系统凭据库里的 Google 凭据，请稍后重试；现有登录状态保留",
+            p.OFFLINE: "暂时无法通过网络验证 Google 登录，请稍后重试；现有登录状态保留",
+        }.get(err.problem, "Google 授权验证失败，请检查客户端配置或重新绑定账号")
+        raise AuthUnavailableError(said, retryable=err.problem is p.OFFLINE,
+                                   reauth_required=err.problem in (p.BAD_TOKEN, p.BAD_CLIENT)) from err
     return True
 
 
-def _has_valid_token() -> bool:
-    global _CHECKED_CREDS
-    _CHECKED_CREDS = None
-    try:
-        creds = _load_saved_creds()
-    except ValueError as err:
-        raise AuthUnavailableError("本地 Google 凭据格式无效，请重新绑定账号", reauth_required=True) from err
-    except (keyring_errors.KeyringError, OSError) as err:
-        raise AuthUnavailableError("无法读取本地 Google 凭据，请稍后重试；现有登录状态保留") from err
-    if creds is None:
-        return False
-    if creds.valid:
-        return _signed_in(creds)
-    if not (creds and creds.expired and creds.refresh_token):
-        return False
-    request = partial(Request(), timeout=AUTH_REFRESH_TIMEOUT_S)
-    for attempt in range(AUTH_REFRESH_ATTEMPTS):
-        try:
-            creds.refresh(request)
-            break
-        except (google_errors.TransportError, requests.RequestException, google_errors.RefreshError) as err:
-            details = next((arg for arg in err.args if isinstance(arg, dict)), {})
-            if isinstance(err, google_errors.RefreshError) and details.get("error") == "invalid_grant":
-                return False
-            retryable = (isinstance(err, (google_errors.TransportError, requests.RequestException))
-                         or bool(getattr(err, "retryable", False))
-                         or details.get("error") in ("server_error", "temporarily_unavailable"))
-            if retryable and attempt + 1 < AUTH_REFRESH_ATTEMPTS:
-                time.sleep(attempt + 1)
-                continue
-            message = ("暂时无法通过网络验证 Google 登录，请稍后重试；现有登录状态保留" if retryable
-                       else "Google 授权验证失败，请检查客户端配置或重新绑定账号")
-            reauth_required = details.get("error") in ("invalid_client", "unauthorized_client")
-            raise AuthUnavailableError(message, retryable=retryable, reauth_required=reauth_required) from err
-    try:
-        TOKEN_STORE.write(creds.to_json())
-    except (keyring_errors.KeyringError, OSError) as err:
-        raise AuthUnavailableError("无法保存 Google 凭据到系统凭据库；现有登录状态保留") from err
-    return _signed_in(creds)
-
-
-PKCE_VERIFIER_PATH = os.path.expanduser("~/.config/colab-cli/pkce_verifier.txt")
+PENDING_LOGIN_PATH = os.path.expanduser("~/.config/colab-cli/colab-yoga-login.json")
 ACCOUNT_PROFILE_CACHE_PATH = os.path.expanduser("~/.config/colab-cli/account_profile.json")
 
 
@@ -306,14 +153,8 @@ def _clear_local_session_store():
 def _get_account_email() -> str:
     """Get currently bound Google account email (cached by refresh_token fingerprint)."""
     try:
-        creds = _CHECKED_CREDS
-        if creds is None or not creds.valid:
-            creds = _load_saved_creds()
-        if creds is None:
-            return ""
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            TOKEN_STORE.write(creds.to_json())
+        account.connect()
+        creds = account.checked()
         tok_fp = (creds.refresh_token or creds.token or "")[-20:]
         if tok_fp and os.path.exists(ACCOUNT_PROFILE_CACHE_PATH):
             try:
@@ -323,7 +164,7 @@ def _get_account_email() -> str:
                     return str(cached["email"])
             except Exception:
                 pass
-        if creds and creds.token:
+        if creds.token:
             r = _http().get(
                 "https://www.googleapis.com/oauth2/v2/userinfo",
                 headers={"Authorization": f"Bearer {creds.token}"},
@@ -349,30 +190,17 @@ def _account_id() -> str:
     Settled once: a sign-in elsewhere does not change whose balance is read here."""
     global _ACCOUNT_ID
     if _ACCOUNT_ID is None:
-        email = _get_account_email() if _CHECKED_CREDS is not None else ""
+        email = _get_account_email() if account.checked() is not None else ""
         _ACCOUNT_ID = credit_lots.account_key(email) if email else ""
     return _ACCOUNT_ID
 
 
 def cmd_auth_url():
-    client_config = _load_client_config()
-    flow = InstalledAppFlow.from_client_config(client_config, _cli_auth.PUBLIC_SCOPES)
-    flow.redirect_uri = _cli_auth.REMOTE_REDIRECT_URI
-    auth_url, _ = flow.authorization_url(prompt="select_account consent", token_usage="remote")
-    os.makedirs(os.path.dirname(PKCE_VERIFIER_PATH), exist_ok=True)
-    if getattr(flow, "code_verifier", None):
-        with open(PKCE_VERIFIER_PATH, "w", encoding="utf-8") as f:
-            f.write(flow.code_verifier)
-    print(json.dumps({"ok": True, "auth_url": auth_url}))
+    print(json.dumps({"ok": True, "auth_url": account.begin_login(pathlib.Path(PENDING_LOGIN_PATH))}))
 
 
 def _same_account(old_email: str, new_email: str) -> bool:
     return bool(old_email) and bool(new_email) and old_email.strip().casefold() == new_email.strip().casefold()
-
-
-def _reset_state_cache():
-    state._client = None
-    state._sessions = None
 
 
 def _cached_account_email() -> str:
@@ -391,9 +219,8 @@ def _prune_sessions_not_assigned():
     whose endpoint the new account does not hold. A session still backed by a live
     assignment is kept, and if the assignments cannot be read nothing is deleted (wake and
     discover_url already ignore records without a live assignment)."""
-    _reset_state_cache()
     try:
-        endpoints = {a.endpoint for a in state.client.list_assignments()}
+        endpoints = {a.endpoint for a in account.connect().client.list_assignments()}
         existing = state.store.list()
         if isinstance(existing, dict):
             for name, sess in list(existing.items()):
@@ -401,7 +228,7 @@ def _prune_sessions_not_assigned():
                     state.store.remove(name)
     except Exception:
         pass
-    _reset_state_cache()
+    state._sessions = None
 
 
 def cmd_auth_code(code: str):
@@ -409,31 +236,16 @@ def cmd_auth_code(code: str):
     shared with colab-gpu-llm-service and point at live runtimes. Authorising the same
     account again keeps them all; for another account only those the new account does not
     hold are dropped."""
-    global _CHECKED_CREDS, _ACCOUNT_ID
+    global _ACCOUNT_ID
     try:
-        client_config = _load_client_config()
-        flow = InstalledAppFlow.from_client_config(client_config, _cli_auth.PUBLIC_SCOPES)
-        flow.redirect_uri = _cli_auth.REMOTE_REDIRECT_URI
-        if os.path.exists(PKCE_VERIFIER_PATH):
-            with open(PKCE_VERIFIER_PATH, "r", encoding="utf-8") as f:
-                flow.code_verifier = f.read().strip()
-        flow.fetch_token(code=code.strip())
-        creds = flow.credentials
         # The token store still holds the previous account; if it cannot be used, fall back
         # to the email remembered for it, before that cache is removed below.
         old_email = _get_account_email() or _cached_account_email()
-        for p in (ACCOUNT_PROFILE_CACHE_PATH, PKCE_VERIFIER_PATH):
-            if os.path.exists(p):
-                try:
-                    os.remove(p)
-                except Exception:
-                    pass
-        TOKEN_STORE.write(creds.to_json())
-        _CHECKED_CREDS = _ACCOUNT_ID = None
-        new_email = _get_account_email()
-        if _same_account(old_email, new_email):
-            _reset_state_cache()
-        else:  # another account, or one of the two could not be told
+        account.finish_login(code, pathlib.Path(PENDING_LOGIN_PATH))
+        with contextlib.suppress(OSError):
+            os.remove(ACCOUNT_PROFILE_CACHE_PATH)
+        _ACCOUNT_ID = None
+        if not _same_account(old_email, _get_account_email()):  # another account, or one of the two could not be told
             _prune_sessions_not_assigned()
         return cmd_auth_status()
     except Exception as e:
@@ -442,18 +254,15 @@ def cmd_auth_code(code: str):
 
 def cmd_auth_logout():
     try:
-        TOKEN_STORE.delete()
-    except (keyring_errors.KeyringError, OSError) as e:
+        account.sign_out()
+    except account.AccountError as e:
         # Still signed in: keep the named sessions colab-gpu-llm-service may be using.
-        print(json.dumps({"ok": False, "error": "无法从系统凭据库删除 Google 凭据，仍保持登录：%s" % type(e).__name__}))
+        print(json.dumps({"ok": False, "error": "无法从系统凭据库删除 Google 凭据，仍保持登录：%s" % e.detail}))
         return
     _clear_local_session_store()
-    for p in (PKCE_VERIFIER_PATH, ACCOUNT_PROFILE_CACHE_PATH):
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-            except Exception:
-                pass
+    for p in (PENDING_LOGIN_PATH, ACCOUNT_PROFILE_CACHE_PATH):
+        with contextlib.suppress(OSError):
+            os.remove(p)
     print(json.dumps({"ok": True, "logged_in": False, "email": ""}))
 
 
@@ -612,7 +421,7 @@ def cmd_stop_all():
     with books.locked(folder, 0, name="launch.lock") as launch:
         if launch:
             stopping = cmd_grab_stop()["running"]
-            with books.locked(folder, GRAB_REQUEST_S + 10 if stopping else 0, name="runtime.lock") as held:
+            with books.locked(folder, account.WAIT_REQUEST_S + 10 if stopping else 0, name="runtime.lock") as held:
                 if held and (stopping or not grab_status()["alive"]):
                     return _stop_all()
     print(json.dumps({"ok": False, "error": "正在唤醒或释放，尚未确认停止计费。请等当前操作结束后重试。"}))
@@ -693,132 +502,67 @@ def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
 
 
 GPU_TYPES = ("H100", "G4", "A100", "L4", "T4")
-SINGLE_SHAPE_GPUS = ("G4", "H100", "L4")
 
 
-def _resolve_gpu_accel(gpu_type: str) -> Accelerator:
+def _resolve_gpu_accel(gpu_type: str) -> str:
     name = (gpu_type or "").strip().upper()
     if name not in GPU_TYPES:
         raise ValueError("GPU 型号须为 " + "、".join(GPU_TYPES))
-    return Accelerator(name)
+    return name
 
 
-def _new_uuid():
-    import uuid
-
-    return uuid.uuid4()
-
-
-# Grabbing: while Colab has no machine of the wanted type, ask again until it has. Colab holds
-# a request it cannot fill for about 30 s and then answers 503, so the way to miss nothing is
-# to ask again the moment it answers. One request at a time, never several at once: two
-# answered together would be two machines billing.
-GRAB_EVERY_S = 3.0  # at least this from one request to the next, for refusals that come at once
-GRAB_REQUEST_S = 45  # a request that hangs longer is asked again, and found if it did get one
-GRAB_HINT_AFTER = 8  # refusals before saying what else can be behind them
-GRAB_SLOWEST_S = 120.0  # as far as Colab's own "too many requests" stretches that
-GRAB_LONGEST_WAIT_S = 600.0  # the most a Retry-After is heeded for
 GRAB_LIMIT_S = 6 * 3600  # give up after this long
-GRAB_RECHECK_S = 60.0  # how often to look whether the account got an instance some other way
+GRAB_HINT_AFTER = 8  # refusals before saying what else can be behind them
 
 
 class GrabStopped(Exception):
     """The grab ended without a machine, for the reason it carries."""
 
 
-def _grab_refusal(err: Exception):
-    """(why, slow_down_s) for a refusal worth asking again after, None for one that asking
-    again cannot change (no right to this GPU, signed out). slow_down_s is None unless Colab
-    says the requests come too fast; 0 then means it did not say how long to wait."""
-    if isinstance(err, TooManyAssignmentsError):
-        return "Colab 暂时不给分配", None
-    if isinstance(err, ColabRequestError):
-        response = getattr(err, "response", None)
-        status = getattr(response, "status_code", None)
-        if status == 429:
-            wait = str((getattr(response, "headers", None) or {}).get("Retry-After", ""))
-            return "请求太频繁，放慢一些", float(wait) if wait.isdigit() else 0.0
-        if status in (500, 502, 503, 504):
-            return "Colab 暂时没有空闲机器", None
-        return None
-    if isinstance(err, (requests.exceptions.RequestException, google_errors.TransportError)):
-        return "网络不通", None
-    return None
+def _refusals() -> dict:
+    """What asking again later may change."""
+    p = account.Problem
+    return {p.NOT_NOW: "Colab 暂时不给分配", p.NO_CAPACITY: "Colab 暂时没有空闲机器", p.TOO_FAST: "请求太频繁，放慢一些", p.OFFLINE: "网络不通"}
 
 
-def _assign(accel: Accelerator, shape):
-    """(assignment, shape it was given in). A GPU refused in its high-memory shape is asked
-    for once more in the standard one."""
+def _stuck(err) -> str:
+    return "。同时分到的一台没能退回，还在计费，请点「释放」" if err.stuck else ""
+
+
+def _rent_once(gpu: str, name: str, ignore: tuple):
     try:
-        return state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=shape), shape
-    except Exception as err:
-        if (shape is None or not isinstance(err, ColabRequestError)
-                or getattr(getattr(err, "response", None), "status_code", None) != 400):
-            raise
-        return state.client.assign(_new_uuid(), variant=Variant.GPU, accelerator=accel, shape=None), None
+        return account.rent(gpu, name, **account.BRIEFLY, counts=lambda m: True, ignore=ignore)
+    except account.AccountError as err:
+        p = account.Problem
+        said = {**_refusals(), p.NOT_ENTITLED: f"这个账号现在用不了 {gpu}：算力单元用完了，或套餐不含它",
+                p.SIGNED_OUT: "Google 登录已失效，请重新绑定账号",
+                p.ELSEWHERE: "账号下刚从别处开出一台，没有再租第二台；直接点「重新部署」就能用它"}.get(err.problem)
+        if err.unsure:
+            said = "没收到 Colab 的回音，也查不到有没有开出机器：联网后请看账单，有实例在计费就点「释放」"
+        raise RuntimeError((said + f"（{err.detail}）" if said else f"Colab 返回了错误（{err.detail}）") + _stuck(err)) from err
 
 
-def _grab(accel: Accelerator, shape, cancel: threading.Event):
-    """(assignment, shape), asked for until Colab gives a machine. Every request names the same
-    notebook: one whose answer got lost is then found by the next, not followed by a second
-    machine. However the grab ends, it first looks whether that notebook has one after all."""
-    os.environ["COLAB_CLI_ASSIGN_RETRIES"] = "0"  # colab-cli would wait 10, 20, 40 s by itself
-    os.environ["COLAB_CLI_REQUEST_TIMEOUT"] = str(GRAB_REQUEST_S)
-    notebook = _new_uuid()
-    start = checked = time.monotonic()
-    every, attempt = GRAB_EVERY_S, 0
-    lost = False  # the last request got no answer, which may have been a yes
+def _grab(gpu: str, name: str, cancel: threading.Event, ignore: tuple):
+    """A machine asked for until Colab gives one (account.rent), each refusal told to the console."""
+    p = account.Problem
+    why = _refusals()
 
-    def end(why: Exception):
-        """The machine this grab has without knowing, else why is raised."""
-        for tries_left in (2, 1, 0):
-            try:
-                found = state.client._get_assignment(notebook, Variant.GPU, accel, shape)
-                if isinstance(found, Assignment):
-                    return found, shape
-                raise why
-            except Exception as err:
-                if err is why:
-                    raise
-                if tries_left:
-                    time.sleep(2.0)
-        if lost:
-            raise GrabStopped(f"{why}。最后一次申请没收到回音，现在也查不到有没有开出机器：联网后请看账单，有实例在计费就点「释放」")
-        raise why
-
-    while not cancel.is_set():
-        attempt += 1
-        asked = time.monotonic()
-        try:
-            return state.client.assign(notebook, variant=Variant.GPU, accelerator=accel, shape=shape), shape
-        except Exception as err:
-            if shape is not None and getattr(getattr(err, "response", None), "status_code", None) == 400:
-                shape = None  # not to be had in its high-memory shape: the standard one from here on
-                continue
-            refusal = _grab_refusal(err)
-            if refusal is None:
-                return end(err)
-            lost = isinstance(err, requests.exceptions.RequestException)
-        why, slow_down = refusal
-        now = time.monotonic()
-        wait = max(0.0, every - (now - asked))
-        if slow_down is not None:
-            every = min(every * 2, GRAB_SLOWEST_S)
-            wait = min(max(every, slow_down), GRAB_LONGEST_WAIT_S)
-        if now - start > GRAB_LIMIT_S:
-            return end(GrabStopped(f"抢了 {GRAB_LIMIT_S // 3600} 小时还没有空闲的 {accel.value}，已停止"))
-        if now - checked > GRAB_RECHECK_S and not lost:
-            checked = now
-            _, assignments, synced = _safe_sync_sessions(with_status=True)
-            if synced and assignments:
-                return end(GrabStopped("账号下已经有别处开的实例，已停止抢机器；直接点「重新部署」就能用它"))
-        print("WAKE_GRAB: " + json.dumps({"attempt": attempt, "waited_s": round(now - start, 1),
-                                          "next_s": round(wait, 1), "reason": why}, ensure_ascii=False), flush=True)
+    def told(attempt, waited_s, next_s, problem):
+        print("WAKE_GRAB: " + json.dumps({"attempt": attempt, "waited_s": round(waited_s, 1), "next_s": round(next_s, 1),
+                                          "reason": why[problem]}, ensure_ascii=False), flush=True)
         if attempt == GRAB_HINT_AFTER:
             print("WAKE_LOG: 💡 一直没有空闲机器。如果这个账号从没在网页上用过 Colab，先到 "
                   "https://colab.research.google.com 打开一次并同意条款，否则每次申请都会被拒。", flush=True)
-        cancel.wait(wait)
-    return end(GrabStopped("已停止抢机器"))
+
+    try:
+        return account.rent(gpu, name, GRAB_LIMIT_S, told, cancel, counts=lambda m: True, ignore=ignore)
+    except account.AccountError as err:
+        said = {p.STOPPED: "已停止抢机器", p.ELSEWHERE: "账号下已经有别处开的实例，已停止抢机器；直接点「重新部署」就能用它",
+                **dict.fromkeys(why, f"抢了 {GRAB_LIMIT_S // 3600} 小时还没有空闲的 {gpu}，已停止")}.get(err.problem)
+        said = said or f"Colab 返回了错误（{err.detail or err.problem.value}），已停止抢机器"
+        if err.unsure:
+            said += "。最后一次申请没收到回音，现在也查不到有没有开出机器：联网后请看账单，有实例在计费就点「释放」"
+        raise GrabStopped(said + _stuck(err)) from err
 
 
 # ─── A grab of its own ───────────────────────────────────────────────────────
@@ -856,7 +600,7 @@ def cmd_grab_start(gpu: str, load: str = "", *, expect_endpoint: str | None = No
             if st.get("kind", "grab") != kind:
                 return {"ok": False, "error": "已有后台任务，正在同步进度。"}
             return {"ok": True, "already": True, "id": st["id"], "gpu": st.get("gpu")}
-        run = _new_uuid().hex
+        run = uuid.uuid4().hex
         for name in ("json", "log", "stop"):
             try:
                 os.remove(_grab_path(name))
@@ -999,39 +743,16 @@ class _Unheard:
             self._cancel.set()
 
 
-def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Event = None) -> SessionState:
+def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Event = None, ignore: tuple = ()) -> SessionState:
     """A new instance, recorded under session_name. With grab, asks until there is one or the
-    event is set."""
-    accel = _resolve_gpu_accel(gpu_type)
-    shape = None if accel.value in SINGLE_SHAPE_GPUS else resolve_assign_shape(accel, high_mem=True)
-    gpu_desc = "G4 (RTX PRO 6000 · 96GB)" if accel == Accelerator.G4 else accel.value
+    event is set. ignore: the machines known before, one of which may just have been given back."""
+    gpu = _resolve_gpu_accel(gpu_type)
+    gpu_desc = "G4 (RTX PRO 6000 · 96GB)" if gpu == "G4" else gpu
     print(f"WAKE_LOG: 🚀 正在向 Google Colab 申请分配 {gpu_desc} 实例...", flush=True)
     ledger_poll()  # the balance right before billing starts: this session's exact starting point
-    res, shape = _assign(accel, shape) if grab is None else _grab(accel, shape, grab)
-    if isinstance(res, PostAssignmentResponse):
-        token = res.runtime_proxy_info.token
-        url = res.runtime_proxy_info.url
-        endpoint = res.endpoint
-        exp = res.runtime_proxy_info.expires_at()
-    else:
-        token = res.runtime_proxy_info.token if hasattr(res, "runtime_proxy_info") else getattr(res, "runtime_proxy_token", "")
-        url = res.runtime_proxy_info.url if hasattr(res, "runtime_proxy_info") else ""
-        endpoint = res.endpoint
-        exp = res.runtime_proxy_info.expires_at() if hasattr(res, "runtime_proxy_info") else None
-
-    s = SessionState(
-        name=session_name,
-        token=token,
-        url=url,
-        endpoint=endpoint,
-        token_expires_at=exp,
-        variant=Variant.GPU.value,
-        accelerator=accel.value,
-        machine_shape=Shape.HIGH_RAM.name if shape == Shape.HIGH_RAM else Shape.STANDARD.name,
-    )
-    state.store.add(s)
-    print(f"WAKE_LOG: ✅ 成功分配 {accel.value} 云端虚拟机！正在等待容器内核就绪...", flush=True)
-    _note(books.machine, endpoint, time.time(), gpu=accel.value, fresh=True, acct=_account_id())
+    s = _rent_once(gpu, session_name, ignore) if grab is None else _grab(gpu, session_name, grab, ignore)
+    print(f"WAKE_LOG: ✅ 成功分配 {gpu} 云端虚拟机！正在等待容器内核就绪...", flush=True)
+    _note(books.machine, s.endpoint, time.time(), gpu=gpu, fresh=True, acct=_account_id())
     return s
 
 
@@ -1362,8 +1083,8 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             # or to replace one that came up since the account was last read.
             actual = target_session.endpoint if target_session else next(iter(ep_map), "")
             if (actual != expect_endpoint or actual and
-                    (ep_map[actual].accelerator.value != requested_accel.value
-                     or target_session and target_session.accelerator != requested_accel.value)):
+                    (ep_map[actual].accelerator.value != requested_accel
+                     or target_session and target_session.accelerator != requested_accel)):
                 print("WAKE_ERROR: 账号下的实例已变化，未申请或替换机器。请刷新账号状态后重试。", flush=True)
                 return False
         if target_session:
@@ -1371,33 +1092,23 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
 
         if not target_session and assignments:
             a = assignments[0]
-            target_session = SessionState(
-                name=session_name,
-                token=a.runtime_proxy_info.token,
-                url=a.runtime_proxy_info.url,
-                endpoint=a.endpoint,
-                token_expires_at=a.runtime_proxy_info.expires_at(),
-                variant=Variant.GPU.value,
-                accelerator=a.accelerator.value,
-                machine_shape=Shape.HIGH_RAM.name if a.machine_shape == Shape.HIGH_RAM else Shape.STANDARD.name,
-            )
-            state.store.add(target_session)
+            target_session = account.session_for(session_name, a.accelerator.value, a, a.machine_shape == Shape.HIGH_RAM)
 
         if target_session:
             cur_acc = (target_session.accelerator or "").strip().upper()
-            if cur_acc != requested_accel.value.upper():
+            if cur_acc != requested_accel:
                 if grab is not None:
                     print(f"WAKE_ERROR: 账号下还有一台 {cur_acc or 'CPU'} 在计费。抢机器不会先放掉它；"
-                          f"确定要换成 {requested_accel.value}，先点「释放」再抢。", flush=True)
+                          f"确定要换成 {requested_accel}，先点「释放」再抢。", flush=True)
                     return False
                 proxy = ep_map[target_session.endpoint].runtime_proxy_info
                 target_session.token, target_session.url = proxy.token, proxy.url
                 if _to_be_kept(target_session):
-                    print(f"WAKE_ERROR: 账号下的 {cur_acc or 'CPU'} 设了要留着，不会为换成 {requested_accel.value} 释放它；"
+                    print(f"WAKE_ERROR: 账号下的 {cur_acc or 'CPU'} 设了要留着，不会为换成 {requested_accel} 释放它；"
                           "确定不要了，先点「释放」。", flush=True)
                     return False
                 print(
-                    f"WAKE_LOG: 🔄 当前已分配实例型号为 [{cur_acc or 'CPU'}]，正在释放并切换为您选择的 [{requested_accel.value}]...",
+                    f"WAKE_LOG: 🔄 当前已分配实例型号为 [{cur_acc or 'CPU'}]，正在释放并切换为您选择的 [{requested_accel}]...",
                     flush=True,
                 )
                 if not _release(target_session.endpoint):
@@ -1406,10 +1117,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                 state.prune_session(target_session.name)
                 target_session = None
             else:
-                info_proxy = ep_map[target_session.endpoint].runtime_proxy_info
-                target_session.token = info_proxy.token
-                target_session.url = info_proxy.url
-                target_session.token_expires_at = info_proxy.expires_at()
+                account.follow(target_session, ep_map[target_session.endpoint].runtime_proxy_info)
                 state.store.add(target_session)
                 print(f"WAKE_LOG: ♻️ 正在检查已有实例 [{target_session.name}] ({target_session.accelerator}) 连通性...", flush=True)
                 if not _wait_for_runtime_ready(target_session, timeout_s=90):
@@ -1421,10 +1129,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                     return False
 
         if not target_session:
-            if grab is None:
-                target_session = _allocate_fresh_session(session_name, gpu_type)
-            else:
-                target_session = _allocate_fresh_session(session_name, gpu_type, grab)
+            target_session = _allocate_fresh_session(session_name, gpu_type, grab, tuple(ep_map))
             fresh_session = target_session
             if grab is not None and grab.is_set():
                 raise GrabStopped("已停止抢机器")  # stopped as Colab said yes: it goes back below
@@ -1592,26 +1297,12 @@ def cmd_discover_url():
         live = _live_sessions(local_sessions, ep_map)
         if not live and assignments:
             a0 = assignments[0]
-            s_auto = SessionState(
-                name="easycolab",
-                token=a0.runtime_proxy_info.token,
-                url=a0.runtime_proxy_info.url,
-                endpoint=a0.endpoint,
-                token_expires_at=a0.runtime_proxy_info.expires_at(),
-                variant=Variant.GPU.value,
-                accelerator=a0.accelerator.value,
-                machine_shape=Shape.HIGH_RAM.name if a0.machine_shape == Shape.HIGH_RAM else Shape.STANDARD.name,
-            )
-            state.store.add(s_auto)
-            live = [s_auto]
+            live = [account.session_for("easycolab", a0.accelerator.value, a0, a0.machine_shape == Shape.HIGH_RAM)]
         if not live:
             print(json.dumps({"ok": True, "url": None, "app_alive": False, "active_assignments": 0}))
             return
         s = live[0]
-        info_proxy = ep_map[s.endpoint].runtime_proxy_info
-        s.token = info_proxy.token
-        s.url = info_proxy.url
-        s.token_expires_at = info_proxy.expires_at()
+        account.follow(s, ep_map[s.endpoint].runtime_proxy_info)
         state.store.add(s)
 
         outputs = _exec_on_session(s, _DISCOVER_CODE, timeout=30)
@@ -2450,7 +2141,7 @@ def cmd_keeper():
                     sess, last_there = live[0], cycle
                     proxy = ep_map[sess.endpoint].runtime_proxy_info
                     told = (sess.endpoint, proxy.token, proxy.url)
-                    sess.token, sess.url, sess.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
+                    account.follow(sess, proxy)
                     if told != stored:
                         state.store.add(sess)
                         stored = told
@@ -3054,11 +2745,9 @@ def cmd_gateway() -> dict:
     """Where Colab's own port proxy has the running instance's server, and the pass for it, good
     for about an hour: what Colab's web page and VS Code extension reach a runtime's ports with.
     The answer holds the pass. It is for the console, not for a log."""
-    from urllib.parse import urljoin
-
-    from colab_cli.client import RuntimeProxyInfo
-
     try:
+        if not _has_valid_token():
+            return {"ok": False, "error": "还没有登录 Google 账号。"}
         sessions, assignments, synced = _safe_sync_sessions(with_status=True)
         if not synced:
             return {"ok": False, "error": "现在查不到 Colab 实例。"}
@@ -3066,16 +2755,12 @@ def cmd_gateway() -> dict:
             return {"ok": False, "error": "没有实例。先唤醒并加载模型。"}
         live = _live_sessions(sessions, {a.endpoint for a in assignments})
         endpoint = live[0].endpoint if live else assignments[0].endpoint
-        client = state.client
-        found = client._issue_request(
-            urljoin(client.colab_domain, "/tun/m/runtime-proxy-token"),
-            params={"endpoint": endpoint, "port": str(SERVER_PORT)}, headers={"X-Colab-Tunnel": "Google"},
-            schema=RuntimeProxyInfo)
+        way = account.way_to(state.client, endpoint, SERVER_PORT)
     except AuthUnavailableError:
         return {"ok": False, "error": "现在连不上 Google 账号。"}
     except Exception as e:
         return {"ok": False, "error": _reason(e)}
-    return {"ok": True, "url": found.url, "pass": found.token, "expires_in": found.token_expires_in_seconds}
+    return {"ok": True, "url": way.url, "pass": way.token, "expires_in": round(way.expires - time.time())}
 
 
 def main(argv=None):

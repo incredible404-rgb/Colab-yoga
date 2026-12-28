@@ -152,10 +152,17 @@ class GatewayTests(Case):
             return schema.model_validate({"token": "pass", "tokenExpiresInSeconds": 3600, "url": "https://7860-vm2.colab.dev"})
         client = types.SimpleNamespace(colab_domain="https://colab.example", _issue_request=request)
         self.patch(cb, "state", types.SimpleNamespace(client=client))
+        self.patch(cb, "_has_valid_token", lambda: self.signed_in)
+        self.signed_in = True
         machines = [types.SimpleNamespace(endpoint=e) for e in ("vm1", "vm2")]
         named = {n: types.SimpleNamespace(name=n, endpoint=e) for n, e in (("another", "vm1"), ("easycolab", "vm2"))}
         self.sync = (named, machines, True)
         self.patch(cb, "_safe_sync_sessions", lambda with_status=False: self.sync)
+
+    def test_signed_out_is_said_and_nobody_is_asked(self) -> None:
+        self.signed_in = False
+        self.assertIn("没有登录", self.cli("gateway")["error"])
+        self.assertEqual(self.calls, [])
 
     def test_the_way_to_our_machine(self) -> None:
         self.assertEqual(self.cli("gateway"), {"ok": True, "url": "https://7860-vm2.colab.dev", "pass": "pass", "expires_in": 3600})
