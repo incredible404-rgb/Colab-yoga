@@ -73,9 +73,7 @@ func main() {
 	writeInstallAnchor(app.paths) // only the real start: tests build Paths of their own
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		if slices.Contains(args, hotswapFlag) {
-			app.writeHotswap()
-			app.localApart.Store(false) // the next console takes the local address over as it is
-			app.leave()
+			app.handoff()
 			return
 		}
 		if slices.Contains(args, backgroundFlag) { // the keeper has a reminder, and here is who shows it
@@ -88,9 +86,10 @@ func main() {
 	// Registering a listener keeps the app running in the tray when the window closes.
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.WhenReady(func() {
+		app.joinGrab(readGrab(app.paths.Grab))
 		app.openLocalAddress()
 		app.makeTray()
-		if !slices.Contains(os.Args, backgroundFlag) {
+		if !app.startHidden && !slices.Contains(os.Args, backgroundFlag) {
 			app.showWindow()
 		}
 		go app.run()

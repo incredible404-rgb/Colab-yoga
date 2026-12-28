@@ -13,13 +13,22 @@ import (
 )
 
 func (a *App) dashboard() {
-	a.pageHeader("仪表盘", a.dashboardSubtitle)
+	const basis, gap = 420, 20
+	// Read the usable width, including changes when the log drawer opens.
+	header := ui.Column()
+	size := header.Size()
+	header.Children(func() {
+		a.pageHeader("仪表盘", func() string {
+			w := size.Get().Width
+			return a.dashboardSubtitle(w > 0 && w < 2*basis+gap)
+		})
+	})
 	a.reminderBar()
 	// Two cards side by side, wrapping under each other when the window is narrow. The
 	// model card comes first: a wake and a model load show their progress in it, and in a
 	// small window the second card is below the fold.
-	half := s.Of(s.Basis(420), s.Grow(1), s.Shrink(1), s.MinWidth(340))
-	ui.Row().Style(s.Wrap(true), s.Gap(20), s.Align(s.Stretch)).Children(func() {
+	half := s.Of(s.Basis(basis), s.Grow(1), s.Shrink(1), s.MinWidth(340))
+	ui.Row().Style(s.Wrap(true), s.Gap(gap), s.Align(s.Stretch)).Children(func() {
 		a.modelCard().Style(half)
 		a.billCard().Style(half)
 	})
@@ -29,15 +38,34 @@ func (a *App) dashboard() {
 // reporting: a server is connected and has said how it is.
 func (a *App) reporting() bool { return a.connected && a.status != nil }
 
-func (a *App) dashboardSubtitle() string {
-	st := a.status
-	if a.connected && st != nil && st.Uptime > 0 {
+func (a *App) uptimeKnown() bool { return a.reporting() && a.status.Uptime > 0 }
+
+func (a *App) canEstimateSpend() bool {
+	return a.uptimeKnown() && !a.billingUnconfirmed() && !a.unpriced()
+}
+
+func (a *App) dashboardSubtitle(stacked bool) string {
+	line := ""
+	if a.uptimeKnown() {
 		now := a.now()
 		up := a.uptimeAt(now)
 		since := now.Add(-time.Duration(up * float64(time.Second))).Format("15:04")
-		return fmt.Sprintf("这台 GPU %s 分配给你，已运行 %s。", since, hms(up))
+		if !stacked {
+			return fmt.Sprintf("这台 GPU %s 分配给你，已运行 %s。", since, hms(up))
+		}
+		line = fmt.Sprintf("%s 分配 · 已运行 %s · ", since, hms(up))
 	}
-	return ""
+	if !stacked || !a.connected && a.acct.Active == 0 {
+		return ""
+	}
+	if a.billingUnconfirmed() {
+		return line + "计费待确认"
+	}
+	line += "扣费速率 " + a.rateReading().value
+	if a.ledgerLive(a.now()) || a.canEstimateSpend() {
+		line += " · 本次已花 " + a.spentReading().value
+	}
+	return line
 }
 
 // ─── Bill ─────────────────────────────────────────────────────────────────────
@@ -126,6 +154,12 @@ func agoText(d time.Duration) string {
 func (a *App) billCard() ui.Element {
 	return card(2, "算力账单", "余额与扣费以 Colab 官方账本的实际扣减为准", func() {
 		a.pill(func() (string, s.Color) {
+			if a.billingUnconfirmed() {
+				if !a.acct.LoggedIn && a.acct.Known && a.acct.Active == 0 {
+					return "未登录", pal.Muted
+				}
+				return "计费待确认", pal.Warning
+			}
 			if burn, _, _ := a.burnRate(a.now()); (a.connected || a.acct.Active > 0) && burn > 0 || a.unpriced() {
 				return "计费中", pal.Billing
 			}
@@ -136,7 +170,7 @@ func (a *App) billCard() ui.Element {
 		ui.Row().Style(s.Wrap(true), s.GapX(36), s.GapY(14), s.Align(s.Start)).Children(func() {
 			a.metric("扣费速率", 20, a.rateReading)
 			a.clock("本次运行", 20, func() reading {
-				if !a.reporting() {
+				if !a.uptimeKnown() {
 					return reading{value: "—", col: pal.Text3}
 				}
 				return reading{value: hms(a.uptimeAt(a.now())), col: pal.Text, tip: "从这台 GPU 分配给你（开始计费）算起"}
@@ -198,6 +232,12 @@ func (a *App) unpriced() bool {
 
 func (a *App) rateReading() reading {
 	burn, measured, steps := a.burnRate(a.now())
+	if a.billingUnconfirmed() {
+		if burn > 0 {
+			return reading{value: fmt.Sprintf("%.2f CU/h", burn), col: pal.Warning, sub: "上次读取"}
+		}
+		return reading{value: "—", col: pal.Text3}
+	}
 	r := reading{value: fmt.Sprintf("%.2f CU/h", burn), col: pal.Text,
 		tip: "Colab 官方报价。账本结算满 3 次（开机约 20 分钟）后改用余额实际扣减算出的速率"}
 	switch {
@@ -229,7 +269,7 @@ func (a *App) spentReading() reading {
 	case live:
 		return reading{value: fmt.Sprintf("≥ %.2f CU", led.Spent()), sub: "自 " + led.Session.StartAt.Format("15:04") + " 起实扣" + pending, col: pal.Text,
 			tip: "没记录到开机前的余额，只算从这之后官方账本的实际扣减；「待结算」是还没扣的估计"}
-	case a.reporting():
+	case a.canEstimateSpend():
 		return reading{value: fmt.Sprintf("≈ %.1f CU", a.uptimeAt(now)/3600*a.officialRate()), sub: "估算", col: pal.Text,
 			tip: "运行时长 × 官方报价。后台保活记下账本后改为实扣"}
 	}
@@ -331,10 +371,10 @@ func (a *App) modelHeadline() headline {
 	case a.modelIs(modelStuck) && a.switching == "":
 		h.text, h.hint = "模型没有反应", "进程还在，但 30 秒没有应答。可以重新加载它，或换一个。"
 	case a.loadingModel():
-		h.text, h.col, h.hint = "正在装载模型", pal.Text, "" // a load some other client began names no model
-		if a.switching != "" {
-			h.text = "正在装载 " + a.modelName(a.switching)
-			if !a.switchAt.IsZero() {
+		h.text, h.col, h.hint = "正在装载模型", pal.Text, ""
+		if target := a.loadingID(); target != "" {
+			h.text = "正在装载 " + a.modelName(target)
+			if target == a.switching && !a.switchAt.IsZero() {
 				h.timer = mmss(a.now().Sub(a.switchAt).Seconds())
 			}
 		}
@@ -348,6 +388,8 @@ func (a *App) modelHeadline() headline {
 		h.text, h.hint = "实例已就绪，还没有模型", "清单是空的。点左栏的「管理」添加，或把移除过的放回来。"
 	case a.connected:
 		h.text, h.hint = "实例已就绪，还没有模型", "点顶栏的「加载模型」，默认选中上次用的那个，再点一次就开始。"
+	case a.account.failures > 0 && a.billingUnconfirmed():
+		h.text, h.hint = "暂时读不到实例状态", "之前的机器可能仍在计费。检查网络后，点左下角账号刷新。"
 	case a.acct.Active > 0:
 		h.text, h.hint = "实例在计费，服务端没连上", "正在自动找回服务地址；找不回就点顶栏的「重新部署」，会复用这台机器。"
 	}
@@ -494,6 +536,9 @@ func (a *App) servedRows() {
 			return nil
 		}
 		f := modelFacts{id: m.ID, chips: append([]string(nil), m.Tags...)}
+		if engine := m.engineLabel(); engine != "" && !slices.ContainsFunc(m.Tags, func(tag string) bool { return strings.EqualFold(tag, engine) }) {
+			f.chips = append(f.chips, engine)
+		}
 		if m.SizeGB > 0 {
 			f.chips = append(f.chips, fmt.Sprintf("%.1f GB", m.SizeGB))
 		}
@@ -510,6 +555,12 @@ func (a *App) servedRows() {
 	})
 	ui.Show(a.follow(func() bool { return a.loadingModel() && a.status != nil }), func() {
 		message := a.follow(func() string {
+			if a.asking {
+				if a.sending != nil {
+					return "正在同步模型清单…"
+				}
+				return "正在请求加载模型…"
+			}
 			if a.status == nil {
 				return ""
 			}
@@ -517,7 +568,7 @@ func (a *App) servedRows() {
 		})
 		ui.Column().Style(s.Gap(6), liveMotion).Children(func() {
 			a.gauge(func() float64 {
-				if a.status == nil || a.status.TaskProgress <= 0 {
+				if a.asking || a.status == nil || a.status.TaskProgress <= 0 {
 					return -1 // nothing to measure yet: sweep instead of sitting at zero
 				}
 				return a.status.TaskProgress
@@ -780,55 +831,82 @@ func (w wayIn) same(v wayIn) bool {
 	return w.title == v.title && w.value == v.value && w.always == v.always && w.note == v.note && w.state == v.state && label(w.manual) == label(v.manual)
 }
 
-func (a *App) waysIn() []wayIn {
-	acc := a.access
-	_, _, online := a.servedModel()
-	base := a.webURL()
-	checking := acc.At.IsZero()
-
-	// The page and the API are up or down together.
-	state, note := "idle", ""
-	switch {
-	case base == "" && !a.noRuntime():
-		state, note = "down", a.localErr
-	case checking:
-		note = "检测中…"
-	case acc.Llama.OK:
-		state = "ok"
-	case a.grab != nil:
-		note = "还没有实例。抢到并加载模型后可用。"
-	case a.noRuntime():
-		note = "没有实例。唤醒并加载模型后可用。"
-	case a.waking:
-		note = "正在唤醒，加载模型后可用。"
-	case !a.connected:
-		state, note = "down", "后端没连上，正在自动找回。"
-	case !online:
-		note = "还没有加载模型。"
-	default:
-		state, note = "down", fmt.Sprintf("模型在跑，但从这台电脑连不上（%s）。几秒后会再试。", acc.Llama.Err)
+// A server report names the model. Only a probe of this address can say a
+// client here will reach it. A working tailnet never proves the local API works.
+func (a *App) routeState(base string) (state, note string) {
+	_, alias, online := a.servedModel()
+	local := base == "" || base == a.localURL()
+	probe := a.access.Llama
+	if !local && probe.Base != base {
+		probe = a.access.Tail
 	}
+	switch {
+	case a.releasing:
+		return "idle", "正在释放实例。"
+	case local && a.localErr != "":
+		return "down", a.localErr
+	case a.grab != nil:
+		return "idle", "还没有实例。抢到并加载模型后可用。"
+	case a.loadingModel():
+		return "idle", "正在装载模型，完成后会重新检测。"
+	case a.noRuntime():
+		return "idle", "没有实例。唤醒并加载模型后可用。"
+	case a.waking && !online:
+		return "idle", "正在唤醒，加载模型后可用。"
+	case local && !a.localWorks():
+		return "down", errOldServer.Error()
+	case !a.connected && (local || !online):
+		return "down", "后端没连上，正在自动找回。"
+	case a.modelIs(modelStuck):
+		return "down", "模型没有反应，请重新加载或切换模型。"
+	case !online:
+		return "idle", "还没有加载模型。"
+	case a.access.At.IsZero() || probe.Base != "" && probe.Base != base || !local && probe.Base == "":
+		return "idle", "检测中…"
+	case !probe.OK:
+		return "down", fmt.Sprintf("模型在跑，但这个地址连不上（%s）。稍后会重试。", probe.Err)
+	case alias != "" && alias != probe.Alias:
+		return "warn", "这个地址返回的模型与实例不一致，正在重新检测。"
+	}
+	return "ok", ""
+}
+
+func (a *App) waysIn() []wayIn {
+	base := a.webURL()
+	state, note := a.routeState(base)
 	off := func() string {
 		if state == "ok" {
 			return ""
 		}
-		return "加载模型后可用"
+		return note
 	}
 	show := base
 	if show == "" {
 		show = a.localURL()
 	}
+	var copyOff func() string
+	if show == a.localURL() {
+		copyOff = func() string { return a.localErr }
+	}
 	web := wayIn{title: "网页对话", value: show, state: state, note: note, actions: []action{
-		{"打开", a.openWeb, off}, {"复制地址", func() { a.copy(show, "已复制网页地址") }, nil}}}
+		{"打开", a.openWeb, off}, {"复制地址", func() { a.copy(show, "已复制网页地址") }, copyOff}}}
 	api := wayIn{title: "OpenAI 兼容 API", value: show + "/v1", state: state, actions: []action{
-		{"复制地址", func() { a.copy(show+"/v1", "已复制 API 地址") }, nil}}}
+		{"复制地址", func() { a.copy(show+"/v1", "已复制 API 地址") }, copyOff}}}
 	agents := wayIn{title: "Agent", value: "Claude Code、Codex、OpenCode、Magpie…", state: state,
 		actions: []action{{"接入…", a.openAgents, nil}}}
-	agents.state, agents.note = a.magpieState(state)
+	localState, localNote := a.routeState(a.localURL())
+	agents.state, agents.note = a.magpieState(localState)
+	if base != a.localURL() && localState != "ok" {
+		agents.note = localNote
+	}
 	ways := []wayIn{web, agents, api}
 
 	if ts := a.tsURL.Get(); ts != "" && base != ts {
-		ways = append(ways, wayIn{title: "其他设备", value: ts, state: state, note: "手机或别的电脑登录同一个 Tailscale 后打开。",
+		remote, why := a.routeState(ts)
+		if remote != "down" && remote != "warn" {
+			why = "手机或别的电脑登录同一个 Tailscale 后打开。"
+		}
+		ways = append(ways, wayIn{title: "其他设备", value: ts, state: remote, note: why,
 			actions: []action{{"复制地址", func() { a.copy(ts, "已复制 Tailscale 地址") }, nil}}, always: true})
 	}
 	if a.mcpShown() {
@@ -912,7 +990,12 @@ func (a *App) wayRow(first wayIn, w func() wayIn) {
 			value := func() string { return w().value }
 			words(value, 12, pal.Text3, s.Font(fontMono), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(value)
 			for j, act := range first.actions {
-				a.button(act.label, button{off: act.off, do: func() { w().actions[j].run() }}, small)
+				a.button(act.label, button{off: func() string {
+					if off := w().actions[j].off; off != nil {
+						return off()
+					}
+					return ""
+				}, do: func() { w().actions[j].run() }}, small)
 			}
 			ui.DynamicOn(func() manualStart {
 				if m := w().manual; m != nil {

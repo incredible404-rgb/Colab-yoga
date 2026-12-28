@@ -86,7 +86,7 @@ func (a *App) wakeTitle() string {
 	if a.redeploying {
 		return "正在重新部署后端"
 	}
-	return "正在唤醒 " + a.gpu
+	return "正在唤醒 " + a.wakeGPU
 }
 
 // wakeElapsed is how long the wake in flight has run.

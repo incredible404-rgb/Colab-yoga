@@ -213,10 +213,10 @@ func (a *App) finishList(m map[string]any, err error) {
 // cannotRemove says why m has to stay on the list for now, or "".
 func (a *App) cannotRemove(m Model) string {
 	switch {
-	case a.running(m), a.switching == m.ID:
-		return "它正在 G4 上，先卸载或切换到别的模型"
-	case a.switching == "" && a.loadingModel(): // asked for elsewhere, or before a restart: which one is not known
-		return "G4 正在装载模型，装好再移除"
+	case a.running(m), a.loadingID() == m.ID:
+		return "它正在实例上，先卸载或切换到别的模型"
+	case a.loadingID() == "" && a.loadingModel():
+		return "正在装载模型，装好再移除"
 	case !m.Added && a.add.refuses != "":
 		return a.add.refuses
 	case a.add.busy != "":
@@ -284,11 +284,11 @@ func (a *App) finishRestore(m map[string]any, err error) {
 // listDiffers reports whether the running instance loads from another list than this PC's. A
 // server from before 0.8 does not say which it has: then what counts is a change seen here.
 func (a *App) listDiffers() bool {
-	if !a.connected || a.status == nil || a.waking || a.catalogSHA == "" {
+	if !a.connected || a.status == nil || a.waking || a.releasing || a.catalogSHA == "" || a.catalogErr != "" {
 		return false
 	}
 	if a.status.RunnersSHA == "" {
-		return a.listChanged && a.sentSHA != a.catalogSHA
+		return a.status.ServerVersion != "" && !newerThan("0.8.0", a.status.ServerVersion) || a.listChanged && a.sentSHA != a.catalogSHA
 	}
 	return a.status.RunnersSHA != a.catalogSHA
 }
@@ -301,34 +301,59 @@ func (a *App) listBehind() bool { return a.listDiffers() && a.sentSHA != a.catal
 // syncList sends the list in the background when the instance is behind, at most once a
 // minute while that fails.
 func (a *App) syncList() {
-	if !a.listBehind() || a.now().Sub(a.pushedAt) < pushRetry {
+	if !a.listBehind() || a.asking || a.now().Sub(a.pushedAt) < pushRetry {
 		return
 	}
-	a.pushedAt = a.now()
-	a.once("push", a.pushList)
+	a.pushList()
 }
 
-// pushList runs off the main thread.
-func (a *App) pushList() {
-	var sha string
-	a.onMain(func() { sha = a.catalogSHA })
-	m, err := a.bridge.RunJSON(pushTimeout, "push_runners")
-	a.apply(func() { a.finishPush(sha, m, err) })
+type catalogPush struct {
+	sha  string
+	done chan struct{}
+	err  error
 }
 
-func (a *App) finishPush(sha string, m map[string]any, err error) {
-	if ok, _ := m["ok"].(bool); err != nil || !ok {
-		why := str(m, "error", "")
-		if err != nil {
-			why = shortErr(err)
+// A click during an automatic upload waits for its result. Two concurrent uploads
+// could arrive in reverse order and roll the instance back to the previous list.
+func (a *App) pushList() *catalogPush {
+	if a.sending != nil || a.disableBackground {
+		return a.sending
+	}
+	p := &catalogPush{sha: a.catalogSHA, done: make(chan struct{})}
+	a.sending, a.pushedAt = p, a.now()
+	url := a.serverURL
+	go func() {
+		defer close(p.done)
+		m, err := a.bridge.RunJSON(pushTimeout, "push_runners")
+		a.apply(func() {
+			a.sending = nil
+			if url != a.serverURL || p.sha != a.catalogSHA || a.catalogErr != "" {
+				p.err = fmt.Errorf("实例或清单已变化，请重试")
+				a.pushedAt = time.Time{}
+				return
+			}
+			p.err = a.finishPush(p.sha, m, err)
+		})
+	}()
+	return p
+}
+
+func (a *App) finishPush(sha string, m map[string]any, err error) error {
+	if err == nil {
+		switch {
+		case m["ok"] != true || str(m, "state", "") != "sent":
+			err = fmt.Errorf("%s", str(m, "error", "未找到可同步的实例，请重新连接"))
+		case str(m, "runners_sha", sha) != sha:
+			err = fmt.Errorf("上传期间模型清单发生变化，请重试")
 		}
-		a.logf("新的模型清单没传到 G4，一分钟后再试：%s", why)
-		return
 	}
-	if str(m, "state", "") == "sent" {
-		a.sentSHA = sha
-		a.logf("已把新的模型清单传到 G4")
+	if err != nil {
+		a.logf("模型清单未同步，一分钟后重试：%s", shortErr(err))
+		return err
 	}
+	a.sentSHA, a.pushedAt = sha, time.Time{}
+	a.logf("已将模型清单同步到实例")
+	return nil
 }
 
 // ─── The dialog ──────────────────────────────────────────────────────────────

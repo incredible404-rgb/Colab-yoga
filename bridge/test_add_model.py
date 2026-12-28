@@ -133,6 +133,11 @@ class PushRunnersTests(Case):
         self.patch(cb, "ContentsClient", fail)
         self.assertIn("OSError", self.cli("push_runners")["error"])
 
+    def test_a_partial_export_never_replaces_the_vms_list(self) -> None:
+        self.runners.write_text('{"m": {}, "next":', encoding="utf-8")
+        self.assertFalse(self.cli("push_runners")["ok"])
+        self.assertEqual(self.uploads, [])
+
 
 
 class GatewayTests(Case):

@@ -28,7 +28,7 @@ You need a Google account and paid Colab compute units (Colab Pro, Pro+, or [bou
 2. **Wake**: click **唤醒 G4** (wake). Above it stands about what it costs an hour and how long the balance lasts. Billing starts once there is a machine, ready within a minute or two.
 3. **Load a model**: click **加载** (load) on one in the left rail. Downloading and loading take some minutes; then open the web chat.
 
-For agents, click **接入…** on the dashboard; see [Agents](#agents). Click **释放** (release) when done. Forgotten, it releases itself after 30 minutes without use.
+You can [connect an agent](#agents) before renting a GPU. When done, check that every notebook on the account can stop before clicking **释放** (Release). The default idle limit is 30 minutes. Change it under **连接 → 留多久**.
 
 **Adding other models**: click **管理** (Manage) beside the model list and paste a Hugging Face link. It lists every version in the repository, says whether the G4 holds it and with how long a context, and recommends one; for a link to original weights it offers GGUF versions others have made. The model shows up in the list at once, and a running G4 gets the new list without being woken again. This only registers the model; the download happens on load.
 
@@ -83,7 +83,7 @@ That one command:
 - installs the dependencies into `site-packages/` from [bridge/requirements.txt](bridge/requirements.txt): pinned versions, every wheel hash-checked, binary wheels only, targeting CPython 3.12 (`win_amd64` or `macosx_arm64`);
 - places `bridge/` and `server/`, creates shortcuts (Start menu + desktop `.lnk` on Windows, `~/Applications/Colab-yoga.app` symlink on macOS), and smoke-tests the bridge with the bundled runtime.
 
-Running it again is an upgrade: unchanged dependencies are skipped, an unchanged `bridge/` leaves the live keeper running, and a running console hands off its live UI state via `--hotswap` before restarting. When only `console/` changed, pass `--console-only` for a ~2–3 s binary hot-swap without touching Python tests, shortcuts, or the live keeper. Add `--dry-run` to see what it would do, or `--root <dir>` to try it elsewhere.
+Run the installer again to upgrade. For UI changes only, use `--console-only` to replace the console while the workers continue. Updates to the runtime, dependencies or backend scripts need an idle backend. Let any grab, deployment or keeper finish first. If the console still has a pending action such as a stop or release, the installer asks you to retry. Use `--dry-run` to preview or `--root <dir>` to try a separate install.
 
 ### Build the portable package yourself
 
@@ -98,7 +98,7 @@ It stages the package the same way an install does, in a temporary directory, zi
 
 ## Agents
 
-On Windows a background process of its own serves the address: while a machine runs, closing, restarting or updating Colab-yoga cuts no conversation. On macOS Colab-yoga has to be running. The dashboard's **接入…** has a button for all of this.
+Open **接入…** on the dashboard. Using a model on this computer requires neither Magpie nor Tailscale. On Windows, the separate local process can finish a chat while the console restarts. On macOS, or if the window is serving the address itself, keep the app in the tray. **Managing the machine over MCP requires the tray on both platforms.** Switching or unloading a model or releasing the machine interrupts a chat.
 
 **Using the cloud's model**
 
@@ -113,14 +113,17 @@ On Windows a background process of its own serves the address: while a machine r
 - **OpenCode**: copy the config and merge it into `opencode.json`.
 - **[Magpie](https://github.com/yetone/magpie)**: shown when installed. **添加** (add) installs and signs in the bundled native dynamic provider plugin [plugins/magpie-colab-yoga](plugins/magpie-colab-yoga/) (`magpie plugin add ... && magpie plugin login colab-yoga 1`). Magpie probes the live server itself, exposing only the single currently loaded model (with context, output, vision, reasoning, and engine-aware protocols from `colab_kernel_runners.json`) and 0 models when idle or offline — without ever mutating `providers.json`. **移除** removes it cleanly. Standalone `colab-gpu-llm-service` / Tailscale users can install the same plugin and pick the custom endpoint method.
 
-**Letting an agent manage the machine**: `http://127.0.0.1:3427/mcp` is an MCP server (Streamable HTTP) that reads balance and state, lists and loads models, and changes the idle time. The buttons for Claude Code and Codex run:
+**Let an agent manage the machine.** Click **重新检测** (Check again) in **接入…**. Once the local MCP responds you can list models even before signing in to Google. Click **添加** for Claude Code or Codex. The console leaves a same-name entry alone if the address differs or the configuration cannot be read. To configure a client manually, run its command below.
 
 ```bash
 claude mcp add --scope user --transport http colab-yoga http://127.0.0.1:3427/mcp
 codex mcp add colab-yoga --url http://127.0.0.1:3427/mcp
+opencode mcp add colab-yoga --url http://127.0.0.1:3427/mcp
 ```
 
-Waking costs money and releasing ends conversations, so agents may do neither until you turn on **允许 agent 唤醒和释放**. Each time they do, a notification says so.
+For other MCP clients, select Streamable HTTP and enter `http://127.0.0.1:3427/mcp` with no token. Reopen the client and ask it to “Call only Colab-yoga's `status` and `list_models`. Tell me whether the account is being billed and which models are available.” Neither call requests a GPU. To use a model for inference, configure its address separately as shown above.
+
+Only the user can turn on **允许 agent 唤醒和释放** to let MCP clients wake or release. Billing starts on assignment. **Release stops every Colab runtime on the account**, including other notebooks in the browser. With the switch off, local clients can still load models and change the idle timer.
 
 An agent that works without the window can use the skill [skills/colab-yoga/SKILL.md](skills/colab-yoga/SKILL.md): copy the folder into its skills directory (such as `~/.claude/skills/`). The package has a copy too.
 
@@ -144,13 +147,20 @@ It needs Node.js, Pi and the Tailscale setup above. Choose the folder and start 
 - Closing the window hides it to the system tray without affecting the GPU. The tray tooltip and the first line of its right-click menu say whether a GPU bills and when it will be released; the menu sets the idle time to 15, 30 or 60 minutes, opens web chat, extends time, releases the GPU (opens a confirmation prompt first), and quits.
 - First-time setup: until a Google account is bound, the window is a sign-in page and nothing else. **Sign in with Google** opens your browser; after authorizing, paste the authorization code back. **Continue without signing in** opens the console anyway: the interface and the log work, while waking and the balance need an account. Once signed in, the account sits at the foot of the left rail, where its menu switches accounts, refreshes the balance, or signs out. The token is shared with colab-gpu-llm-service (the colab CLI's entry in the OS keyring: Windows Credential Manager / macOS Keychain; a `~/.config/colab-cli/token.json` from an older version is moved in and deleted), so if an account is already bound there is nothing to bind; authorizing the same account again leaves the running sessions alone.
 - The steps of a session are in the top bar, left to right: **Wake G4** (its arrow picks another GPU) → **Load model** → **Open web chat** → **Keep alive** → **Release**. Only the next step is a filled button; a step that is done stays in place, dimmed and ticked; a button that cannot be used now is gray and says why under the pointer. The first click on **Load model** opens the library with the model loaded last time chosen, and a second click on the same button loads it; choose another in the list first to load that one instead. A wake and a model load show their progress stage by stage in the dashboard's **Current model** card; a failed wake stops at the stage that failed and says why. A keep-alive or an unload that failed stays on its card with the reason until it is over.
-- **Grabbing a machine**: when Colab has no free G4, choose **一直抢 G4** (keep grabbing) in the wake button's arrow menu, on the card of a failed wake, or on the **Connection** page. Colab holds a request it cannot fill for about 30 seconds before refusing it, so the next request follows at once and no gap is left. A machine that comes is deployed to and **starts billing** right away, with a system notification. A background process of its own does the grabbing: closing the window, restarting or updating Colab-yoga does not interrupt it, the progress is there when you open it again, and Colab-yoga opens by itself to tell you when a machine comes. **停止抢** (stop) ends it; quitting from the tray asks whether it should go on. It gives up after 6 hours. It never releases an instance you hold to change its type. An account that never used Colab in a browser must accept the terms once at colab.research.google.com, or every request is refused.
+- **Background requests.** Wake, redeploy and grab run in a separate process. Closing the window or restarting the console preserves progress. When no GPU is free, choose **一直抢** to keep trying for up to six hours. The console notifies you when you get a machine and billing starts. **停止抢** waits for the current request to return and tries to give back a last-minute assignment. Quitting from the tray asks whether to keep trying. New accounts must first accept the terms on [Colab](https://colab.research.google.com/).
 - **Load right after waking** (Connection → 服务就绪后): with **加载上次的模型** (load the last model) a new machine starts downloading the model used last as soon as it is yours, without waiting for its address and two clicks; that saves most when a machine is grabbed while you are away. The default is **等我选模型** (wait for me). It applies to newly allocated machines only. Load a model that needs authorization to download by hand: no Hugging Face token goes with the automatic load.
 - **Where this session went, and past ones**: after 5 minutes the bill card shows how much went into inference, getting ready and loading, and idling, dividing the official charge by a look every 5 seconds at what the machine does. With no instance the same line shows the last session, what it used and why it ended, and **往次** opens the last 10. A "≥" means that a stretch was not seen, or that the last charge is not booked yet (about 7 minutes).
 - **How long the GPU stays is your choice** (Connection → 留多久): released when idle (15, 30 or 60 minutes), kept until a time, or kept until you release it. The choice is for one machine: every new one starts with 30 idle minutes, and what you choose while there is none is used once, by the next. A machine you hold is not released for having no model, no use or a failed cloud service; only your release or Colab itself ends it (usually after about 12 hours, up to about 24 on Pro+).
 - **So that it is not forgotten**, a held machine puts an orange mark on the tray icon, and notifications come at the CU line you set, after 1 hour without use (then less and less often), at 11 and 23 hours, and after 10 minutes without a heartbeat. They **only remind, never release**. Quitting the console asks first while a GPU bills.
 - On Windows a scheduled task, `Colab-yoga keeper`, checks every 5 minutes and restarts a keeper that died; it is removed when no instance is left.
 - Instance keepalive is handled by an independent `keeper` process, so closing or exiting the console does not interrupt a running GPU; a command-line `bridge wake` also starts the keeper itself once the server is up. The server's full status and control calls (load, unload, idle timer, release) need a random Bearer token that wake delivers and stores in `%LOCALAPPDATA%\Colab-yoga\server_token.json`; the console attaches it automatically. Only `GET /health` exposes minimal public health fields; full `/api/status` and logs require the token. If a local update remains connected to an older cloud server, use **Redeploy** to update the server too; the next wake deploys a matching version automatically. The cloud watchdog counts activity across web chat, Magpie, and MCP as active usage, releasing the instance only after the configured idle timeout (default: 30 minutes), with a system notification 5 minutes before release.
+
+### Troubleshooting
+
+- **Release policy pending (待同步).** The previous timer may still apply on the VM. The keeper retries the saved choice. Wait for the pending message to clear before relying on the new countdown.
+- **The model runs but chat fails.** Check the address under **接入**. If another program uses port 3427, free the port, wait about 20 seconds and click **重新检测**. The local check must see the same model the server reports.
+- **A model is missing or a switch failed.** The console follows new exports even in the tray. A partial file leaves the previous list visible and pauses loads. Export again and select the model. If synchronization fails, the existing model keeps running.
+- **Disconnected or release failed.** Refresh the account at the lower left. Billing may continue while disconnected. The console tries to find the server automatically. If necessary, click **重新部署** to reuse the current machine. Refresh first if the assignment has changed. After release, verify that the account reports zero assignments. Retry if machines remain or check **Manage sessions** in Colab.
 
 ## Components
 

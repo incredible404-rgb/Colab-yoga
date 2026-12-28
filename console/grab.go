@@ -4,15 +4,15 @@ package main
 // it has and then deploys as any wake does. A wake in flight with App.grab set is still asking;
 // once a machine came, grab is nil and the rest is an ordinary wake.
 //
-// It is a process of its own (grab_start), which goes on while the console restarts, is replaced or
-// closed. It writes what it has to say to a file, each line behind its time. The console follows the
-// file, and one that opens, or that finds a grab somebody else started, reads it from the first line.
+// Wakes and grabs share a detached worker. Its timestamped lines let a console that
+// opens halfway through a deployment pick up where the last one left off.
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strconv"
@@ -27,13 +27,14 @@ const grabStopped = "已停止抢机器"
 
 // grabRun is a grab that has no machine yet.
 type grabRun struct {
-	gpu      string
-	tries    int       // requests Colab refused so far
-	reason   string    // why it refused the last one
-	asked    time.Time // when the request in flight set out, or the next will
-	id       string    // of the process, once it runs
-	stopping bool      // asked to stop; the request in flight still has to come back
-	then     func()    // what waits for the grab to be over
+	gpu        string
+	tries      int       // requests Colab refused so far
+	reason     string    // why it refused the last one
+	asked      time.Time // when the request in flight set out, or the next will
+	id         string    // of the process, once it runs
+	stopping   bool      // asked to stop; the request in flight still has to come back
+	quitOnStop bool      // exit only after the request has reached this grab's stop file
+	then       func()    // what waits for the grab to be over
 }
 
 // grabOff says why a grab cannot start now, or "" when it can.
@@ -66,8 +67,22 @@ func (a *App) stopGrab() {
 		return
 	}
 	g.stopping = true
+	a.updateTray()
 	a.logf("正在停止抢 %s…", g.gpu)
 	a.tellGrab(g)
+}
+
+func (a *App) stopGrabAndLeave() {
+	if a.grab == nil { // a machine may have arrived while the question was open
+		a.quit()
+		return
+	}
+	a.grab.quitOnStop = true
+	if a.grab.stopping {
+		a.tellGrab(a.grab)
+	} else {
+		a.stopGrab()
+	}
 }
 
 // tellGrab tells the process of a grab that is to stop, once it is known.
@@ -76,26 +91,46 @@ func (a *App) tellGrab(g *grabRun) {
 		return // told as it starts (startedGrab)
 	}
 	if err := os.WriteFile(beside(a.paths.Grab, ".stop"), []byte(g.id), 0o600); err != nil {
-		a.logf("没能停止抢机器：%v", err)
-		g.stopping = false
+		g.stopping, g.quitOnStop, g.then = false, false, nil
+		a.updateTray()
+		a.notify("没能停止抢机器", "请重试，抢到后仍会计费。"+shortErr(err))
+		return
+	}
+	if g.quitOnStop {
+		a.leave()
 	}
 }
 
 func beside(path, ext string) string { return strings.TrimSuffix(path, ".json") + ext }
 
-// grabFile is what the process of a grab says of itself.
+type wakeKind string
+
+const (
+	repeatedWake wakeKind = "grab"
+	singleWake   wakeKind = "wake"
+	redeployWake wakeKind = "redeploy"
+)
+
+// The file keeps its name so an update can still join an older grab.
 type grabFile struct {
-	ID      string  `json:"id"`
-	PID     int     `json:"pid"`
-	Started float64 `json:"started"`
-	GPU     string  `json:"gpu"`
-	Ended   float64 `json:"ended"`
-	Exit    int     `json:"exit"`
+	ID       string   `json:"id"`
+	Kind     wakeKind `json:"kind"`
+	PID      int      `json:"pid"`
+	Started  float64  `json:"started"`
+	GPU      string   `json:"gpu"`
+	Ended    float64  `json:"ended"`
+	Exit     int      `json:"exit"`
+	stopping bool
 }
 
 func readGrab(path string) (f grabFile) {
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &f)
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &f) != nil {
+		return grabFile{}
+	}
+	if f.Ended == 0 && (f.Kind == repeatedWake || f.Kind == "") {
+		stop, err := os.ReadFile(beside(path, ".stop"))
+		f.stopping = err == nil && string(stop) == f.ID
 	}
 	return f
 }
@@ -109,58 +144,109 @@ func (f grabFile) runs() bool {
 	return began.IsZero() || began.Sub(unixTime(f.Started)).Abs() < 2*time.Minute
 }
 
-// startedGrab starts the process of a grab, or joins the one that runs, and follows it.
-func (a *App) startedGrab(g *grabRun, args []string, on func(time.Time, string)) error {
+func (a *App) startWorker(g *grabRun, args []string) (string, error) {
 	m, err := a.bridge.RunJSON(40*time.Second, args...)
 	if err != nil {
-		return err
+		return "", err
 	}
 	id := str(m, "id", "")
 	if ok, _ := m["ok"].(bool); !ok || id == "" {
-		return errors.New(str(m, "error", "抢机进程没有启动"))
+		return "", errors.New(str(m, "error", "后台任务没有启动"))
 	}
-	a.onMain(func() { g.id = id; a.tellGrab(g) })
-	return followGrab(a.paths.Grab, id, on)
+	a.apply(func() {
+		a.wakeGPU = str(m, "gpu", a.wakeGPU)
+		if g != nil {
+			g.id, g.gpu = id, a.wakeGPU
+			a.tellGrab(g)
+		}
+		a.updateTray()
+	})
+	return id, nil
 }
 
 // joinGrab shows a grab that runs, or that ended since the console was last open.
-func (a *App) joinGrab(f grabFile) {
+func (a *App) joinGrab(f grabFile) bool {
+	if g := a.grab; g != nil && f.stopping && g.id == f.ID && !g.stopping {
+		g.stopping = true
+		a.updateTray()
+		return true
+	}
 	if f.ID == "" || f.ID == a.grabSeen || a.waking || a.disableBackground {
-		return
+		return false
 	}
 	if f.Ended > 0 && a.now().Sub(unixTime(f.Ended)) > time.Hour {
 		a.grabSeen = f.ID // long over: what came of it shows in the account
-		return
+		return false
 	}
 	started := unixTime(f.Started)
-	a.waking, a.redeploying, a.wakeAt, a.wakeStage, a.wakeLine, a.wakeErr = true, false, started, 0, "", ""
-	a.wakeGPU, a.grab = f.GPU, &grabRun{gpu: f.GPU, id: f.ID, asked: started}
-	a.followWake(f.GPU, a.grab, func(on func(time.Time, string)) error { return followGrab(a.paths.Grab, f.ID, on) })
+	switch f.Kind {
+	case "", repeatedWake: // workers before wake_start only grabbed
+		a.grab = &grabRun{gpu: f.GPU, id: f.ID, asked: started, stopping: f.stopping}
+	case singleWake, redeployWake:
+		a.grab = nil
+	default:
+		a.grabSeen = f.ID
+		a.logf("后台任务类型无法识别，请更新管理台")
+		return true
+	}
+	a.waking, a.redeploying, a.wakeAt, a.wakeStage, a.wakeLine, a.wakeErr = true, f.Kind == redeployWake, started, 0, "", ""
+	a.wakeGPU = f.GPU
+	a.followWake(f.ID, nil)
+	return true
 }
 
 // followGrab hands on what a grab has written and goes on to write, to its end.
 func followGrab(path, id string, on func(time.Time, string)) error {
-	read := 0
+	var read int64
 	more := func() {
-		b, err := os.ReadFile(beside(path, ".log"))
-		if err != nil || len(b) <= read {
+		f, err := os.Open(beside(path, ".log"))
+		if err != nil {
 			return
 		}
-		whole := bytes.LastIndexByte(b, '\n') + 1 // the last line may still be on its way
-		for l := range strings.Lines(string(b[read:max(whole, read)])) {
-			at, line, _ := strings.Cut(strings.TrimSpace(l), "\t")
-			if s, err := strconv.ParseFloat(at, 64); err == nil && line != "" {
-				on(unixTime(s), line)
-			}
+		defer f.Close()
+		if _, err := f.Seek(read, io.SeekStart); err != nil {
+			return
 		}
-		read = max(whole, read)
+		b, _ := io.ReadAll(f)
+		whole := bytes.LastIndexByte(b, '\n') + 1 // the last line may still be on its way
+		read += int64(whole)
+		// After hours away the last attempt has the count and next retry.
+		// Delivering thousands of past refusals would tie up the UI thread.
+		var retry string
+		var when time.Time
+		for l := range strings.Lines(string(b[:whole])) {
+			at, line, _ := strings.Cut(strings.TrimSpace(l), "\t")
+			s, err := strconv.ParseFloat(at, 64)
+			if err != nil || line == "" {
+				continue
+			}
+			if strings.HasPrefix(line, "WAKE_GRAB:") {
+				when, retry = unixTime(s), line
+				continue
+			}
+			if retry != "" {
+				on(when, retry)
+				retry = ""
+			}
+			on(unixTime(s), line)
+		}
+		if retry != "" {
+			on(when, retry)
+		}
 	}
 	for {
 		f := readGrab(path) // before the lines: those of an end are there when it is
 		if f.ID != id {
-			return errors.New("另一次抢机器接替了它")
+			return errors.New("后台任务已被替换，正在重新同步")
 		}
 		runs := f.runs()
+		// The process can exit between reading its marker and checking its PID.
+		// Its final marker, written before exit, wins over a dead PID.
+		if f.Ended == 0 && !runs {
+			if last := readGrab(path); last.ID == id && last.Ended > 0 {
+				f = last
+			}
+		}
 		more()
 		switch {
 		case f.Ended > 0 && f.Exit != 0:
@@ -168,7 +254,7 @@ func followGrab(path, id string, on func(time.Time, string)) error {
 		case f.Ended > 0:
 			return nil
 		case !runs:
-			return errors.New("抢机进程中途停了（比如电脑重启过）。要接着抢，再点一次「一直抢」")
+			return errors.New("后台任务中途停了。请先刷新账号，确认是否有实例在计费，再决定重新部署或唤醒。")
 		}
 		time.Sleep(400 * time.Millisecond)
 	}
@@ -195,9 +281,7 @@ func (a *App) noteGrab(at time.Time, line string) {
 // grabbed: Colab gave the machine, and billing began.
 func (a *App) grabbed() {
 	g := a.grab
-	if g.stopping && (a.wakeStage < 2 || g.then != nil) {
-		return // it goes back at once; if deployment began before the stop was heard, it stays
-	}
+	a.askQuitGrab.Set(false)
 	a.grab = nil
 	a.grabs++
 	a.notify("抢到 "+g.gpu+" 了", "已开始计费，正在部署服务端。")
@@ -230,7 +314,7 @@ func (g *grabRun) grabStatus() string {
 	return fmt.Sprintf("%s · %d 次", g.grabTitle(), g.tries)
 }
 
-const grabHint = "抢到就自动部署并开始计费。可以关掉窗口，托盘里会继续抢；退出程序就停。最多抢 6 小时。"
+const grabHint = "抢到就自动部署并开始计费。关窗口或重启管理台会继续抢，退出时可选停止。最多抢 6 小时。"
 
 // grabButton starts a grab of the remembered GPU.
 func (a *App) grabButton(name func() string, attrs ...s.Attr) {
@@ -249,5 +333,5 @@ func (a *App) stopGrabButton(attrs ...s.Attr) {
 			return a.grab.grabLine(a.now())
 		}
 		return ""
-	}, tip: is("停止抢机器。这一刻刚好抢到的也会退回，不会留下计费")}, attrs...)
+	}, tip: is("停止申请，刚分到的机器会尝试退回。已经开始部署的实例请点「释放」。")}, attrs...)
 }

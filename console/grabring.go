@@ -49,7 +49,7 @@ func (a *App) grabRow(won *ui.Signal[bool]) {
 				case a.grab == nil:
 					return "已开始计费。"
 				case a.grab.stopping:
-					return "这一刻刚好抢到的也会退回，不会留下计费。"
+					return "正在确认是否分到机器。退回失败或仍在计费时会提醒你。"
 				}
 				return grabHint
 			}), 12, pal.Text3, s.Pretty(true))

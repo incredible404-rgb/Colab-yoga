@@ -164,6 +164,43 @@ func TestLeavingAsksWhetherTheGrabGoesOn(t *testing.T) {
 	}
 }
 
+func TestQuitDoesNotLoseAStopBeforeTheGrabHasAnID(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		a := fakeApp(t)
+		stateGrabbing(a)
+		a.paths.Grab = filepath.Join(a.paths.ConfigDir, "grab.json")
+		if failed {
+			a.grab.id = "active"
+			a.paths.Grab = filepath.Join(a.paths.ConfigDir, "missing", "grab.json")
+		}
+		tt := show(t, a, 1024, 640)
+		a.quit()
+		tt.Frame()
+		tt.Advance(time.Second)
+		if err := tt.Click("停止抢并退出"); err != nil {
+			t.Fatal(err)
+		}
+		if a.left {
+			t.Errorf("quit before sending the stop: %+v", a.grab)
+		}
+		if failed {
+			if a.grab.stopping || a.notice == "" {
+				t.Error("an unwritable stop must be visible and retryable")
+			}
+			continue
+		}
+		a.quit()
+		if a.left {
+			t.Error("a second quit lost the pending stop")
+		}
+		a.grab.id = "just-started"
+		a.tellGrab(a.grab)
+		if b, err := os.ReadFile(beside(a.paths.Grab, ".stop")); err != nil || string(b) != a.grab.id || !a.left {
+			t.Errorf("the stop must be on disk before leaving: %q, %v, left=%t", b, err, a.left)
+		}
+	}
+}
+
 func TestReleaseAndAccountChangesWaitForTheGrabToEnd(t *testing.T) {
 	for name, do := range map[string]func(a *App){"release": (*App).release, "logout": (*App).logout, "another account": (*App).startBinding} {
 		a := fakeApp(t)
@@ -304,6 +341,103 @@ func TestAGrabThatEndedMeanwhileIsTold(t *testing.T) {
 			t.Errorf("%s: server %q, error %q", name, a.serverURL, a.wakeErr)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestJoiningALongGrabReplaysOnlyTheLastRefusal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "grab.json")
+	if err := os.WriteFile(path, []byte(`{"id":"long","ended":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := "1\tWAKE_LOG: start\n" + strings.Repeat("2\tWAKE_GRAB: retry\n", 5000) +
+		"3\tWAKE_GRAB: last\n4\tWAKE_MACHINE: assigned\n5\tWAKE_URL: ok\n6\tpartial"
+	if err := os.WriteFile(beside(path, ".log"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	err := followGrab(path, "long", func(_ time.Time, l string) { seen = append(seen, l) })
+	if err != nil || !slices.Equal(seen, []string{"WAKE_LOG: start", "WAKE_GRAB: last", "WAKE_MACHINE: assigned", "WAKE_URL: ok"}) {
+		t.Errorf("replayed %d lines, error %v", len(seen), err)
+	}
+}
+
+// These fixtures borrow the test process's PID. On a long test run a
+// made-up start time looks like the PID of a different process.
+func testWorkerStart() int64 {
+	if started := pidStarted(os.Getpid()); !started.IsZero() {
+		return started.Unix()
+	}
+	return time.Now().Unix()
+}
+
+func TestStoppedGrabRejoinsAsStoppingEvenBeforeALogLine(t *testing.T) {
+	dir := t.TempDir()
+	a, get, until := serialApp(t, dir, "nobody")
+	f := grabFile{ID: "ours", PID: os.Getpid(), GPU: "T4", Started: float64(testWorkerStart())}
+	write := func() {
+		b, _ := json.Marshal(f)
+		if err := os.WriteFile(a.paths.Grab+".tmp", b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(a.paths.Grab+".tmp", a.paths.Grab); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	if err := os.WriteFile(beside(a.paths.Grab, ".stop"), []byte(f.ID), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	get(func() bool {
+		a.joinGrab(readGrab(a.paths.Grab))
+		s := a.agentStatus()
+		if !strings.Contains(a.trayState().text, "停止") || s.Machine.State != "stopping_grab" || s.settled() || s.Machine.GPU != "T4" {
+			t.Errorf("a restart lost the pending stop: %+v %s", s.Machine, a.trayState().text)
+		}
+		a.grab.stopping = false // the stop arrived from another program while this console was running
+		if !a.joinGrab(readGrab(a.paths.Grab)) || !a.grab.stopping {
+			t.Error("live console missed the stop")
+		}
+		return true
+	})
+	if err := os.WriteFile(beside(a.paths.Grab, ".log"), []byte(fmt.Sprintf("%d\tWAKE_ERROR: 已停止抢机器\n", time.Now().Unix())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.Ended, f.Exit = float64(time.Now().Unix()), 1
+	write()
+	until("stopped", func() bool { return !a.waking && !a.account.busy })
+	if a.wakeErr != "" || a.notice != "" {
+		t.Errorf("stopped as requested: %q %q", a.wakeErr, a.notice)
+	}
+}
+
+func TestReopenDuringADeploymentShowsTheSameMachineWithoutOfferingAStop(t *testing.T) {
+	dir := t.TempDir()
+	a, get, until := serialApp(t, dir, "nobody")
+	now := time.Now().Unix()
+	f := filepath.Join(dir, "grab.json")
+	if err := os.WriteFile(f, []byte(fmt.Sprintf(`{"id":"deploy","kind":"redeploy","gpu":"T4","pid":%d,"started":%d}`, os.Getpid(), testWorkerStart())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	get(func() bool {
+		a.joinGrab(readGrab(f))
+		s := a.agentStatus()
+		if a.grab != nil || !a.redeploying || a.wakeTitle() != "正在重新部署后端" || s.Machine.State != "waking" || s.Machine.GPU != "T4" {
+			t.Errorf("the console mistook a deployment for a new request: %s, %+v", a.wakeTitle(), s.Machine)
+		}
+		return true
+	})
+	if err := os.WriteFile(beside(f, ".log"), []byte(fmt.Sprintf("%d\tWAKE_ERROR: offline\n", now)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f+".tmp", []byte(fmt.Sprintf(`{"id":"deploy","kind":"redeploy","gpu":"T4","ended":%d,"exit":1}`, now)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f+".tmp", f); err != nil {
+		t.Fatal(err)
+	}
+	until("the deployment ends", func() bool { return !a.waking && !a.account.busy })
+	if a.grabSeen != "deploy" || a.wakeErr != "offline" {
+		t.Errorf("lost the outcome: %q %q", a.grabSeen, a.wakeErr)
 	}
 }
 

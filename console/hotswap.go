@@ -12,11 +12,26 @@ const (
 	hotswapMaxAge = 2 * time.Minute
 )
 
+// A detached worker or an accepted model load can be followed by the new
+// console. An instruction still owned by this one must reach its destination.
+func (a *App) handoff() {
+	g := a.grab
+	if a.releasing || a.asking || a.keepBusy || a.authBusy || a.binding || a.agents.busy != "" || a.add.busy != "" ||
+		g != nil && (g.then != nil || g.stopping && g.id == "") {
+		a.logf("正在处理操作，暂缓更新管理台。请完成后重试。")
+		return
+	}
+	a.writeHotswap()
+	a.localApart.Store(false) // the next console takes the local address over as it is
+	a.leave()
+}
+
 // hotswapState is a one-shot display snapshot handed from a retiring console binary to its
 // replacement during a local upgrade so frame 1 already shows the live GPU and balance.
 // It carries no tokens, keys, runner scripts or raw logs.
 type hotswapState struct {
 	SavedAt    time.Time `json:"saved_at"`
+	Background bool      `json:"background,omitempty"`
 	Page       string    `json:"page,omitempty"`
 	LogsOpen   bool      `json:"logs_open,omitempty"`
 	HiddenOpen bool      `json:"hidden_open,omitempty"`
@@ -37,6 +52,7 @@ func (a *App) writeHotswap() {
 	}
 	snap := hotswapState{
 		SavedAt:    a.now(),
+		Background: a.win == nil,
 		Page:       a.page,
 		LogsOpen:   a.logsOpen,
 		HiddenOpen: a.hiddenOpen,
@@ -85,6 +101,7 @@ func (a *App) loadHotswap() {
 	if age < -5*time.Second || age > hotswapMaxAge {
 		return
 	}
+	a.startHidden = snap.Background
 	if snap.Page == "dashboard" || snap.Page == "connection" || snap.Page == "look" {
 		a.page = snap.Page
 	}

@@ -85,9 +85,12 @@ move the exe out of it.
 
 - Settings and state are kept in %LOCALAPPDATA%\\Colab-yoga (not in this folder).
 - First time: the window opens on a sign-in page; sign in with your Google account there.
-- The model list comes along. After waking a GPU, load a model and open the web chat, or point an
-  agent at http://127.0.0.1:3427/v1 (the dashboard's Connect button has it ready, including one-click
-  setup of the bundled Magpie dynamic provider plugin in plugins\\magpie-colab-yoga\\).
+- Test before renting a GPU. Connect an agent to http://127.0.0.1:3427/mcp (Streamable HTTP),
+  keep the app in the tray, and ask it to list models. Magpie and Tailscale are optional;
+  Connect also sets up the bundled Magpie plugin in plugins\\magpie-colab-yoga\\.
+- Billing starts when you get a machine. Load a model, then open chat or use
+  http://127.0.0.1:3427/v1 with model colab and a placeholder key. Release stops all
+  runtimes on the account. Check for zero assignments afterwards.
 - For an AI agent (Claude Code, Codex, ...): copy skills\\colab-yoga\\ (the whole folder) into
   the agent's skills directory, e.g. ~/.claude/skills/ or ~/.agents/skills/. It tells the
   agent how to bind, wake, check and release, and references\\api.md has the server API.
@@ -100,9 +103,11 @@ Colab-yoga {version} · MyGo（Windows x64，免安装）
 
 - 设置和状态保存在 %LOCALAPPDATA%\\Colab-yoga，不在这个文件夹里。
 - 第一次使用：窗口打开就是登录页，在那里用 Google 账号登录。
-- 模型清单已经带好：唤醒 GPU、加载一个模型，就能打开网页对话，或把 agent 接到
-  http://127.0.0.1:3427/v1（仪表盘的「接入…」里有现成的配置，并支持一键安装自带的 Magpie 原生动态插件
-  plugins\\magpie-colab-yoga\\）。
+- 不开 GPU 也能验证接入。保留托盘，按仪表盘「接入…」把 agent 接到
+  http://127.0.0.1:3427/mcp（Streamable HTTP），让它列出模型。无需 Magpie 或 Tailscale；
+  装了 Magpie 的话，「接入…」也能一键装上自带的动态插件 plugins\\magpie-colab-yoga\\。
+- 分到机器就计费。加载模型后打开网页对话，或用 http://127.0.0.1:3427/v1，
+  模型名填 colab，密钥填占位值。释放会停掉账号下所有实例，完成后请核对实例数为零。
 - 给 AI agent（Claude Code、Codex 等）用：把 skills\\colab-yoga\\ 整个文件夹复制到 agent 的
   技能目录（如 ~/.claude/skills/ 或 ~/.agents/skills/）。技能讲清绑定、唤醒、查看、释放怎么做，
   references\\api.md 是服务端接口说明。
@@ -124,9 +129,12 @@ Colab-yoga.app out of this folder on its own.
   on this unpacked folder, then open Colab-yoga.app again.
 - Settings and state are kept in ~/Library/Application Support/Colab-yoga (not in this folder).
 - First time: the window opens on a sign-in page; sign in with your Google account there.
-- The model list comes along. After waking a GPU, load a model and open the web chat, or point an
-  agent at http://127.0.0.1:3427/v1 (the dashboard's Connect button has it ready, including one-click
-  setup of the bundled Magpie dynamic provider plugin in plugins/magpie-colab-yoga/).
+- Test before renting a GPU. Connect an agent to http://127.0.0.1:3427/mcp (Streamable HTTP),
+  keep the app in the menu bar, and ask it to list models. Magpie and Tailscale are optional;
+  Connect also sets up the bundled Magpie plugin in plugins/magpie-colab-yoga/.
+- Billing starts when you get a machine. Load a model, then open chat or use
+  http://127.0.0.1:3427/v1 with model colab and a placeholder key. Release stops all
+  runtimes on the account. Check for zero assignments afterwards.
 - For an AI agent (Claude Code, Codex, ...): copy skills/colab-yoga/ (the whole folder) into
   the agent's skills directory, e.g. ~/.claude/skills/ or ~/.agents/skills/.
 - Delete the folder to uninstall; delete ~/Library/Application Support/Colab-yoga to forget settings.
@@ -141,9 +149,11 @@ Colab-yoga {version} · MyGo（macOS Apple Silicon arm64，免安装）
   再双击打开 Colab-yoga.app 即可。
 - 设置和状态保存在 ~/Library/Application Support/Colab-yoga，不在这个文件夹里。
 - 第一次使用：窗口打开就是登录页，在那里用 Google 账号登录。
-- 模型清单已经带好：唤醒 GPU、加载一个模型，就能打开网页对话，或把 agent 接到
-  http://127.0.0.1:3427/v1（仪表盘的「接入…」里有现成的配置，并支持一键安装自带的 Magpie 原生动态插件
-  plugins/magpie-colab-yoga/）。
+- 不开 GPU 也能验证接入。保留菜单栏里的程序，按仪表盘「接入…」把 agent 接到
+  http://127.0.0.1:3427/mcp（Streamable HTTP），让它列出模型。无需 Magpie 或 Tailscale；
+  装了 Magpie 的话，「接入…」也能一键装上自带的动态插件 plugins/magpie-colab-yoga/。
+- 分到机器就计费。加载模型后打开网页对话，或用 http://127.0.0.1:3427/v1，
+  模型名填 colab，密钥填占位值。释放会停掉账号下所有实例，完成后请核对实例数为零。
 - 给 AI agent（Claude Code、Codex 等）用：把 skills/colab-yoga/ 整个文件夹复制到 agent 的
   技能目录（如 ~/.claude/skills/ 或 ~/.agents/skills/）。
 - 卸载：删除这个文件夹；想连设置一起清掉，再删 ~/Library/Application Support/Colab-yoga。

@@ -104,6 +104,7 @@ class WakeReuseTests(unittest.TestCase):
         # Wake stores the control token and starts a keeper: keep both off the real config
         # dir and the real process table.
         self.cfg = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.cfg, ignore_errors=True)
         self.spawned = 0
         patch(cb, "_colab_yoga_config_dir", lambda: str(self.cfg))
 
@@ -169,6 +170,62 @@ class WakeReuseTests(unittest.TestCase):
         self.assertEqual(self.calls["allocate"], 0)
         self.assertEqual(self.calls["unassign"], [])
         self.assertIn("WAKE_ERROR", out)
+
+    def test_discovery_during_an_outage_does_not_report_a_stopped_machine(self) -> None:
+        self.sync_ok = False
+        with self._redirect:
+            cb.cmd_discover_url()
+        answer = json.loads(self._out.getvalue())
+        self.assertFalse(answer["ok"])
+        self.assertNotIn("active_assignments", answer)
+
+    def test_refused_gpu_change_keeps_the_first_machine_and_never_bills_a_second(self) -> None:
+        self.sessions = {"easycolab": self._sess("easycolab", "vm1", acc="A100")}
+        self.assignments = [self._assign("vm1", acc="A100")]
+        keep_policy.save(cb.keep_path(), {"machines": {"vm1": keep_policy.choice("idle", 0)}, "next": None})
+        def refused(endpoint):
+            self.calls["unassign"].append(endpoint)
+            raise OSError("offline")
+        cb.state.client.unassign = refused
+        self.assertIn("WAKE_ERROR", self._wake())
+        self.assertEqual((self.calls["unassign"], self.calls["pruned"], self.calls["allocate"]), (["vm1"], [], 0))
+
+    def test_console_deploy_never_follows_a_changed_assignment(self) -> None:
+        for expected, actual, cloud, local in (
+                ("vm1", "", "", ""), ("vm1", "vm2", "G4", "G4"), ("", "vm2", "G4", "G4"),
+                ("vm1", "vm1", "G4", "A100"), ("vm1", "vm1", "A100", "G4"), ("vm1", "vm1", "L4", "")):
+            with self.subTest(expected=expected, actual=actual, cloud=cloud, local=local):
+                self.assignments = [self._assign(actual, cloud)] if actual else []
+                self.sessions = {"easycolab": self._sess("easycolab", actual, local)} if local else {}
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(cb.main(["wake", "--gpu", "G4", "--expect-endpoint=" + expected]), 1)
+                self.assertIn("WAKE_ERROR", out.getvalue())
+                self.assertEqual((self.calls["allocate"], self.calls["unassign"], self.calls["upload"]), (0, [], 0))
+
+    def test_console_can_repair_the_exact_machine_even_after_losing_the_local_record(self) -> None:
+        self.assignments = [self._assign("vm1")]
+        for saved in (True, False):
+            with self.subTest(saved=saved), self._redirect:
+                self.sessions = {"easycolab": self._sess("easycolab", "vm1")} if saved else {}
+                self.calls["upload"] = 0
+                cb.cmd_wake("G4", expect_endpoint="vm1")
+                self.assertEqual((self.calls["upload"], self.calls["allocate"], self.calls["unassign"]), (1, 0, []))
+
+    def test_second_wake_during_assignment_cannot_start_another_machine(self) -> None:
+        sync = cb.state.sync_sessions
+        results = []
+
+        def overlapping():
+            cb.state.sync_sessions = sync
+            results.append(cb.cmd_wake("G4"))
+            return sync()
+
+        cb.state.sync_sessions = overlapping
+        out = self._wake()
+        self.assertEqual(results, [False])
+        self.assertEqual(self.calls["allocate"], 1, out)
+        self.assertIn("正在唤醒或释放", out)
 
     def test_reclaimed_vm_gets_fresh_allocation_without_release(self) -> None:
         self.sessions = {"easycolab": self._sess("easycolab", "gone")}

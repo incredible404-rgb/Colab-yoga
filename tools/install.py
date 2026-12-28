@@ -32,7 +32,6 @@ import os
 import platform
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tarfile
@@ -1183,19 +1182,10 @@ def verify_bridge(install_dir: Path, local_appdata: Path | None, write_bytecode:
     return "bridge verified OK"
 
 
-def bridge_needs_update(paths: InstallPaths) -> bool:
-    """True when any non-test bridge/*.py differs from what is installed."""
-    src_dir = paths.repo / "bridge"
-    dst_dir = paths.target_install / "bridge"
-    if not src_dir.is_dir():
-        return False
-    for py in src_dir.glob("*.py"):
-        if py.name.startswith("test_"):
-            continue
-        dst = dst_dir / py.name
-        if not dst.is_file():
-            return True
-        if py.stat().st_size != dst.stat().st_size or py.read_bytes() != dst.read_bytes():
+def scripts_changed(paths: InstallPaths, sub: str) -> bool:
+    for py in (paths.repo / sub).glob("*.py"):
+        dst = paths.target_install / sub / py.name
+        if not py.name.startswith("test_") and (not dst.is_file() or py.read_bytes() != dst.read_bytes()):
             return True
     return False
 
@@ -1358,32 +1348,22 @@ foreach ($LnkPath in $LnkPaths) {
 
 
 
-# ─── Step (e): Restart console & keeper ──────────────────────────────────────────
+# ─── Step (e): Hand off the console without stopping its workers ───────────────
 
-def stop_grab(paths: InstallPaths, dry_run: bool):
-    """A grab runs from the files that are about to be replaced. It is asked to stop, not killed: killed
-    right after Colab said yes, it would leave a machine billing."""
-    def runs() -> dict | None:
+def require_idle_backend(paths: InstallPaths) -> None:
+    """Never cancel a pending allocation or kill a keeper to replace the files it runs."""
+    for task in ("grab", "wake", "keeper"):
+        path = paths.target_config / (task + ".json")
         try:
-            st = json.loads((paths.target_config / "grab.json").read_text(encoding="utf-8"))
-            return st if "ended" not in st and _pid_runs(int(st["pid"])) else None
-        except (OSError, ValueError, KeyError):
-            return None
-
-    st = runs()
-    if st is None:
-        return
-    if dry_run:
-        print("[dry-run] grab: would stop")
-        return
-    print("grab: stopping (waits for the request in flight, up to a minute)...")
-    (paths.target_config / "grab.stop").write_text(st["id"], encoding="ascii")
-    for _ in range(140):
-        if runs() is None:
-            print("grab: stopped; start it again in the console")
-            return
-        time.sleep(0.5)
-    raise SystemExit("grab: it does not stop. Try again once it has a machine or is stopped in the console.")
+            st = json.loads(path.read_text(encoding="utf-8"))
+            pid = int(st.get("pid") or 0)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, TypeError, AttributeError) as err:
+            raise SystemExit(f"Cannot check {path}: {err}. Backend left in place.") from err
+        if not st.get("ended") and not st.get("exit_reason") and pid > 0 and _pid_runs(pid):
+            raise SystemExit(f"{task} is running. Backend left in place. Retry after it finishes. "
+                             "For UI-only changes use --console-only.")
 
 
 def _pid_runs(pid: int) -> bool:
@@ -1401,33 +1381,6 @@ def _pid_runs(pid: int) -> bool:
         return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: not ended
     finally:
         ctypes.windll.kernel32.CloseHandle(handle)
-
-
-def stop_keeper(paths: InstallPaths, dry_run: bool):
-    keeper_json = paths.target_config / "keeper.json"
-    if not keeper_json.is_file():
-        return
-    try:
-        st = json.loads(keeper_json.read_text(encoding="utf-8"))
-    except Exception:
-        return
-    pid = int(st.get("pid") or 0)
-    if pid and not st.get("exit_reason"):
-        if dry_run:
-            print(f"[dry-run] keeper: would stop PID {pid}")
-            return
-        if sys.platform == "win32":
-            # Its guard would start it again in the middle of the copy; the next keeper sets a new one.
-            subprocess.run(["schtasks", "/Delete", "/TN", "Colab-yoga keeper", "/F"], capture_output=True)
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
-        else:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        st.update(exit_reason="install_restart", ended=time.time())
-        keeper_json.write_text(json.dumps(st), encoding="utf-8")
-        print(f"keeper: stopped PID {pid} (bridge updated; console will respawn)")
 
 
 def _win32_pids_by_name(exe_names: list[str]) -> list[int] | None:
@@ -1536,9 +1489,8 @@ def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool, trigger
     t0 = time.perf_counter()
     print(f"console: closing running instances (PIDs: {running_pids})...")
 
-    # Ask the running console to flush its one-shot warm UI state, remove its tray icon,
-    # and exit cleanly (~50 ms). Older binaries that do not understand --hotswap fall
-    # through to forced termination right after the short wait.
+    # A pending stop or release can still belong to the first console. It
+    # declines the handoff until that request is safe to leave behind.
     signaler = _hotswap_binary(paths, trigger_exe)
     if signaler is not None:
         try:
@@ -1547,32 +1499,15 @@ def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool, trigger
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=3,
             )
-            if _wait_pids_gone(0.8):
+            if _wait_pids_gone(3.0):
                 print(f"console: handed off cleanly via --hotswap ({(time.perf_counter() - t0) * 1000:.0f} ms)")
                 return True
-        except Exception:
-            pass
+        except (OSError, subprocess.TimeoutExpired) as err:
+            print(f"console: handoff request failed: {err}")
 
-    remaining = get_gui_pids(CONSOLE_EXES)
-    if not remaining:
-        return True
-    if sys.platform == "win32":
-        for pid in remaining:
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, stdin=subprocess.DEVNULL)
-        _wait_pids_gone(5.0)
-    else:
-        for pid in remaining:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        if not _wait_pids_gone(1.5):
-            for pid in get_gui_pids(CONSOLE_EXES):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-            _wait_pids_gone(3.0)
+    if get_gui_pids(CONSOLE_EXES):
+        raise SystemExit("Console handoff did not finish. Let pending actions complete and retry. "
+                         "For an older console, exit from the tray first.")
     return True
 
 
@@ -1624,7 +1559,7 @@ def main(argv=None) -> int:
     mode = "console-only" if args.console_only else ("check" if args.check else "full")
     print(f"Colab-yoga installer ({mode}): target={paths.target_install}, sandbox={paths.is_sandbox}")
 
-    state = {"closed": False, "was_running": False, "keeper_stopped": False}
+    state = {"closed": False, "was_running": False}
 
     def close_app(trigger_exe: Path | None = None):
         if state["closed"] or args.check:
@@ -1632,12 +1567,10 @@ def main(argv=None) -> int:
         state["closed"] = True
         state["was_running"] = close_consoles(paths, args.no_restart, args.dry_run, trigger_exe=trigger_exe)
 
-    def stop_keeper_once():
-        if state["keeper_stopped"] or args.check or args.console_only:
-            return
-        state["keeper_stopped"] = True
-        stop_grab(paths, args.dry_run)
-        stop_keeper(paths, args.dry_run)
+    def before_backend_change():
+        if not args.dry_run:
+            require_idle_backend(paths)
+        close_app()
 
     if args.console_only:
         if not (paths.target_install / "bridge" / "colab_yoga_bridge.py").is_file() and not args.dry_run:
@@ -1669,7 +1602,7 @@ def main(argv=None) -> int:
                 prepare=True,
                 dry_run=False,
                 embed_zip=args.embed_zip,
-                before_replace=lambda: (close_app(), stop_keeper_once()),
+                before_replace=before_backend_change,
             )
         if not ok:
             print("Check phase FAILED")
@@ -1681,12 +1614,10 @@ def main(argv=None) -> int:
         # (b) Build console (while the running window stays open)
         built_exe = build_console(paths, args.dry_run)
 
-        # (c) Lay out install directory; stop keeper only when bridge/site-packages actually changed.
+        # (c) Check before closing the console. Workers also read the server scripts at deployment.
+        if not args.dry_run and any(scripts_changed(paths, sub) for sub in ("bridge", "server")):
+            require_idle_backend(paths)
         close_app(trigger_exe=built_exe)
-        if bridge_needs_update(paths):
-            stop_keeper_once()
-        elif not state["keeper_stopped"]:
-            print("keeper: untouched (bridge unchanged)")
         layout_install_dir(paths, built_exe, args.dry_run)
 
         # (d) Shortcuts

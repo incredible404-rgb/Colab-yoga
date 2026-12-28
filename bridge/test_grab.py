@@ -334,6 +334,24 @@ class ApartTests(unittest.TestCase):
             self.assertEqual(cb.main(["wake", "--gpu", "G4"]), 1)
         self.assertIn("WAKE_ERROR", out.getvalue())
 
+    def test_a_restart_cannot_turn_a_single_wake_into_a_grab(self) -> None:
+        out = io.StringIO()
+        with mock.patch.object(cb, "_spawn_detached", self.spawn), contextlib.redirect_stdout(out):
+            cb.main(["wake_start", "--gpu", "T4", "--expect-endpoint=vm", "--load=a"])
+        self.assertTrue(json.loads(out.getvalue())["ok"])
+        self.assertIn("--expect-endpoint=vm", self.runs[0])
+        self.assertEqual(self.runs[0][self.runs[0].index("--gpu") + 1], "T4")
+
+    def test_release_during_worker_startup_cannot_report_zero(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(cb, "_stop_all") as release:
+            # Published, but not yet inside cmd_wake's lock.
+            (self.dir / "grab.json").write_text(json.dumps({"kind": "wake", "id": "w", "pid": os.getpid()}))
+            cb.cmd_stop_all()
+            release.assert_not_called()
+        self.assertFalse(json.loads(out.getvalue())["ok"])
+        self.assertFalse((self.dir / "grab.stop").exists())
+
     def test_only_a_grab_can_be_stopped(self) -> None:
         seen = []
         self.addCleanup(setattr, sys, "stdout", sys.stdout)

@@ -20,10 +20,17 @@ func (a *App) trayState() trayState {
 		t.idle = c.Minutes
 	}
 	switch {
+	case a.releasing:
+		t.text = "正在释放实例…"
+	case a.grab != nil && a.grab.stopping:
+		t.text = a.grab.grabStatus()
 	case a.grab != nil:
 		t.text = "正在抢 " + a.grab.gpu
 	case a.waking:
 		t.text = "正在唤醒 " + a.wakeGPU
+	case a.billingUnconfirmed() && (a.account.failures > 0 || a.acct.Active > 0):
+		t.text = "计费待确认 · 请刷新账号"
+		t.held = c.Mode == keepHold
 	case !a.acct.Known:
 		t.text = a.name()
 	case !a.acct.LoggedIn:
@@ -46,7 +53,15 @@ func (a *App) trayState() trayState {
 			}
 			release = fmt.Sprintf("闲置 %d 分钟后释放", minutes)
 		}
+		if a.keepPending() {
+			release = "释放设置待同步"
+		}
 		t.text = fmt.Sprintf("计费中 %.2f CU/h · %s", rate, release)
+		if a.unpriced() {
+			t.text = "计费中 · 速率读取中 · " + release
+		} else if rate == 0 {
+			t.text = "未计费 · " + release
+		}
 	}
 	return t
 }

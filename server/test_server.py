@@ -523,28 +523,50 @@ class HttpApiTest(BoundStatusTestCase):
         release = threading.Event()
         calls = []
 
-        def fake_boot(target_id, hf_token=""):
-            calls.append((target_id, hf_token))
+        def fake_boot(target_id, hf_token="", *, runners=None):
+            calls.append((target_id, hf_token, runners[target_id]["alias"]))
             started.set()
             release.wait(5)
             return True, "done"
 
+        self.write_models({"gemma4-31b": "original"})
         with mock.patch.object(srv, "_run_kernel_llm_boot", side_effect=fake_boot):
             body = self.client.post("/api/load_model", json={
-                "model_id": "gemma4-31b", "context_length": 65536, "hf_token": "hf_x"}).json()
+                "model_id": "gemma4-31b", "context_length": 65536, "hf_token": "hf_x",
+                "runners_sha": srv.runners_sha()}).json()
             self.assertTrue(started.wait(5))
             self.assertTrue(body["is_loading_vram"])
             self.assertEqual(body["context_length"], 65536)
             # A second load while one runs does not start another boot.
-            self.client.post("/api/load_model", json={"model_id": "qwen38-27b-rvn"})
+            repeated = self.client.post("/api/load_model", json={"model_id": "gemma4-31b", "context_length": 8192})
+            conflict = self.client.post("/api/load_model", json={"model_id": "qwen38-27b-rvn", "context_length": 8192})
+            during = self.client.get("/api/status").json()
             release.set()
             for _ in range(50):
                 if not srv.TASK_STATE["is_loading_vram"]:
                     break
                 time.sleep(0.05)
-        self.assertEqual(calls, [("gemma4-31b", "hf_x")])
+        self.assertEqual(calls, [("gemma4-31b", "hf_x", "original")])
         self.assertFalse(srv.TASK_STATE["is_loading_vram"])
         self.assertEqual(srv.TASK_STATE["message"], "done")
+        self.assertEqual((repeated.status_code, repeated.json()["loading_model_id"]), (200, "gemma4-31b"))
+        self.assertEqual((conflict.status_code, conflict.json()["ok"], during["context_length"]), (409, False, 65536))
+        self.assertEqual(body["loading_model_id"], "gemma4-31b")
+        self.assertEqual(during["loading_model_id"], "gemma4-31b")
+        self.assertFalse(self.client.get("/api/status").json().get("loading_model_id"))
+
+    def test_other_computers_catalog_cannot_replace_the_requested_model(self):
+        previous = srv.runners_sha()
+        for data in (b'{"gemma4-31b":{"alias":"changed"}}', b'{}', b'["gemma4-31b"]', b'{'):
+            with self.subTest(data=data), mock.patch.object(srv, "_run_kernel_llm_boot", return_value=(False, "wrong runner")) as boot:
+                with open(self.models_path, "wb") as f:
+                    f.write(data)
+                sha = previous if b"changed" in data else hashlib.sha256(data).hexdigest()[:16]
+                result = self.client.post("/api/load_model", json={"model_id": "gemma4-31b", "runners_sha": sha})
+                self.assertEqual((result.status_code, result.json()["ok"]), (409, False))
+                self.assertIn("清单", result.json()["message"])
+                boot.assert_not_called()
+                self.assertFalse(srv.is_loading_model())
 
     def test_context_length_is_clamped(self):
         with mock.patch.object(srv, "begin_model_load", return_value=srv.LoadStart.STARTED):
@@ -1023,9 +1045,13 @@ class ProbeAndStatusCacheTest(BoundStatusTestCase):
         return self.client.get("/api/status").json()
 
     def test_a_hundred_status_polls_probe_8081_once(self):
-        for _ in range(100):
-            self.client.get("/api/status")
-        body = self.refreshed()
+        # Keep the burst within one two-second cache window even on a busy host.
+        clock = FakeClock()
+        with mock.patch.object(srv, "_mono", clock):
+            for _ in range(100):
+                self.assertEqual(self.client.get("/api/status").status_code, 200)
+                clock.now += 0.015
+            body = self.refreshed()
         self.assertEqual(srv._probe_kernel_llama_8081.call_count, 1)
         self.assertEqual(body["loaded_model_ids"], ["qwen38-huihui-v2"])
 
@@ -2078,12 +2104,25 @@ class BootTestCase(LiveLlmTestCase):
         self.killed = 0
         self.patch(srv, "_kill_llama_8081", self.stop_server)
         self.patch(srv, "RAM_DISKS", (self.path("shm"), self.path("colab")))
+        # Waiting for the child alone leaves its output reader free to call
+        # the next test's MCP callback. Keep this fixture until both finish.
+        self.readers = []
+        follow = srv._follow_finishing_script
+
+        def read_to_end(proc, name):
+            self.readers.append(threading.current_thread())
+            follow(proc, name)
+
+        self.patch(srv, "_follow_finishing_script", read_to_end)
         self.addCleanup(self.stop_all)
 
     def stop_all(self):
         srv._cancel_load()
         srv._stop_finishing_script()
         self.until(lambda: not srv._LOAD_LOCK.locked())
+        for reader in self.readers:
+            reader.join(5)
+            self.assertFalse(reader.is_alive())
 
     def stop_server(self):
         self.killed += 1
@@ -2163,6 +2202,8 @@ class FinishingScriptTest(BootTestCase):
             self.assertIsNone(script.poll())
             self.assertIn("已装载", srv.TASK_STATE["message"])
             self.assertEqual(srv.TASK_STATE["progress"], 1.0)
+            self.until(lambda: len(ensured) == 1)
+            self.assertIs(ensured[0], script)
             open(gate, "w").close()
             self.until(self.said(out, "收尾完了"))
             self.until(lambda: len(ensured) == 2)  # again once the script's own forwarder is gone

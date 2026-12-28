@@ -125,10 +125,12 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 			func(a *App) bool { return len(a.opened) == 1 && a.opened[0] == a.tsURL.Peek() }, nil, true},
 		{"online, no address to open", func(a *App) { a.tsURL.Set(""); a.localErr = "端口被占" }, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
 			[]string{"唤醒 G4", "加载模型"}, 0, "", nil, []string{"打开网页对话"}, true},
+		{"old server, no other address", func(a *App) { a.tsURL.Set(""); a.status.ServerVersion = "1.4.0" }, []string{"已加载", "打开网页对话"},
+			nil, 0, "", nil, []string{"打开网页对话"}, true},
 		{"account not read yet", func(a *App) { stateIdle(a); a.acct = Account{} }, []string{"唤醒 G4", "正在查询 Colab 账号…", "加载模型", "释放"},
 			[]string{"重新部署", "已唤醒", "已加载"}, 0, "", nil, []string{"唤醒 G4", "加载模型", "打开网页对话", "续时", "释放"}, false},
 		{"releasing", func(a *App) { a.releasing = true }, []string{"正在释放实例…", "已唤醒", "已加载", "打开网页对话", "释放"},
-			[]string{"唤醒 G4", "加载模型"}, 1, "", nil, []string{"释放"}, false},
+			[]string{"唤醒 G4", "加载模型"}, 0, "", nil, []string{"释放", "打开网页对话"}, false},
 	}
 	for _, s := range states {
 		for _, width := range []int{1440, 1024} {
@@ -467,6 +469,45 @@ func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 	}
 	if !hasTextPart(tt, "已运行 01:19:50") || hasTextPart(tt, "这里管算力和模型") {
 		t.Errorf("the subtitle should say the uptime and no more; texts %q", tt.Texts())
+	}
+}
+
+func TestBillStaysInSightWhenTheCardsStack(t *testing.T) {
+	a := fakeApp(t)
+	tt := show(t, a, 1024, 640)
+	check := func(want string) {
+		t.Helper()
+		tt.Advance(time.Second)
+		for _, line := range tt.Texts() {
+			if !strings.Contains(line, "已运行") {
+				continue
+			}
+			r, ok := tt.Find(line)
+			if !ok || r.Y < 0 || r.Y+r.H > 180 || !strings.Contains(line, want) ||
+				(want == "" || want == "计费待确认") && strings.Contains(line, "CU/h") {
+				t.Fatalf("header %q at %+v, wanted %q", line, r, want)
+			}
+			return
+		}
+		t.Fatal("missing running time")
+	}
+	check(a.rateReading().value + " · 本次已花 " + a.spentReading().value)
+	a.account.failures, a.keeper.Alive = 1, false
+	tt.Frame()
+	check("计费待确认")
+	if a.spentReading().value != "—" {
+		t.Fatal("an unconfirmed rate cannot estimate this session's spending")
+	}
+	a.account.failures = 0
+	tt.Frame()
+	tt.Resize(1440, 900)
+	check("") // both cards are visible now
+	tt.Resize(1024, 640)
+	a.status.Uptime = 0 // the first progress report can arrive before the runtime clock
+	tt.Frame()
+	tt.Advance(time.Second)
+	if hasTextPart(tt, "本次已花 ≈") || a.spentReading().value != "—" {
+		t.Fatal("a missing clock is not a zero bill")
 	}
 }
 

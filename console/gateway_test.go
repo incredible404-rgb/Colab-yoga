@@ -59,6 +59,8 @@ func TestGatewayPassesARequestOn(t *testing.T) {
 		req, _ := http.NewRequest("POST", base+"/v1/chat/a%2Fb?x=1&x=2", strings.NewReader("你好"))
 		req.Header.Set("Cookie", "other-program=secret")
 		req.Header.Set("Authorization", "Bearer "+localKey)
+		req.Header.Set("X-Api-Key", "client-only")
+		req.Header.Set("Api-Key", "client-only")
 		req.Header.Set("Origin", "http://localhost:3000")
 		r := must(http.DefaultClient.Do(req))
 		if m := message(t, r); r.StatusCode != http.StatusTeapot || m != "answer" || r.Header.Get("Set-Cookie") != "" || r.Header.Get(serverMark) != "" {
@@ -73,7 +75,8 @@ func TestGatewayPassesARequestOn(t *testing.T) {
 	}
 	h := got.Header
 	if h.Get("Authorization") != "" || h.Get(tokenHeader) != "server-token" || h.Get("X-Colab-Runtime-Proxy-Token") != "pass" ||
-		h.Get("Cookie") != "" || h.Get("Origin") != "" || h.Get("X-Forwarded-For") != "" {
+		h.Get("Cookie") != "" || h.Get("Origin") != "" || h.Get("X-Forwarded-For") != "" ||
+		h.Get("X-Api-Key") != "" || h.Get("Api-Key") != "" {
 		t.Errorf("%v", h)
 	}
 	if *finds != 1 {
@@ -245,6 +248,24 @@ func TestGatewayRenewsItsPass(t *testing.T) {
 	step(2*upstreamRetry, "5", 5)
 	g.forget()
 	step(0, "6", 6)
+}
+
+func TestLostWayThatExpiresDuringBackoffCannotReturnAnEmptyAddress(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	g := newGateway(func() (upstream, error) {
+		return upstream{url: &url.URL{Host: "next"}, expires: now.Add(time.Hour)}, nil
+	}, nil, nil)
+	g.now = func() time.Time { return now }
+	g.up = upstream{url: &url.URL{Host: "old"}, expires: now}
+	g.triedAt = now
+	g.lost()
+	if up, err := g.way(t.Context()); err == nil {
+		t.Fatalf("expired address without an error: %v", up.url)
+	}
+	now = now.Add(upstreamRetry)
+	if up, err := g.way(t.Context()); err != nil || up.url == nil || up.url.Host != "next" {
+		t.Fatalf("cannot recover: %v %v", up.url, err)
+	}
 }
 
 // A server that is down is polled every few seconds, and every question to the bridge starts a
