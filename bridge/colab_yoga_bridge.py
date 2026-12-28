@@ -559,8 +559,7 @@ def _grab(gpu: str, name: str, cancel: threading.Event, ignore: tuple):
     except account.AccountError as err:
         said = {p.STOPPED: "已停止抢机器", p.ELSEWHERE: "账号下已经有别处开的实例，已停止抢机器；直接点「重新部署」就能用它",
                 **dict.fromkeys(why, f"抢了 {GRAB_LIMIT_S // 3600} 小时还没有空闲的 {gpu}，已停止")}.get(err.problem)
-        if said is None:
-            raise
+        said = said or f"Colab 返回了错误（{err.detail or err.problem.value}），已停止抢机器"
         if err.unsure:
             said += "。最后一次申请没收到回音，现在也查不到有没有开出机器：联网后请看账单，有实例在计费就点「释放」"
         raise GrabStopped(said + _stuck(err)) from err

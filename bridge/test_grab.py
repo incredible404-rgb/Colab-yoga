@@ -307,9 +307,12 @@ class GrabTests(unittest.TestCase):
         self.answers = [refused(503), self.machine()]
         self.assertIn("成功分配 G4", self.plain())
         self.asked.clear()
-        self.answers = [refused(400)]
-        self.assertIn("用不了 G4", self.plain())
-        self.assertEqual(len(self.asked), 1)
+        for answer, why in ((refused(400), "用不了 G4"), (account.TooManyAssignmentsError("412"), "暂时不给分配"),
+                            (refused(429, {"Retry-After": "600"}), "请求太频繁")):
+            self.asked.clear()
+            self.answers = [answer]
+            self.assertIn(why, self.plain())
+            self.assertEqual(len(self.asked), 1, "told no, it does not ask twice")
 
     def test_an_answer_nobody_can_read_may_have_been_a_yes(self) -> None:
         def odd():
@@ -317,6 +320,13 @@ class GrabTests(unittest.TestCase):
             raise ValueError("an accelerator nobody knows")
         self.answers = [odd]
         self.assertIn("成功分配 G4", self.wake())
+
+    def test_neither_readable_nor_to_be_told_is_said(self) -> None:
+        def odd():
+            self.mine = ValueError("odd as well")
+            raise ValueError("an accelerator nobody knows")
+        self.answers = [odd]
+        self.assertIn("没收到回音", self.wake())
 
     def test_a_machine_that_could_not_be_given_back_is_said(self) -> None:
         def both():
