@@ -68,7 +68,7 @@ class Place:
 
     def run(self, exe: str, *args: str, timeout: float = COMMAND_S) -> subprocess.CompletedProcess:
         return subprocess.run([exe, *args], cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,  # some keep settings per folder
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -208,7 +208,7 @@ def change(app_dir: str, id_: str, add: bool, place: Place | None = None) -> dic
                 said = said or f"命令没有运行完（{type(e).__name__}）。"
                 continue
             if done.returncode != 0:
-                lines = done.stdout.decode("utf-8", "replace").strip().splitlines()
+                lines = (done.stdout + b"\n" + done.stderr).decode("utf-8", "replace").strip().splitlines()
                 said = said or (lines[-1].strip()[:160] if lines else f"命令以 {done.returncode} 结束。")
     after = _entry(id_, link, place, exe)
     if (after["state"] == State.ADDED.value) != add:

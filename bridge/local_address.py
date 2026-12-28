@@ -309,9 +309,12 @@ class Console:
             while time.monotonic() < until and not left():
                 with contextlib.suppress(queue.Empty):
                     one = self._next.get(timeout=0.25)
-                    if not left():
+                    with self._lock:
+                        wanted = one.id in self._open  # else the agent was told that nothing was done
+                    if wanted and not left():
                         return one
-                    self._next.put(one)
+                    if wanted:
+                        self._next.put(one)
             return None
         finally:
             with self._lock:
@@ -747,6 +750,8 @@ class Private(Handler):
         if path.startswith("/server/"):
             return self.to_server(path[len("/server"):], body)
         what = f"{self.command} {path}"
+        if gateway.stopping.is_set() and what in ("GET /identity", "POST /mcp/next"):
+            raise Refused(503, "")  # only finishing what is under way: the console is to start the next one
         if what == "GET /identity":
             self.say(gateway.identity())
         elif what == "POST /forget":
@@ -800,7 +805,7 @@ def _who_has(port: int, config_dir: str) -> str:
     found = _care(port, "GET", "", config_dir)
     if not found or not _same_path(str(found.get("config") or ""), config_dir):
         return PORT_TAKEN
-    if not _go_console_runs(config_dir):
+    if "problem" not in found and not _go_console_runs(config_dir):  # not one of this edition's
         _care(port, "POST", "/stop", config_dir)
     return OTHER_CONSOLE
 
@@ -894,6 +899,8 @@ def run(config_dir: str, app_dir: str, find=find_by_bridge, port: int = PORT, li
             wanted = now
         elif now - wanted > linger:
             break
+        if (other := int(_read(config_dir).get("pid") or 0)) and other != os.getpid() and _alive(other):
+            break  # another was started in this one's place
         if now - tried > (5 if gateway.problem else 60):
             tried = now
             gateway.keep_open()
@@ -933,6 +940,14 @@ def _call(at: dict, method: str, path: str, timeout: float = 3) -> dict | None:
         conn.close()
 
 
+def _listens(at: dict) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", int(at.get("port") or 0)), timeout=1).close()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def start(config_dir: str, app_dir: str, spawn) -> dict:
     """Has the process run, in this version and for this install. The answers under way of the one it
     replaces are finished by that one. `spawn` starts a command that outlives the caller."""
@@ -941,6 +956,11 @@ def start(config_dir: str, app_dir: str, spawn) -> dict:
         return at, _call(at, "GET", "/identity")
 
     at, found = running()
+    for _ in range(3):
+        if found or not _alive(int(at.get("pid") or 0)) or not _listens(at):
+            break
+        time.sleep(1)  # there, and slow to answer: a second one beside it would take its port
+        at, found = running()
     if found and found["version"] == version() and _same_path(found["app_dir"], app_dir):
         return {"ok": True, "port": at["port"], "key": at["key"], "problem": found["problem"]}
     if found:

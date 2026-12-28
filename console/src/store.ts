@@ -4,7 +4,7 @@
 // goes with the tray.
 
 import { batch, computed, signal } from "nsh";
-import { type Access, isRuntime, llamaDown, llamaHealthUp, LOCAL_SINCE, LOCAL_URL, magpieLists, noAccess, noLlama, readLlama, readMcp } from "./core/access";
+import { type Access, isRuntime, llamaDown, llamaHealthUp, LOCAL_SINCE, LOCAL_URL, magpieLists, noAccess, noLlama, noMagpie, readLlama, readMcp } from "./core/access";
 import { type CreditLot, parseCredits } from "./core/credits";
 import { clockSeconds, clamp01 } from "./core/format";
 import { type Door, type Host, shortError } from "./core/host";
@@ -445,6 +445,10 @@ export async function createConsole(host: Host) {
     } finally {
       running.delete(name);
     }
+  };
+
+  const settled = async (isBusy: () => boolean) => {
+    while (isBusy()) await new Promise((r) => setTimeout(r, 100));
   };
 
   // ─── Derived ────────────────────────────────────────────────────────────────
@@ -923,10 +927,12 @@ export async function createConsole(host: Host) {
       statusEpoch++;
       try {
         const st = await call(url, path, body);
+        if (url !== serverURL()) return; // it was released meanwhile
         statusEpoch++;
         applyStatus(st);
         done();
       } catch (e) {
+        if (url !== serverURL()) return;
         failed(shortError(e));
         noteAuth(e);
       }
@@ -950,7 +956,21 @@ export async function createConsole(host: Host) {
     });
   };
 
-  const refreshAccount = () =>
+  // Asked for again while one is on its way, it is read once more: the answer may be of before a
+  // sign-in or a release.
+  let accountRead: Promise<void> | null = null;
+  let accountAgain = false;
+  const refreshAccount = (): Promise<void> => {
+    if (accountRead) accountAgain = true;
+    accountRead ??= (async () => {
+      do {
+        accountAgain = false;
+        await readAccount();
+      } while (accountAgain);
+    })().finally(() => (accountRead = null));
+    return accountRead;
+  };
+  const readAccount = () =>
     once("查询账号", async () => {
       const gen = authGen;
       let m: Json;
@@ -1276,13 +1296,14 @@ export async function createConsole(host: Host) {
       }
       if (!why && isConn && url) {
         try {
-          applyStatus(await call(url, "/api/config_idle", { idle_timeout_minutes: order.minutes }));
+          const st = await call(url, "/api/config_idle", { idle_timeout_minutes: order.minutes });
+          if (url === serverURL()) applyStatus(st);
         } catch {
           // Keeper will also reconcile VM idle timeout on its next beat.
         }
       }
       if (!keepWant) {
-        await readKeepFile(true);
+        await readKeepFile(true).catch((e: unknown) => log(`keep.json 读不出来：${shortError(e)}`));
         keepBusy.set(false);
         if (why) notify("没设成留多久", why);
         else if (keepPending()) flash("已在本机保存，释放设置待同步。云端可能仍按原设置释放。");
@@ -1597,7 +1618,8 @@ export async function createConsole(host: Host) {
     const root = /^\s*(https?:\/\/[^/\s]+)/.exec(mcpURL)?.[1] ?? "http://127.0.0.1:3426";
     const local = async () => readMcp((await host.getDirect([`${root}/health`]))[0]!);
     const [llama, tail, mcp, magpie] = await Promise.all([
-      probeLlama(main), ts && ts !== main ? probeLlama(ts) : noLlama, local(), host.magpie([LOCAL_URL, ts].filter(Boolean)),
+      probeLlama(main), ts && ts !== main ? probeLlama(ts) : noLlama, local(),
+      host.magpie([LOCAL_URL, ts].filter(Boolean)).catch(() => noMagpie), // its files are its own: one that is cut short says nothing of the rest
     ]);
     return { at: Date.now(), llama, tail, mcp, magpie };
   };
@@ -1758,45 +1780,46 @@ export async function createConsole(host: Host) {
       }
     });
 
-  const settled = async (isBusy: () => boolean) => {
-    while (isBusy()) await new Promise((r) => setTimeout(r, 100));
-  };
-
   // A wake, a redeploy and a grab are a worker of the bridge's, which nobody has to stay for. The
   // console starts it and follows its log, also from the middle: worker.ts.
   let stopTold = "";
-  /** Tells a grab to stop, once it is known who it is. It is not killed: killed right after Colab said
-   * yes, it would leave a machine billing that nobody knows of. */
-  const tellGrab = async (id: string) => {
-    if (!wake()?.grab?.stopping || !id || stopTold === id) return;
+  /** Tells a grab to stop, once it is known who it is; true when it has been told. It is not killed:
+   * killed right after Colab said yes, it would leave a machine billing that nobody knows of. */
+  const tellGrab = async (id: string): Promise<boolean> => {
+    if (!wake()?.grab?.stopping || !id) return false;
+    if (stopTold === id) return true;
     try {
       await host.writeFile(paths.workerStop, id);
       stopTold = id;
+      return true;
     } catch (e) {
       wake.update((w) => w && w.grab && { ...w, grab: { ...w.grab, stopping: false } });
       notify("没能停止抢机器", `请重试，抢到后仍会计费。${shortError(e)}`);
+      return false;
     }
   };
   let workerId = "";
-  const stopGrab = async () => {
+  /** True once the grab has been told; false when there is none any more, or it could not be told. */
+  const stopGrab = async (): Promise<boolean> => {
     const w = wake();
-    if (!w?.grab) return;
+    if (!w?.grab) return false;
     if (!w.grab.stopping) {
       wake.set({ ...w, grab: { ...w.grab, stopping: true } });
       log(`正在停止抢 ${w.gpu}…`);
     }
-    await tellGrab(workerId);
+    await settled(() => !!wake()?.grab?.stopping && !workerId); // it is only being started
+    return tellGrab(workerId);
   };
 
   const readWorker = async (): Promise<WorkerFile | null> => {
-    const file = await host.readFile(paths.worker);
     try {
+      const file = await host.readFile(paths.worker);
       return file && parseWorker(file.text);
     } catch {
       return null; // being replaced: the next look has it
     }
   };
-  const toldToStop = async (id: string) => (await host.readFile(paths.workerStop))?.text.trim() === id;
+  const toldToStop = async (id: string) => (await host.readFile(paths.workerStop).catch(() => null))?.text.trim() === id;
 
   /** Follows worker `id` to its end; why it failed, "" when it did not. */
   const followWorker = async (id: string, grabbing: boolean): Promise<string> => {
@@ -1829,6 +1852,7 @@ export async function createConsole(host: Host) {
             }));
             wake.set({ ...w, grab: null });
           });
+          if (w.grab) quitAsk.set(null); // it asked about a grab
           if (w.grab && !w.grab.stopping) {
             notify(`抢到 ${w.gpu} 了`, "已开始计费，正在部署服务端。");
             if (!past) {
@@ -1858,17 +1882,18 @@ export async function createConsole(host: Host) {
     for (;;) {
       const f = await readWorker(); // before the lines: those of an end are there when it is
       if (f && f.id !== id) return "后台任务已被替换，正在重新同步";
-      const is = await host.fileStamp(paths.workerLog);
-      if (is !== stamp) {
+      // A read can fail for the moment the file is being written: the next look has it.
+      const is = await host.fileStamp(paths.workerLog).catch(() => stamp);
+      const file = is === stamp ? null : await host.readFile(paths.workerLog).catch(() => null);
+      if (file) {
         stamp = is;
         quietSince = Date.now();
-        const file = await host.readFile(paths.workerLog);
-        const read = workerLines(file?.text ?? "", from);
+        const read = workerLines(file.text, from);
         from = read.next;
         batch(() => read.lines.forEach((l) => on(l.at, l.line)));
         past = false;
       }
-      if (f?.endedAt) return f.exit === 0 ? "" : reason || `后台任务以 ${f.exit} 结束`;
+      if (f?.endedAt && (file || is === stamp)) return f.exit === 0 ? "" : reason || `后台任务以 ${f.exit} 结束`;
       if (wake()?.grab && !wake()!.grab!.stopping && (await toldToStop(id))) {
         stopTold = id; // by another window or an agent
         wake.update((w) => w && w.grab && { ...w, grab: { ...w.grab, stopping: true } });
@@ -1876,7 +1901,7 @@ export async function createConsole(host: Host) {
       if (Date.now() - quietSince > WORKER_QUIET) {
         quietSince = Date.now();
         const m = await host.bridge("grab_status", [], 20_000).catch((): Json => ({}));
-        if (str(m, "id") === id && m.alive === false && !num(m, "ended")) {
+        if (m.alive === false && !num(m, "ended") && ["", id].includes(str(m, "id"))) {
           return "后台任务中途停了。请先刷新账号，确认是否有实例在计费，再决定重新部署或唤醒。";
         }
       }
@@ -2000,7 +2025,8 @@ export async function createConsole(host: Host) {
       switching.set(null);
       failLoad(id, why, from);
     };
-    void once("装载模型", async () => {
+    // Not one at a time: a load that was cancelled may still wait for the list to arrive.
+    void (async () => {
       const sha = catalog().sha;
       if (listDiffers() || sending) {
         const why = await pushList();
@@ -2021,7 +2047,7 @@ export async function createConsole(host: Host) {
         give(shortError(e));
         noteAuth(e);
       }
-    });
+    })();
   };
 
   /** Notes a release that is not known to have gone through. The machine may bill on, so every page
@@ -2079,9 +2105,17 @@ export async function createConsole(host: Host) {
     };
     const releaseAndLeave = () => {
       quitAsk.set(null);
-      void release().then(() => {
+      // One that somebody else asked for may be waiting already: it is that one's end that counts.
+      void release().then(() => settled(releasing)).then(() => {
         if (account().active === 0 && !releaseError()) void leave();
       });
+    };
+    const stopAndLeave = async () => {
+      quitAsk.set(null);
+      if (await stopGrab()) return leave();
+      // It got a machine or ended while the question was open: that is another question. One that could
+      // not be told, or whose start was never confirmed, may go on, and has been said: the console stays.
+      if (!wake()?.grab && !wakeFailure()) quit(done);
     };
     const ask = (title: string, body: string, ways: QuitAsk["ways"]) => {
       shown.set(true);
@@ -2098,11 +2132,11 @@ export async function createConsole(host: Host) {
         if (account().active === 0 && !releaseError()) void leave();
       });
     } else if (w?.grab?.stopping) {
-      void stopGrab().then(leave);
+      void stopAndLeave();
     } else if (w?.grab) {
       ask(`正在抢 ${w.gpu}，退出后还继续吗？`, "继续抢的话，抢到就开始计费，到时会自动打开 Colab-yoga 告诉你。再打开时也能接着看进度。", [
         { label: "继续抢，只退出", run: () => void leave() },
-        { label: "停止抢并退出", run: () => void stopGrab().then(leave) },
+        { label: "停止抢并退出", run: () => void stopAndLeave() },
       ]);
     } else if (w && account().active === 0) {
       ask(`正在申请 ${w.gpu}，确定退出？`, "退出后仍会继续申请，分到机器后就开始计费。选择全部释放会等申请结束，再释放账号下的全部实例。", [
@@ -2139,7 +2173,7 @@ export async function createConsole(host: Host) {
     if (due.status && serverURL() && !loadingModel()) void pollStatus(serverURL());
     if (tick % LOCAL_EVERY === 0) void openLocal();
     void joinWorker();
-    if (due.account) void refreshAccount();
+    if (due.account && !accountRead) void refreshAccount();
     if (due.access) void refreshAccess();
     if (tick % 12 === 0) void ensureKeeper();
     const lost = !serverURL() || (!connected() && failures() >= 4);

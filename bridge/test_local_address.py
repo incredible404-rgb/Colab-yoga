@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -230,6 +231,19 @@ class GatewayTests(unittest.TestCase):
         r, body = self.ask("POST", "/mcp", body=b"{}")
         self.assertEqual((r.status, json.loads(body)["error"]["message"]), (503, la.NO_CONSOLE))
         self.assertLess(time.monotonic() - t0, 1)
+
+    def test_one_that_is_told_to_stop_is_nobodys_any_more(self):
+        own, port = {la.KEY_HEADER: self.g.key}, self.door.server_port
+        self.assertEqual(self.ask("GET", "/identity", own, port=port)[0].status, 200)
+        self.ask("POST", "/stop", own, b"", port)
+        self.assertEqual([self.ask(m, p, own, port=port)[0].status for m, p in (("GET", "/identity"), ("POST", "/mcp/next"))], [503, 503])
+
+    def test_what_an_agent_was_told_did_not_happen_does_not_happen_later(self):
+        self.g.console.seen = time.monotonic()  # it has just quit
+        with unittest.mock.patch.object(la, "ASK_S", 0.1):
+            self.assertEqual(self.ask("POST", "/mcp", body=b"release")[0].status, 503)
+        with unittest.mock.patch.object(la, "POLL_S", 0.6):
+            self.assertIsNone(self.g.console.next(lambda: False))
 
     def test_makes_room_for_the_go_console_of_the_same_profile(self):
         own = {la.CARE_HEADER: la.owner_of(self.dir)}

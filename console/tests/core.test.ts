@@ -328,6 +328,62 @@ describe("leaving", () => {
     expect(files.get(host.paths.workerStop)).toBe(JSON.parse(files.get(host.paths.worker)!).id);
   });
 
+  test("a stop reaches a grab that is only being started, and nobody leaves before", async () => {
+    const { c, files, host, quit, gone, way } = await leaving("scarce");
+    const bridge = host.bridge.bind(host);
+    host.bridge = async (cmd, args, timeout) => {
+      if (cmd === "grab_start") await new Promise((resolve) => setTimeout(resolve, 500));
+      return bridge(cmd, args, timeout);
+    };
+    void c.startGrab();
+    quit();
+    way("停止抢并退出");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(gone()).toBe(0);
+    await until(() => gone() === 1);
+    expect(files.get(host.paths.workerStop)).toBe(JSON.parse(files.get(host.paths.worker)!).id);
+  });
+
+  test("a machine that came while the question was open is asked about anew", async () => {
+    const { c, scene, quit, gone } = await leaving("none");
+    scene.refusals = 0;
+    void c.startGrab();
+    quit();
+    const stop = c.quitAsk()!.ways.at(-1)!;
+    await until(() => c.account().active === 1);
+    expect(c.quitAsk()).toBe(null);
+    stop.run();
+    await until(() => c.quitAsk() !== null);
+    expect([gone(), c.quitAsk()!.title]).toEqual([0, "还有 Colab 实例在运行，确定退出？"]);
+  });
+
+  test("a grab whose start was never confirmed keeps the console: it may be running", async () => {
+    const { c, host, quit, gone, way } = await leaving("scarce");
+    host.bridge = async (cmd) => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return cmd === "grab_start" ? { ok: false, error: "未收到后台任务的启动确认，请检查账号状态。" } : { ok: false, error: "x" };
+    };
+    void c.startGrab();
+    quit();
+    way("停止抢并退出");
+    await until(() => c.wakeFailure() !== null);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(gone()).toBe(0);
+  });
+
+  test("a grab that could not be told to stop keeps the console", async () => {
+    const { c, host, calls, quit, gone, way } = await leaving("scarce");
+    void c.startGrab();
+    await until(() => (c.wake()?.grab?.tries ?? 0) > 0);
+    host.writeFile = async () => {
+      throw new Error("磁盘已满");
+    };
+    quit();
+    way("停止抢并退出");
+    await until(() => calls.notified.length > 0);
+    expect([gone(), calls.notified[0]]).toEqual([0, "没能停止抢机器：请重试，抢到后仍会计费。磁盘已满"]);
+  });
+
   test("with a GPU that bills it says what stays, and releases only when told to", async () => {
     const { c, calls, quit, gone, way } = await leaving("serving");
     quit();
@@ -633,6 +689,78 @@ describe("failures stay where they happened", () => {
     files.set(host.paths.runners[1]!, '{"atlas-32b": {');
     await c.reloadCatalog();
     expect([c.catalog().models.length, c.loadOff()]).toEqual([3, "模型清单不完整，已暂停同步和加载。重新导出后会自动恢复。"]);
+  });
+});
+
+describe("what goes wrong for a moment", () => {
+  const ready = async (scene: SceneName) => {
+    const fake = fakeHost(scene);
+    const c = await createConsole(fake.host);
+    await c.start();
+    await until(() => c.connected());
+    return { ...fake, c };
+  };
+
+  test("a file that cannot be read just then ends neither a worker's following nor the keep setting", async () => {
+    const { host, calls } = fakeHost("scarce");
+    const c = await createConsole(host);
+    const [stamp, read] = [host.fileStamp, host.readFile];
+    let failures = 0;
+    const flaky = <T,>(real: (path: string) => Promise<T>) => async (path: string) => {
+      if ([host.paths.workerLog, host.paths.worker, host.paths.keep].includes(path) && failures++ % 5 < 2) throw new Error("sharing violation");
+      return real(path);
+    };
+    void c.startGrab();
+    await until(() => c.wake() !== null);
+    [host.fileStamp, host.readFile] = [flaky(stamp), flaky(read)];
+    await until(() => (c.wake()?.grab?.tries ?? 0) > 1);
+    expect(c.wakeFailure()).toBe(null);
+    c.setIdle(60);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    c.setIdle(15);
+    await until(() => calls.bridge.filter((b) => b.startsWith("keep ")).length === 2);
+    c.stopGrab();
+    await until(() => c.wake() === null);
+  });
+
+  test("another model can be loaded after one was cancelled while the list was on its way", async () => {
+    const { c, host, files, calls } = await ready("empty");
+    const bridge = host.bridge.bind(host);
+    host.bridge = async (cmd, args, timeout) => {
+      if (cmd === "push_runners") await new Promise((resolve) => setTimeout(resolve, 800));
+      return bridge(cmd, args, timeout);
+    };
+    const path = host.paths.runners[1]!;
+    files.set(path, JSON.stringify({ ...JSON.parse(files.get(path)!), extra: { slug: "extra", alias: "extra", name: "Extra" } }));
+    await c.reloadCatalog();
+    c.loadModel("atlas-32b");
+    await c.unload("");
+    c.loadModel("birch-70b");
+    await until(() => calls.posts.some((p) => p.path === "/api/load_model"));
+    expect(calls.posts.filter((p) => p.path === "/api/load_model").map((p) => p.body.model_id)).toEqual(["birch-70b"]);
+  });
+
+  test("an answer that comes after the release does not bring the machine back", async () => {
+    const { c, host } = await ready("serving");
+    const door = host.door.bind(host);
+    host.door = async (at, method, path, body, timeout) => {
+      const answer = await door(at, method, path, body, timeout);
+      if (path === "/server/api/touch") await new Promise((resolve) => setTimeout(resolve, 2500));
+      return answer;
+    };
+    const touched = c.touch();
+    await c.release();
+    await touched;
+    expect([c.connected(), c.serverURL(), c.account().active]).toEqual([false, "", 0]);
+  });
+
+  test("the account is read once more when it is asked for while a reading is on its way", async () => {
+    const { host, scene } = fakeHost("signedOut");
+    const c = await createConsole(host);
+    void c.refreshAccount();
+    scene.loggedIn = false;
+    expect(await c.submitAuthCode("4/good-code")).toBe(true);
+    await until(() => c.account().loggedIn);
   });
 });
 

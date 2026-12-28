@@ -24,6 +24,7 @@ json.dump(doc, open(path, "w"))
 """
 CODEX = """
 import json, sys
+print("WARNING: a newer codex is out", file=sys.stderr)
 if sys.argv[1:] == ["mcp", "list", "--json"]:
     print(json.dumps([{"name": "colab-yoga", "enabled": False, "transport": {"type": "streamable_http", "url": "http://127.0.0.1:3427/mcp"}}]))
 """
