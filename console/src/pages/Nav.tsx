@@ -2,7 +2,7 @@ import { computed, createAnimatedValue, effect, reduceMotion, Scroll, signal, Te
 import { Button as BaseButton, Collapsible, ContextMenu, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { useConsole } from "../context";
 import { maskEmail } from "../core/format";
-import { type Model, NO_MODELS } from "../core/models";
+import type { Model } from "../core/models";
 import { groupLabel, groupSlotKey, type GroupSlot, type ModelGroup, shortModelSummary, versionName } from "../core/rail";
 import chevronIcon from "../icons/chevron-down.svg";
 import moonIcon from "../icons/moon.svg";
@@ -11,9 +11,9 @@ import starFilledIcon from "../icons/star-filled.svg";
 import starIcon from "../icons/star.svg";
 import sunIcon from "../icons/sun.svg";
 import type { Page } from "../store";
-import { Band, Button, Confirm, Dot, hint, Icon, Pill, popup } from "../ui/controls";
+import { Band, Button, Confirm, Dot, hint, Icon, MiddleCut, Pill, popup } from "../ui/controls";
 import { arrive, feel, follow, glideLayout, spring, tint } from "../ui/motion";
-import { ExportPopover } from "./ExportPopover";
+import { spreadFrom, Title } from "../ui/look";
 
 // Critically damped lift & land springs for pin / reorder elevation flight (Apple-style zero bounce).
 const LIFT_SPRING = { stiffness: 620, damping: 50, mass: 1 } as const;
@@ -35,13 +35,13 @@ export function Nav() {
   });
 
   return (
-    <View class="w-[280px] border-r border-border bg-panel">
+    <View class="h-full w-[280px] border-r border-border bg-panel">
       <Scroll class="flex-1" contentClass="gap-1 px-3.5 py-4">
         <Pages />
         <View class="mx-1 mb-1.5 mt-[18px] flex-row items-center gap-2">
-          <Text role="header" class="flex-1 font-serif text-head text-foreground">模型</Text>
+          <View class="flex-1"><Title size="head" text="模型" class="text-foreground" /></View>
           <If when={c.live()?.vram_total_gb}>
-            {(gb) => <Text class="text-note text-muted-foreground">{`显存 ${gb().toFixed(0)} GB`}</Text>}
+            {(gb) => <Text class="text-note text-muted-foreground">{`${c.account().accel} 显存 ${gb().toFixed(0)} GB`.trim()}</Text>}
           </If>
           <Button small kind="ghost" label="管理" onPress={c.openManage} />
         </View>
@@ -52,17 +52,13 @@ export function Nav() {
           </Each>
         </View>
 
-        <If when={!c.catalog().models.length}>
+        <If when={c.catalogError()}><Text class="mx-1 mb-1.5 text-note text-warning">{c.catalogError()}</Text></If>
+        <If when={!c.catalog().models.length && !c.catalogError()}>
           <View class="mx-1 items-start gap-2.5">
-            <Text class="text-note text-muted-foreground">{NO_MODELS}</Text>
-            <ExportPopover
-              os={c.host.os}
-              configDir={c.host.paths.configDir}
-              onOpenUrl={(u) => c.host.openUrl(u)}
-              onCopy={(t, m) => c.copy(t, m)}
-              onOpenFolder={(p) => c.host.openFolder(p)}
-              onRecheck={() => void c.recheckModels()}
-            />
+            <Text class="text-note text-muted-foreground select-text">{c.noModels()}</Text>
+            <If when={!c.listMaking()}>
+              <Button small label={c.listError() ? "重试" : "添加模型"} onPress={() => (c.listError() ? void c.makeList() : c.openManage())} />
+            </If>
           </View>
         </If>
 
@@ -81,17 +77,19 @@ export function Nav() {
 }
 
 const NAV_ROW = 62;
+const PAGES: readonly { page: Page; title: string; sub: string }[] = [
+  { page: "dashboard", title: "仪表盘", sub: "算力 · 模型 · 接入" },
+  { page: "connection", title: "连接", sub: "实例 · 留多久 · 服务地址" },
+  { page: "look", title: "外观", sub: "颜色 · 字体" },
+];
 
 function Pages() {
   const c = useConsole();
-  const at = follow(() => (c.page() === "dashboard" ? 0 : 1), "fly");
+  const at = follow(() => PAGES.findIndex((p) => p.page === c.page()), "fly");
   return (
     <View role="tablist" accessibilityLabel="页面">
-      <View class="absolute inset-x-0 top-0 h-[58px] rounded-[10px] bg-raised pointer-events-none" style={{ translate: [0, at.mul(NAV_ROW)] }}>
-        <View class="absolute bottom-[9px] left-0 top-[9px] w-[3px] rounded-full bg-clay" />
-      </View>
-      <NavItem page="dashboard" title="仪表盘" sub="算力 · 模型 · 接入" />
-      <NavItem page="connection" title="连接" sub="实例 · 服务地址 · 自动释放" />
+      <View class="absolute inset-x-0 top-0 h-[58px] rounded-(--radius-tile) bg-raised pointer-events-none" style={{ translate: [0, at.mul(NAV_ROW)] }} />
+      <Each of={PAGES}>{(p) => <NavItem page={p().page} title={p().title} sub={p().sub} />}</Each>
     </View>
   );
 }
@@ -105,7 +103,7 @@ function NavItem(props: { page: Page; title: string; sub: string }) {
       selected={on()}
       accessibilityLabel={props.title}
       onPress={() => c.page.set(props.page)}
-      class={`mb-1 h-[58px] justify-center gap-0.5 rounded-[10px] px-3 ${feel()} active:scale-[0.98] motion-reduce:active:scale-100 ${on() ? "" : "hover:bg-raised/55"}`}
+      class={`mb-1 h-[58px] justify-center gap-0.5 rounded-(--radius-tile) px-3.5 ${feel()} active:scale-[0.98] motion-reduce:active:scale-100 ${on() ? "" : "hover:bg-raised/55"}`}
     >
       <Text class={`text-lead ${tint()} ${on() ? "font-semibold text-foreground" : "font-medium text-foreground-2"}`}>{props.title}</Text>
       <Text class="text-note text-muted-foreground line-clamp-1">{props.sub}</Text>
@@ -162,7 +160,7 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
   const activeInGroup = computed(() => {
     const g = group();
     if (!g) return null;
-    const sw = c.switching()?.id;
+    const sw = c.loadingId();
     if (sw) {
       const m = g.models.find((x) => x.id === sw);
       if (m) return { model: m, kind: "loading" as const };
@@ -188,7 +186,7 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
     const model = () => group()?.models[0];
     const hasSiblings = () => (fullGroup()?.models.length ?? 0) > 1;
     const running = () => !!model() && c.served()?.model?.id === model()!.id;
-    const loading = () => !!model() && c.switching()?.id === model()!.id;
+    const loading = () => !!model() && c.loadingId() === model()!.id;
     return (
       <If when={model()}>
         {(m) => (
@@ -199,7 +197,7 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
               <View
                 dragValue={{ kind: "group", key } satisfies DragPayload}
                 dragPreview={
-                  <View class="rounded-[10px] border border-border-strong bg-popover px-3 py-2 shadow-lg">
+                  <View class="rounded-(--radius) border border-border-strong bg-popover px-3 py-2 shadow-lg">
                     <Text class="text-body font-semibold text-popover-foreground">{m().name}</Text>
                   </View>
                 }
@@ -210,14 +208,14 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
                   scale,
                   zIndex: onTop() ? 30 : 0,
                 }}
-                class={`mb-1.5 gap-[3px] overflow-hidden rounded-[10px] border-[1.5px] px-3 py-2.5 ${tint()} data-dragging:opacity-50 data-drag-over:border-clay ${
+                class={`mb-1.5 gap-[3px] overflow-hidden rounded-(--radius-tile) border px-3 py-2.5 ${tint()} data-dragging:opacity-50 data-drag-over:border-accent ${
                   lifted()
                     ? "border-border-strong bg-raised shadow-lg"
                     : running()
-                      ? "border-success bg-card"
+                      ? "border-transparent bg-raised hover:border-border-strong"
                       : loading()
                         ? "border-warning/70 bg-card"
-                        : "border-border bg-card hover:border-border-strong"
+                        : "border-transparent bg-card hover:border-border-strong"
                 }`}
               >
                 <ModelRowContent
@@ -285,14 +283,14 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
             scale,
             zIndex: onTop() ? 30 : childFlying() ? 10 : 0,
           }}
-          class={`mb-1.5 overflow-hidden rounded-[10px] border-[1.5px] ${tint()} data-dragging:opacity-50 data-drag-over:border-clay ${
+          class={`mb-1.5 overflow-hidden rounded-(--radius-tile) border ${tint()} data-dragging:opacity-50 data-drag-over:border-accent ${
             lifted()
               ? "border-border-strong bg-raised shadow-lg"
               : anyRunning()
-                ? "border-success bg-card"
+                ? "border-transparent bg-raised hover:border-border-strong"
                 : anyLoading()
                   ? "border-warning/70 bg-card"
-                  : "border-border bg-card hover:border-border-strong"
+                  : "border-transparent bg-card hover:border-border-strong"
           }`}
         >
           <Collapsible
@@ -314,7 +312,7 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
                 <View
                   dragValue={{ kind: "group", key } satisfies DragPayload}
                   dragPreview={
-                    <View class="rounded-[10px] border border-border-strong bg-popover px-3 py-2 shadow-lg">
+                    <View class="rounded-(--radius) border border-border-strong bg-popover px-3 py-2 shadow-lg">
                       <Text class="text-body font-semibold text-popover-foreground">{groupLabel(g())}</Text>
                     </View>
                   }
@@ -331,9 +329,7 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
                     onPress={() => c.toggleGroup(key)}
                     class="min-w-0 flex-1 flex-row items-center gap-1.5"
                   >
-                    <Text class="min-w-0 flex-1 text-body font-semibold text-foreground line-clamp-1" tooltip={hint(() => groupLabel(g()))}>
-                      {groupLabel(g())}
-                    </Text>
+                    <MiddleCut text={groupLabel(g())} class="text-body font-semibold text-foreground" />
                     <Text class="shrink-0 text-note text-muted-foreground">{`${g().models.length} 个版本`}</Text>
                     <View class={`transition-transform duration-200 ease-settle ${folded() ? "" : "rotate-180"}`}>
                       <Icon src={chevronIcon} size={12} ink="muted-foreground" />
@@ -367,9 +363,7 @@ function RailGroupCard(props: { slot: GroupSlot; nth: number }) {
             {(act) => (
               <View class="border-t border-border px-3 pb-2.5 pt-2">
                 <View class="flex-row items-center gap-2">
-                  <Text class="min-w-0 flex-1 text-note font-medium text-foreground-2 line-clamp-1" tooltip={hint(() => act().model.name)}>
-                    {versionName(props.slot.name, act().model.name)}
-                  </Text>
+                  <MiddleCut text={versionName(props.slot.name, act().model.name)} full={act().model.name} class="text-note font-medium text-foreground-2" />
                   <Pill text={act().kind === "loading" ? "加载中" : "运行中"} tone={act().kind === "loading" ? "warning" : "success"} />
                 </View>
                 <If when={act().kind === "loading"}><Band class="mt-1.5 h-0.5 w-full" /></If>
@@ -387,7 +381,7 @@ function VersionRow(props: { groupKey: string; groupName: string; model: Model; 
   const id = props.model.id;
   const display = () => versionName(props.groupName, props.model.name);
   const pinned = () => c.modelPinned(id);
-  const loading = () => c.switching()?.id === id;
+  const loading = () => c.loadingId() === id;
   const lifted = () => c.flyingModel() === id && c.flyPhase() === 1;
   const onTop = () => c.flyingModel() === id && c.flyPhase() > 0;
   const scale = useLiftScale(lifted);
@@ -415,7 +409,7 @@ function VersionRow(props: { groupKey: string; groupName: string; model: Model; 
             }
           }}
           style={{ scale, zIndex: onTop() ? 30 : 0 }}
-          class={`relative gap-0.5 rounded-(--radius) border px-2 py-[7px] ${tint()} data-dragging:opacity-50 data-drag-over:border-clay ${
+          class={`relative gap-0.5 rounded-(--radius) border px-2 py-[7px] ${tint()} data-dragging:opacity-50 data-drag-over:border-accent ${
             lifted() ? "border-border-strong bg-raised shadow-md" : "border-transparent bg-card"
           }`}
         >
@@ -467,30 +461,28 @@ function ModelRowContent(props: {
 }) {
   const c = useConsole();
   const running = () => c.served()?.model?.id === props.model.id;
-  const loading = () => c.switching()?.id === props.model.id;
+  const loading = () => c.loadingId() === props.model.id;
   const verb = () => (c.served() ? "切换" : "加载");
   const label = () => (c.served() ? `切换到 ${props.model.name}` : `加载 ${props.model.name}`);
   const line = () => shortModelSummary(props.model, props.displayName);
   return (
     <>
       <View class="h-7 flex-row items-center gap-1.5">
+        <MiddleCut text={props.displayName} full={props.model.name} class="text-body font-semibold text-foreground" />
         <StarPin pinned={props.pinned} label={props.pinLabel} onPress={props.onTogglePin} />
-        <Text class="min-w-0 flex-1 text-body font-semibold text-foreground line-clamp-1" tooltip={hint(() => props.model.name)}>
-          {props.displayName}
-        </Text>
         <If when={running()}><Pill text="运行中" tone="success" /></If>
         <If when={loading()}><Pill text="加载中" tone="warning" /></If>
         <If when={!running() && !loading()}>
           <Confirm
-            button={{ small: true, label: verb(), name: label(), off: !c.connected() ? "先唤醒实例" : c.loadingModel() ? "另一个模型正在装载" : "" }}
+            button={{ small: true, label: verb(), name: label(), off: c.loadOff() }}
             title={`${label()}？`}
-            cost={c.switchCost()}
+            cost={c.switchCost(props.model.id)}
             yes={`确认${verb()}`}
             onYes={() => c.loadModel(props.model.id)}
           />
         </If>
       </View>
-      <If when={line()}><Text class="pl-[26px] text-note text-muted-foreground line-clamp-1">{line()}</Text></If>
+      <If when={line()}><Text class="text-note text-muted-foreground line-clamp-1">{line()}</Text></If>
     </>
   );
 }
@@ -499,7 +491,7 @@ function HiddenTray() {
   const c = useConsole();
   return (
     <If when={c.hasHiddenInRail()}>
-      <View class="mt-1 overflow-hidden rounded-[10px] border border-border">
+      <View class="mt-1 overflow-hidden rounded-(--radius) border border-border">
         <Collapsible
           open={c.hiddenOpen()}
           reveal
@@ -509,7 +501,7 @@ function HiddenTray() {
               <Each of={c.hiddenGroups()} key={(g) => g.key}>
                 {(g) => (
                   <View class="flex-row items-center gap-2">
-                    <Text class="min-w-0 flex-1 text-note text-foreground-2 line-clamp-1">{groupLabel(g())}</Text>
+                    <MiddleCut text={groupLabel(g())} class="text-note text-foreground-2" />
                     <Button small kind="ghost" label="显示" name={`显示 ${groupLabel(g())}`} onPress={() => c.setGroupHidden(g().key, false)} />
                   </View>
                 )}
@@ -517,7 +509,7 @@ function HiddenTray() {
               <Each of={c.hiddenModels()} key={(h) => h.model.id}>
                 {(h) => (
                   <View class="flex-row items-center gap-2">
-                    <Text class="min-w-0 flex-1 text-note text-foreground-2 line-clamp-1">{h().model.name}</Text>
+                    <MiddleCut text={h().model.name} class="text-note text-foreground-2" />
                     <Button small kind="ghost" label="显示" name={`显示 ${h().model.name}`} onPress={() => c.setModelHidden(h().model.id, false)} />
                   </View>
                 )}
@@ -543,13 +535,13 @@ function HiddenTray() {
   );
 }
 
-const quietRow = () => `flex-row items-center gap-2 rounded-[10px] border border-border px-2.5 py-2 ${feel()} hover:border-border-strong hover:bg-raised/55 active:scale-[0.98] motion-reduce:active:scale-100`;
+const quietRow = () => `flex-row items-center gap-2 rounded-(--radius) border border-border px-2.5 py-2 ${feel()} hover:border-border-strong hover:bg-raised/55 active:scale-[0.98] motion-reduce:active:scale-100`;
 
 function UpdateRow(props: { version: string }) {
   const c = useConsole();
   return (
     <BaseButton class={quietRow()} onPress={c.openUpdate} accessibilityLabel={`新版本 ${props.version}，查看更新说明`} tooltip={hint(() => "在浏览器里打开发布页；下载和替换由你自己完成", "top")}>
-      <Dot tone="clay" />
+      <Dot tone="accent" />
       <Text class="flex-1 text-body text-foreground line-clamp-1">{`新版本 ${props.version}`}</Text>
       <Text class="text-note text-muted-foreground">查看</Text>
     </BaseButton>
@@ -575,7 +567,6 @@ function Account() {
           popupStartingClass="opacity-0 scale-[0.96] translate-y-1.5"
           trigger={
             <View class={quietRow()} role="button" accessibilityLabel="账号" tooltip={hint(() => "账号：换号、刷新余额、退出", "top")}>
-              <Dot tone="success" />
               <Text class="flex-1 text-body text-foreground line-clamp-1">{maskEmail(c.account().email)}</Text>
               <Icon src={moreIcon} />
             </View>
@@ -595,11 +586,13 @@ export function ThemeButton() {
   const c = useConsole();
   const dark = () => c.theme() === "dark";
   const label = () => (dark() ? "切换到浅色" : "切换到深色");
+  let button: ViewRef | undefined;
   return (
     <BaseButton
+      ref={(v: ViewRef) => (button = v)}
       accessibilityLabel={label()}
       tooltip={hint(label, "top")}
-      onPress={() => c.setTheme(dark() ? "light" : "dark")}
+      onPress={() => void spreadFrom(button, () => c.setTheme(dark() ? "light" : "dark"))}
       class={`size-[34px] items-center justify-center rounded-(--radius) ${feel()} hover:bg-raised active:scale-[0.92] motion-reduce:active:scale-100`}
     >
       <View class={`absolute transition duration-300 ease-settle ${dark() ? "" : "opacity-0 rotate-90 scale-50"}`}><Icon src={moonIcon} /></View>

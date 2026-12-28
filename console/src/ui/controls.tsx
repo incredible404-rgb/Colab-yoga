@@ -8,22 +8,22 @@ import { feel, spring, sweepOf, tint } from "./motion";
 import { Swap } from "./text";
 
 /** A color role of theme.json. Written out as whole class names, which the bundler checks. */
-export type Tone = "success" | "warning" | "destructive" | "info" | "clay" | "idle";
+export type Tone = "success" | "warning" | "destructive" | "info" | "accent" | "billing" | "idle";
 
 export const toneText: Record<Tone, string> = {
-  success: "text-success", warning: "text-warning", destructive: "text-destructive", info: "text-info", clay: "text-clay", idle: "text-idle",
+  success: "text-success", warning: "text-warning", destructive: "text-destructive", info: "text-info", accent: "text-accent", billing: "text-billing", idle: "text-idle",
 };
 const toneBg: Record<Tone, string> = {
-  success: "bg-success", warning: "bg-warning", destructive: "bg-destructive", info: "bg-info", clay: "bg-clay", idle: "bg-idle",
+  success: "bg-success", warning: "bg-warning", destructive: "bg-destructive", info: "bg-info", accent: "bg-accent", billing: "bg-billing", idle: "bg-idle",
 };
 const toneWash: Record<Tone, string> = {
-  success: "bg-success/16", warning: "bg-warning/16", destructive: "bg-destructive/16", info: "bg-info/16", clay: "bg-clay/16", idle: "bg-idle/16",
+  success: "bg-success/16", warning: "bg-warning/16", destructive: "bg-destructive/16", info: "bg-info/16", accent: "bg-accent/16", billing: "bg-billing/16", idle: "bg-idle/16",
 };
 
-export type Ink = "foreground" | "foreground-2" | "muted-foreground" | "primary-foreground" | "off" | "success" | "warning" | "clay";
+export type Ink = "foreground" | "foreground-2" | "muted-foreground" | "primary-foreground" | "off" | "success" | "warning" | "accent";
 
 export function Icon(props: { src: ImageAsset; size?: number; ink?: Ink }) {
-  return <Image src={props.src} style={{ width: props.size ?? 16, height: props.size ?? 16, tintColor: token(props.ink ?? "foreground-2") }} />;
+  return <Image src={props.src} style={{ width: props.size ?? 16, height: props.size ?? 16, tintColor: String(token(props.ink ?? "foreground-2")) }} />;
 }
 
 /** The hint under the pointer. "" shows none. */
@@ -38,6 +38,15 @@ export function hint(text: () => string | undefined, placement: "top" | "bottom"
     >
       <Text class="text-note text-popover-foreground">{text()}</Text>
     </Tooltip>
+  );
+}
+
+/** A name whose end tells it from the next one: it is cut in the middle, and whole under the pointer. */
+export function MiddleCut(props: { text: string; class?: string; full?: string }) {
+  return (
+    <View class="min-w-10 flex-1" tooltip={hint(() => props.full ?? props.text)}>
+      <Text class={props.class} style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{props.text}</Text>
+    </View>
   );
 }
 
@@ -174,14 +183,14 @@ export function Pill(props: { text: string; tone: Tone }) {
 
 export function Chip(props: { text: string }) {
   return (
-    <View class="rounded-full border border-border-strong px-2.5 py-[3px]">
+    <View class="rounded-(--radius-row) bg-raised px-[9px] py-[3px]">
       <Text class="text-note text-foreground-2">{props.text}</Text>
     </View>
   );
 }
 
 /** One choice of a few, whose thumb slides to the one chosen. Optional `note` puts a quiet
- * second line under each label (e.g. GPU VRAM) highlighted in clay when selected. */
+ * second line under each label (e.g. GPU VRAM) highlighted in accent when selected. */
 export function Segmented<T extends string | number>(props: {
   label: string;
   value: T;
@@ -191,19 +200,19 @@ export function Segmented<T extends string | number>(props: {
   return (
     <Tabs
       accessibilityLabel={props.label}
-      class="flex-row flex-wrap self-start rounded-(--radius) bg-raised p-[3px]"
-      indicatorClass="inset-y-[3px] rounded-md bg-card shadow-sm"
+      class="flex-row flex-wrap self-start rounded-(--radius) bg-panel p-[3px]"
+      indicatorClass="inset-y-[3px] rounded-[9px] bg-lift"
     >
       <Each of={props.options} key={(o) => o.value}>
         {(o) => (
           <Tab
             selected={props.value === o().value}
             onPress={() => props.value !== o().value && props.onChange(o().value)}
-            class="group items-center justify-center rounded-md px-3.5 py-1.5 focus-visible:ring-2 focus-visible:ring-ring"
+            class="group min-w-[76px] items-center justify-center rounded-[9px] px-[18px] py-[7px] focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Text class={`text-body font-semibold text-foreground-2 ${tint()} group-hover:text-foreground group-selected:text-foreground`}>{o().label}</Text>
             <If when={o().note}>
-              {(n) => <Text class={`text-[11px] text-muted-foreground ${tint()} group-selected:text-clay`}>{n()}</Text>}
+              {(n) => <Text class={`max-w-[300px] text-[11px] text-muted-foreground ${tint()} line-clamp-1 group-selected:text-accent`}>{n()}</Text>}
             </If>
           </Tab>
         )}
@@ -220,6 +229,8 @@ export function Field(props: {
   masked?: boolean;
   bare?: boolean;
   autoFocus?: boolean;
+  /** Words, not an address or a code. */
+  plain?: boolean;
   class?: string;
   onSubmit?: () => void;
 }) {
@@ -233,8 +244,9 @@ export function Field(props: {
         placeholder={props.placeholder}
         masked={props.masked}
         autoFocus={props.autoFocus}
+        autoCorrect={false}
         accessibilityLabel={props.label}
-        class={`h-[34px] rounded-(--radius) border border-input bg-raised px-3 font-mono text-body text-foreground ${tint()} placeholder:text-off hover:border-off focus:border-ring`}
+        class={`h-[34px] rounded-(--radius) border border-input bg-raised px-3 ${props.plain ? "" : "font-mono"} text-body text-foreground ${tint()} placeholder:text-off hover:border-off focus:border-ring`}
       />
     </View>
   );

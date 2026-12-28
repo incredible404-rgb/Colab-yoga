@@ -1,10 +1,9 @@
-// Pictures of the real window, for looking at, in .nsh/snapshots:
+// Pictures of the real window, for looking at, in .nsh/snapshot-<name>.png:
 //   On Windows, run inside a hidden desktop (CreateDesktopW) so no NshWindow appears on Default!
-import fs from "fs/promises";
 import { open, test } from "nsh/test";
 import type { SceneName } from "../tests/fakeHost";
 
-const views: { name: string; scene: SceneName; theme?: string; page?: string; width?: number; height?: number; ms?: number; press?: string[]; keys?: string[]; then?: string[]; after?: number }[] = [
+const views: { name: string; scene: SceneName; theme?: string; look?: Record<string, unknown>; page?: string; width?: number; height?: number; ms?: number; press?: string[]; keys?: string[]; then?: string[]; after?: number }[] = [
   { name: "none-dark", scene: "none" },
   { name: "serving-dark", scene: "serving", ms: 60_000 },
   { name: "serving-light", scene: "serving", theme: "light", ms: 60_000 },
@@ -25,7 +24,15 @@ const views: { name: string; scene: SceneName; theme?: string; page?: string; wi
   { name: "empty-dark", scene: "empty" },
   { name: "waking-dark", scene: "none", press: ["role:toolbar >> role:button[唤醒 G4]"], ms: 5600 },
   { name: "grab-dark", scene: "scarce", press: ["role:toolbar >> role:button[唤醒 G4]"], ms: 4000, then: ["role:button[一直抢 G4]"], after: 5500 },
-  { name: "mcp-dark", scene: "mcpTaken", press: ["role:button[MCP 桥：启动]"], ms: 1500 },
+  { name: "mcp-dark", scene: "mcpTaken", page: "connection", press: ["role:button[启动本机 MCP]"], ms: 1500 },
+  { name: "look-dark", scene: "serving", page: "look" },
+  { name: "look-warm-light", scene: "serving", page: "look", theme: "light", look: { style: "warm" } },
+  { name: "serving-warm-dark", scene: "grouped", look: { style: "warm" }, ms: 60_000 },
+  { name: "serving-blue-dark", scene: "billing10", look: { style: "black", canvas: { dark: "#0B1020" }, accent: "#8B7CF6" }, ms: 60_000 },
+  { name: "agents-dark", scene: "agents", press: ["role:button[Agent：接入…]"], ms: 1500 },
+  { name: "release-fails-dark", scene: "releaseFails", press: ["role:toolbar >> role:button[释放]", "role:alertdialog >> role:button[释放]"], ms: 4000 },
+  { name: "control-fails-light", scene: "controlFails", theme: "light", press: ["role:toolbar >> role:button[续时]"], ms: 1500 },
+  { name: "logs-narrow-dark", scene: "serving", width: 1100, height: 700, press: ["role:button[日志]"], ms: 1500 },
   { name: "failed-dark", scene: "wakeFails", press: ["role:toolbar >> role:button[唤醒 G4]"], ms: 4000 },
   { name: "loading-light", scene: "empty", theme: "light", press: ["role:button[加载模型]", "role:button[加载上次使用]"], ms: 8000 },
   { name: "picker-dark", scene: "empty", press: ["role:button[加载模型]"] },
@@ -39,16 +46,15 @@ const views: { name: string; scene: SceneName; theme?: string; page?: string; wi
 
 for (const v of views) {
   test(v.name, async () => {
-    await fs.mkdir(".nsh/snapshots", { recursive: true }).catch(() => {});
     const app = await open("../tests/Harness.tsx", {
       platform: "windows",
       width: v.width ?? 1440,
       height: v.height ?? 900,
       clock: { time: new Date("2026-01-01T12:00:00Z") },
-      storage: { scene: v.scene, theme: v.theme ?? "dark", page: v.page ?? "dashboard" },
+      storage: { scene: v.scene, theme: v.theme ?? "dark", page: v.page ?? "dashboard", ...(v.look ? { look: JSON.stringify(v.look) } : {}) },
     });
-    const picture = () => app.window("main").screenshot(`.nsh/snapshots/${v.name}.png`);
-    if (!(await picture().then(() => true, () => false))) return;
+    const picture = () => app.window("main").screenshot(`.nsh/snapshot-${v.name}.png`);
+    await picture();
     await app.clock!.runFor(2500);
     for (const p of v.press ?? []) {
       await app.press(p);

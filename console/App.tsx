@@ -1,17 +1,25 @@
-// Colab-yoga is a management console for a Colab GPU that serves the owner's LLMs to the web UI,
-// Magpie and MCP: what it costs, which model runs, and whether each way in works. It lives in the
-// tray; the window is opened on demand and closing it gives its memory back.
+// Colab-yoga is a management console for a Colab GPU that serves the owner's LLMs to the web UI and
+// to agents: what it costs, which model runs, and whether each way in works. It lives in the tray;
+// the window is opened on demand and closing it gives its memory back.
 
 import { effect, mount, signal } from "nsh";
 import { Application, Tray, Window } from "nsh/desktop";
 import process from "process";
-import trayHeldIcon from "./resources/tray-held.png";
 import trayIcon from "./resources/tray.png";
+import trayHeldIcon from "./resources/tray-held.png";
+import warmIcon from "./resources/tray-warm.png";
+import warmHeldIcon from "./resources/tray-warm-held.png";
+import { serveAgents } from "./src/agents";
 import { Store } from "./src/context";
 import { systemHost } from "./src/core/systemHost";
 import { type TrayInput, trayKeepSubmenuItems, traySignature, trayStatusLine, trayTooltip } from "./src/core/tray";
 import { Shell } from "./src/pages/Shell";
 import { type Console, createConsole } from "./src/store";
+
+/** From the installer: go, a new build is to take this one's place (close_consoles in tools/install.py). */
+const HAND_OVER = "--hotswap";
+/** From the keeper: be there, without a window. */
+const BACKGROUND = "--background";
 
 function trayInput(c: Console): TrayInput {
   const a = c.account();
@@ -33,7 +41,11 @@ function trayInput(c: Console): TrayInput {
     serverIdleMin: c.live()?.idle_timeout_minutes ?? 0,
     idleRemainingSec: c.idleRemaining(),
     connected: c.connected(),
-    tsURL: c.tsURL(),
+    releasing: c.releasing(),
+    unconfirmed: c.billingUnconfirmed() && (c.accountFailures() > 0 || a.active > 0),
+    unpriced: c.unpriced(),
+    keepPending: c.keepPending(),
+    warm: c.look().style === "warm",
     nowMs: c.now(),
   };
 }
@@ -46,10 +58,11 @@ function live(c: Console): void {
     c.shown.set(true);
     Window.get("main")?.focus();
   };
-  const quit = () => void c.quit(() => Application.quit());
+  const quit = () => c.quit(() => Application.quit());
   if (c.host.os === "windows") {
     Application.on("secondInstance", ({ args }) => {
-      if (args.includes("--background")) void c.checkReminders();
+      if (args.includes(HAND_OVER)) c.handOver(() => Application.quit());
+      else if (args.includes(BACKGROUND)) void c.checkReminders();
       else show();
     });
   } else {
@@ -67,7 +80,7 @@ function live(c: Console): void {
     const held = hasMachine && input.kept.mode === "hold";
     const isUntil = hasMachine && input.kept.mode === "until";
     Tray.set({
-      icon: held ? trayHeldIcon : trayIcon,
+      icon: input.warm ? (held ? warmHeldIcon : warmIcon) : held ? trayHeldIcon : trayIcon,
       tooltip: trayTooltip(input),
       onClick: show,
       menu: [
@@ -88,7 +101,7 @@ function live(c: Console): void {
         },
         { type: "separator" },
         { label: "打开 Colab-yoga", onSelect: show },
-        { label: "打开网页对话", disabled: !input.tsURL, onSelect: c.openWeb },
+        { label: "打开网页对话", onSelect: c.openWeb },
         {
           label: isUntil ? "续 1 小时" : "续时",
           disabled: held || (!input.connected && !isUntil),
@@ -102,7 +115,7 @@ function live(c: Console): void {
           },
         },
         { type: "separator" },
-        { label: "退出（GPU 由后台保活照常管理）", onSelect: quit },
+        { label: "退出", onSelect: quit },
       ],
     });
   });
@@ -125,6 +138,7 @@ function App() {
       restoreBounds
       open={ready()?.shown() ?? false}
       onModeChange={(e) => ready()?.minimized.set(e.minimized)}
+      onFocusChange={(e) => ready()?.focused.set(e.focused)}
       onOpenChange={(e) => {
         ready()?.shown.set(e.open);
         if (!e.open) void ready()?.trayHint();
@@ -135,11 +149,16 @@ function App() {
   );
 }
 
-mount(App);
-
-const c = await createConsole(await systemHost(import.meta.url));
-if (process.env.COLAB_YOGA_BACKGROUND === "1") c.shown.set(false);
-await c.host.writeFile(`${c.host.paths.configDir}/install.json`, `${JSON.stringify({ appDir: c.host.paths.appDir }, null, 2)}\n`)
-  .catch((e: unknown) => console.warn(`install.json: ${String(e)}`));
-ready.set(c);
-await c.start();
+const { args } = Application.launch();
+if (args.includes(HAND_OVER)) {
+  Application.quit(); // nothing was running to hand over
+} else {
+  mount(App);
+  const c = await createConsole(await systemHost(import.meta.url));
+  if (args.includes(BACKGROUND) || process.env.COLAB_YOGA_BACKGROUND === "1") c.shown.set(false);
+  await c.host.writeFile(`${c.host.paths.configDir}/install.json`, `${JSON.stringify({ appDir: c.host.paths.appDir }, null, 2)}\n`)
+    .catch((e: unknown) => console.warn(`install.json: ${String(e)}`));
+  ready.set(c);
+  void serveAgents(c);
+  await c.start();
+}

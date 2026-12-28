@@ -19,6 +19,7 @@ import {
 import { Button, hint, popup } from "../ui/controls";
 import { follow, tint } from "../ui/motion";
 import { Roll } from "../ui/text";
+import { Title } from "../ui/look";
 
 /** 3-segment thin bar (busy blue / loading amber / idle neutral) using the same glide spring as Gauge. */
 function UseBar(props: { busy: number; loading: number; idle: number }) {
@@ -184,7 +185,7 @@ export function UsageSection() {
             trigger={<Button small kind="ghost" label="往次" />}
           >
             <View class="w-[360px] gap-3 p-4">
-              <Text role="header" class="font-serif text-head text-popover-foreground">往次用量</Text>
+              <Title size="head" text="往次用量" class="text-popover-foreground" />
               <Text class="text-body font-medium tabular-nums text-popover-foreground">{summary().headline}</Text>
 
               <If when={hasPlotData()}>

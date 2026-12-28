@@ -2,7 +2,7 @@
 // VM, the bridge and the files they leave. It answers as they do, on the app's own clock, so a
 // test (or a recording) plays a whole session in no time. Every name in it is made up.
 
-import type { Reply } from "../src/core/access";
+import { LOCAL_URL, type Reply } from "../src/core/access";
 import type { BridgeCommand, Host } from "../src/core/host";
 import type { Json } from "../src/core/json";
 import { sha256Hex16 } from "../src/core/models";
@@ -40,6 +40,14 @@ export interface Scene {
   /** What the bridge says last when a grab is stopped. */
   stopLine: string;
   mcpError: string;
+  /** Why the local address does not answer, "" when it does. */
+  localProblem?: string;
+  /** The server refuses a control call with this. */
+  controlError?: string;
+  /** stop_all's answer, in place of one that went through. */
+  releaseAnswer?: Json;
+  /** The agents installed on this PC. */
+  agents?: string[];
   slotsBusy: number;
   idleRemaining: number;
   updateTag: string;
@@ -50,9 +58,9 @@ export interface Scene {
   keepDoc?: Json;
   /** Initial reminders.json document. */
   remindersDoc?: Json;
-  /** Server version reported by /api/status (defaults to 1.3.0). */
+  /** Server version reported by /api/status (defaults to SERVER). */
   serverVersion?: string;
-  /** Local server/colab_yoga_server.py SERVER_VERSION (defaults to 1.3.0). */
+  /** Local server/colab_yoga_server.py SERVER_VERSION (defaults to SERVER). */
   localServerVersion?: string;
   /** Simulate an older server with a stale runners_sha. */
   serverRunnersSha?: string;
@@ -77,6 +85,8 @@ export interface Scene {
   /** 1.0 server: simulate HTTP 409 message on POST /api/load_model while a prior model is stopping. */
   loadConflictMessage?: string;
 }
+
+const SERVER = "1.5.1";
 
 const MODELS: Record<string, FakeModelEntry> = {
   "atlas-32b": { slug: "atlas-32b", alias: "atlas-32b-q6", name: "Atlas 32B", tags: ["对话", "工具调用"], files: [{ size: 27.4e9 }], code: 'SERVICE_FQDN = "llm.example.ts.net"' },
@@ -178,8 +188,6 @@ export const scenes = {
     ...base,
     active: true,
     server: true,
-    serverVersion: "1.4.0",
-    localServerVersion: "1.4.0",
     serving: "atlas-32b-q6",
     mcp: true,
     forwards: true,
@@ -199,12 +207,14 @@ export const scenes = {
     ...base,
     active: true,
     server: true,
-    serverVersion: "1.4.0",
-    localServerVersion: "1.4.0",
     serving: "atlas-32b-q6",
     llmState: "stuck",
     use: { busy_s: 1200, loading_s: 300, idle_s: 1500 },
   },
+  localTaken: { ...base, active: true, server: true, serving: "atlas-32b-q6", localProblem: "端口 3427 被其他程序占用。腾出端口后，Colab-yoga 会自动重试。" },
+  releaseFails: { ...base, active: true, server: true, releaseAnswer: { ok: true, active_assignments: 1, burn_rate_hourly: 10.05 } },
+  controlFails: { ...base, active: true, server: true, serving: "atlas-32b-q6", controlError: "云端忙" },
+  agents: { ...base, active: true, server: true, serving: "atlas-32b-q6", agents: ["magpie", "claude", "codex"] },
   staleBalance: {
     ...base,
     authError: "网络超时",
@@ -220,7 +230,8 @@ export const scenes = {
 
 export type SceneName = keyof typeof scenes;
 
-const URL = "https://demo.gradio.live";
+/** The machine's, which the console reaches through the local address. */
+const URL = "https://7860-demo.colab.dev";
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export interface Calls {
@@ -303,7 +314,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     const online = scene.llmState ? scene.llmState === "ready" : !!scene.serving;
     const modelId = Object.values(modelsMap).find((m) => m.alias === scene.serving)?.slug ?? (loading?.id ?? "");
     return {
-      server_version: scene.serverVersion ?? "1.4.0",
+      server_version: scene.serverVersion ?? SERVER,
       runners_sha: pushedSha,
       gpu_name: "NVIDIA RTX PRO 6000 Blackwell Server Edition",
       vram_used_gb: vram, vram_total_gb: 95.6,
@@ -312,12 +323,13 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       uptime_seconds: (now - bootedAt) / 1000, cu_burn_rate_per_hour: rate,
       idle_timeout_minutes: idleMinutes,
       idle_remaining_seconds: Math.max(0, scene.idleRemaining - (now - idleFrom) / 1000),
+      ...(loading ? { loading_model_id: loading.id } : {}),
       is_downloading: downloading, is_loading_vram: vramLoading, task_progress: progress, task_message: message,
       console_lines: ["INFO  服务端已启动 :7860", "INFO  推理服务 :8081 健康检查通过"],
       ...(scene.use ? { use: scene.use } : {}),
       llm_server: {
         online,
-        ...(scene.llmState || scene.serverVersion === "1.4.0" ? { state: llmState } : {}),
+        state: llmState,
         alias: online ? (scene.serving ?? "") : "",
         model_id: modelId,
         slots_total: 4, slots_busy: online ? scene.slotsBusy : 0, n_ctx_per_slot: 262144, last_active_age_s: 12,
@@ -336,9 +348,67 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
           credits: scene.credits ?? [],
         };
 
+  const linked = new Set<string>();
+
+  /** The bridge's worker: it says who it is, writes a line at a time and ends, whoever watches. */
+  const startWorker = (kind: string, args: string[]): Json => {
+    const [gpu, load] = ["--gpu", "--load"].map((name) => args[args.indexOf(name) + 1]!);
+    const id = `run-${calls.bridge.length}`;
+    const who = { id, kind, pid: 1, started: Date.now() / 1000, gpu };
+    const say = (line: string) => void files.set(paths.workerLog, `${files.get(paths.workerLog)}${(Date.now() / 1000).toFixed(1)}\t${line}\n`);
+    files.set(paths.worker, JSON.stringify(who));
+    files.set(paths.workerLog, "");
+    files.delete(paths.workerStop);
+    void runWake(gpu!, kind, args.includes("--load") ? load : undefined, say).then((exit) =>
+      files.set(paths.worker, JSON.stringify({ ...who, ended: Date.now() / 1000, exit })));
+    return { ok: true, id, gpu };
+  };
+  const runWake = async (gpu: string, kind: string, load: string | undefined, say: (line: string) => void): Promise<number> => {
+    await wait(300);
+    say("WAKE_LOG: 🔍 检查账号下已有的实例...");
+    await wait(900);
+    for (let n = 1; kind === "grab" && n <= scene.refusals; n++) {
+      say(`WAKE_GRAB: ${JSON.stringify({ attempt: n, waited_s: n * 2, next_s: 2, reason: "没有可用的后端（503）" })}`);
+      for (let ms = 0; ms < 2000 && !files.has(paths.workerStop); ms += 100) await wait(100);
+      if (files.has(paths.workerStop)) {
+        say(`WAKE_ERROR: ${scene.stopLine}`);
+        return 1;
+      }
+    }
+    const lines: [number, string][] = [
+      [0, `WAKE_LOG: 🚀 申请分配 ${gpu} 云端虚拟机...`],
+      [1600, `WAKE_LOG: ✅ 成功分配 ${gpu} 云端虚拟机！正在等待容器内核就绪...`],
+      [0, `WAKE_MACHINE: ${JSON.stringify({ endpoint: "gpu-g4-s-asso1c0-3i88", accel: gpu })}`],
+      [1800, "WAKE_LOG: 🔌 连接内核，检查连通性..."],
+      [1700, "WAKE_LOG: 📦 上传 colab_yoga_server.py 与模型清单..."],
+      [1600, "WAKE_LOG: 🔑 下发控制接口令牌..."],
+    ];
+    for (const [ms, line] of scene.wakeError ? lines.slice(0, 1) : lines) {
+      await wait(ms);
+      say(line);
+      if (line.startsWith("WAKE_MACHINE:")) scene.active = true;
+    }
+    await wait(1200);
+    if (scene.wakeError) {
+      say(`WAKE_ERROR: ${scene.wakeError}`);
+      return 1;
+    }
+    Object.assign(scene, { active: true, server: true });
+    bootedAt = Date.now();
+    idleFrom = Date.now();
+    if (load && modelsMap[load]) {
+      const m = modelsMap[load]!;
+      scene.serving = null;
+      loading = { id: m.slug, alias: m.alias, at: Date.now() };
+    }
+    say(`WAKE_URL: ${URL}`);
+    await wait(700);
+    return 0;
+  };
+
   const argVal = (args: string[], prefix: string) => args.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? "";
 
-  const answers: Record<Exclude<BridgeCommand, "wake">, (args: string[]) => Json> = {
+  const answers: Record<BridgeCommand, (args: string[]) => Json> = {
     auth_status: account,
     auth_url: () => ({ auth_url: "https://accounts.example.com/auth" }),
     auth_code: ([code]) => {
@@ -351,6 +421,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       return { ok: true };
     },
     stop_all: () => {
+      if (scene.releaseAnswer) return scene.releaseAnswer;
       Object.assign(scene, { active: false, server: false, serving: null });
       return { ok: true, active_assignments: 0, burn_rate_hourly: 0, paid_balance: 1276.8 };
     },
@@ -401,6 +472,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       pushedSha = sha256Hex16(raw);
       return { ok: true, state: "sent", runners_sha: pushedSha };
     },
+    model_init: () => ({ ok: true, state: scene.runners ? "current" : "own" }),
     model_inspect: (args) => {
       const link = args.at(-1) ?? "";
       if (link.includes("notfound")) return { ok: false, error: "找不到这个仓库。" };
@@ -431,7 +503,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
         tags: [choice.toUpperCase()], files: [{ size: 26.2e9 }], added: true, code: "",
       };
       writeRunners();
-      return { ok: true, slug, name, alias: slug, magpie: "ok" };
+      return { ok: true, slug, name, alias: slug };
     },
     model_remove: (args) => {
       const slug = args.at(-1) ?? "";
@@ -440,7 +512,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       delete modelsMap[slug];
       if (!entry.added && !removedList.some((r) => r.slug === slug)) removedList.push({ slug, name: entry.name });
       writeRunners();
-      return { ok: true, slug, name: entry.name, magpie: "ok" };
+      return { ok: true, slug, name: entry.name };
     },
     model_restore: (args) => {
       const slug = args.at(-1) ?? "";
@@ -448,7 +520,7 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       const item = idx >= 0 ? removedList.splice(idx, 1)[0]! : { slug, name: slug };
       modelsMap[slug] = { slug, alias: slug, name: item.name, engine: "llamacpp", tags: ["恢复"], files: [{ size: 12e9 }], code: "" };
       writeRunners();
-      return { ok: true, slug, name: item.name, magpie: "ok" };
+      return { ok: true, slug, name: item.name };
     },
     model_list: () => {
       if (scene.outdatedHelper) return { ok: false, state: "outdated", error: "helper is too old" };
@@ -459,12 +531,31 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       scene.mcp = true;
       return { ok: true, state: "started", error: "" };
     },
+    mcp_stop: () => {
+      scene.mcp = false;
+      return { ok: true, state: "stopped", error: "" };
+    },
+    mcp_folder: () => ({ ok: true, state: "saved", error: "" }),
+    local_start: () => ({ ok: true, port: 1, key: "k", problem: scene.localProblem ?? "" }),
+    agents: ([action, id]) => {
+      if (action === "refresh") return { ok: true, refreshed: true };
+      if (action === "add") linked.add(id!);
+      if (action === "remove") linked.delete(id!);
+      const link = (a: string) => ({
+        id: a, agent: { magpie: "Magpie", claude: "Claude Code", codex: "Codex" }[a], state: linked.has(a) ? "added" : "not_added", problem: "", runs: `${a} …`,
+      });
+      return action === "look" ? { ok: true, links: (scene.agents ?? []).map(link) } : { ok: true, link: link(id!) };
+    },
+    grab_status: () => ({ alive: true }),
+    grab_start: (args) => startWorker("grab", args),
+    wake_start: (args) => startWorker(args.some((a) => a.length > "--expect-endpoint=".length && a.startsWith("--expect-endpoint=")) ? "redeploy" : "wake", args),
     probe: () => ({ ok: true, results: [] }),
   };
 
   const get = (url: string): Reply => {
     const ok = (body: unknown): Reply => ({ status: 200, body: JSON.stringify(body) });
     if (url.startsWith("http://127.0.0.1:3426")) return scene.mcp ? ok({ ok: true, server: "local_mcp" }) : { error: "拒绝连接" };
+    if (url.startsWith(LOCAL_URL) && !scene.server) return { status: 503, body: "{}" };
     if (scene.strataUnloaded && url.endsWith("/health")) return ok({ status: "ok", loaded: false });
     if (!scene.serving) return { error: "超时" };
     if (url.endsWith("/v1/models")) return ok({ data: [{ id: scene.serving, meta: { n_ctx: 262144 } }] });
@@ -476,8 +567,8 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
     os: "windows",
     paths,
     defaultMcpRoot: "C:\\Users\\someone\\Documents",
-    version: "0.7.0",
-    localServerVersion: scene.localServerVersion ?? "1.4.0",
+    version: "1.0.0",
+    localServerVersion: scene.localServerVersion ?? SERVER,
     readFile: async (path) => {
       const text = files.get(path);
       return text === undefined ? null : { text, modifiedAt: Date.now() };
@@ -487,13 +578,19 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       const text = files.get(path);
       return text === undefined ? null : `${path}|${text}`;
     },
-    async request(url, init) {
+    request: async () => {
+      throw new Error("connection refused");
+    },
+    async door(_, method, at, posted) {
+      if (at === "/identity") return { status: 200, json: { problem: scene.localProblem ?? "" } };
+      if (!at.startsWith("/server")) return { status: 200, json: {} };
       await wait(60);
-      if (!scene.server || !url.startsWith(URL)) throw new Error("connection refused");
-      if (init.token !== "t-1") return { status: 401, json: {} };
-      const path = url.slice(URL.length);
-      if (init.method === "POST") {
-        calls.posts.push({ path, body: init.body ?? {} });
+      if (!scene.server) return { status: 502, json: { error: { message: "后端暂时没有应答，几秒后再试。" } } };
+      const path = at.slice("/server".length);
+      const init = { body: posted };
+      if (method === "POST") {
+        calls.posts.push({ path, body: posted ?? {} });
+        if (scene.controlError && path !== "/api/disconnect") return { status: 409, json: { message: scene.controlError } };
         if (path === "/api/touch") idleFrom = Date.now();
         if (path === "/api/config_idle") idleMinutes = Number(init.body!.idle_timeout_minutes);
         if (path === "/api/unload_model") {
@@ -523,54 +620,10 @@ export function fakeHost(name: SceneName): { host: Host; scene: Scene; files: Ma
       calls.bridge.push([command, ...args].join(" "));
       const delay = command === "stop_all" ? 1500 : command === "auth_status" && scene.authDelayMs ? scene.authDelayMs : 200;
       await wait(delay);
-      return answers[command as Exclude<BridgeCommand, "wake">](args);
+      return answers[command](args);
     },
-    wake(gpu, grab, onLine, loadModelId) {
-      calls.bridge.push(`wake --gpu ${gpu}${grab ? " --grab --stdin-cancel" : ""}${loadModelId ? ` --load ${loadModelId}` : ""}`);
-      let cancelled = false;
-      const run = async () => {
-        await wait(500);
-        onLine("WAKE_LOG: 🔍 检查账号下已有的实例...");
-        await wait(900);
-        for (let n = 1; grab && n <= scene.refusals; n++) {
-          onLine(`WAKE_GRAB: ${JSON.stringify({ attempt: n, waited_s: n * 2, next_s: 2, reason: "没有可用的后端（503）" })}`);
-          for (let ms = 0; ms < 2000 && !cancelled; ms += 100) await wait(100);
-          if (cancelled) {
-            onLine(`WAKE_ERROR: ${scene.stopLine}`);
-            throw new Error("bridge exited with 1");
-          }
-        }
-        const lines: [number, string][] = [
-          [0, `WAKE_LOG: 🚀 申请分配 ${gpu} 云端虚拟机...`],
-          [1600, `WAKE_LOG: ✅ 成功分配 ${gpu} 云端虚拟机！正在等待容器内核就绪...`],
-          [0, `WAKE_MACHINE: ${JSON.stringify({ endpoint: "gpu-g4-s-asso1c0-3i88", accel: gpu })}`],
-          [1800, "WAKE_LOG: 🔌 连接内核，检查连通性..."],
-          [1700, "WAKE_LOG: 📦 上传 colab_yoga_server.py 与模型清单..."],
-          [1600, "WAKE_LOG: 🔑 下发控制接口令牌..."],
-        ];
-        for (const [ms, line] of scene.wakeError ? lines.slice(0, 1) : lines) {
-          await wait(ms);
-          onLine(line);
-        }
-        await wait(1200);
-        if (scene.wakeError) {
-          onLine(`WAKE_ERROR: ${scene.wakeError}`);
-          throw new Error("bridge exited with 1");
-        }
-        Object.assign(scene, { active: true, server: true });
-        bootedAt = Date.now();
-        idleFrom = Date.now();
-        if (loadModelId && modelsMap[loadModelId]) {
-          const m = modelsMap[loadModelId]!;
-          scene.serving = null;
-          loading = { id: m.slug, alias: m.alias, at: Date.now() };
-        }
-        onLine(`WAKE_URL: ${URL}`);
-        await wait(700);
-      };
-      return { done: run(), cancel: () => (cancelled = true), landed: () => {} };
-    },
-    magpie: async () => ({ installed: true, providerId: "colab", providerName: "Colab", off: false, gatewayUp: true, models: Object.values(modelsMap).map((m) => m.alias) }),
+    isFolder: async (path) => !path.includes("nowhere"),
+    magpie: async () => ({ installed: true, plugin: false, providerId: "colab", providerName: "Colab", off: false, gatewayUp: true, models: Object.values(modelsMap).map((m) => m.alias) }),
     notify: (title, body) => void calls.notified.push(`${title}：${body}`),
     openUrl: (url) => void calls.opened.push(url),
     openFolder: (path) => void calls.opened.push(path),

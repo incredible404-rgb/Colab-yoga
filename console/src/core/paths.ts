@@ -16,6 +16,11 @@ export interface Paths {
   keep: string;
   /** Keeper-emitted reminders about a running machine. */
   reminders: string;
+  /** The bridge's worker that runs or ran last (worker.ts): who it is, what it said, and where its id
+   * goes to stop a grab. */
+  worker: string;
+  workerLog: string;
+  workerStop: string;
   /** The server's control token, written by the bridge (wake, discover_url). */
   token: string;
   /** Local server/colab_yoga_server.py path for reading SERVER_VERSION. */
@@ -68,6 +73,9 @@ export function pathsFor(local: string, appDir: string, env: Env): Paths {
     history: `${cfg}/history.json`,
     keep: `${cfg}/keep.json`,
     reminders: `${cfg}/reminders.json`,
+    worker: `${cfg}/grab.json`,
+    workerLog: `${cfg}/grab.log`,
+    workerStop: `${cfg}/grab.stop`,
     token: `${cfg}/server_token.json`,
     serverPy: `${appDir}/server/colab_yoga_server.py`,
     runners,

@@ -1,16 +1,47 @@
 // What the access card says about each way in, and the one-word summary of the local MCP.
 
+import { LOCAL_URL, magpieLists } from "./core/access";
 import type { Console } from "./store";
 import type { Tone } from "./ui/controls";
 
 export interface WayIn {
-  title: "网页对话" | "Magpie" | "OpenAI 兼容 API" | "MCP 桥";
+  title: "网页对话" | "Agent" | "OpenAI 兼容 API" | "其他设备" | "模型用这台电脑";
   value: string;
   tone: Tone;
   note: string;
-  actions: { label: string; run: () => void }[];
+  /** The note shows while it works too. */
+  always?: boolean;
+  actions: { label: string; off?: string; run: () => void }[];
   /** The card's own fallback: it does the thing by hand when the normal route is down. */
   manual?: { label: string; busy: boolean; run: () => void };
+}
+
+type RouteState = "ok" | "warn" | "down" | "idle";
+const tones: Record<RouteState, Tone> = { ok: "success", warn: "warning", down: "destructive", idle: "idle" };
+export const OLD_SERVER = "后端是旧版，还不支持本机地址。在「连接」页点「重新部署后端」，模型不受影响。";
+
+/** Whether the model is reached at `base`. A server's report names the model; only a probe of this
+ * address can say a client here will reach it. A working tailnet never proves the local API works. */
+export function routeState(c: Console, base: string): { state: RouteState; note: string } {
+  const say = (state: RouteState, note = "") => ({ state, note });
+  const local = base === "" || base === LOCAL_URL;
+  const on = c.served();
+  const { at, llama, tail } = c.access();
+  const probe = local || llama.base === base ? llama : tail;
+  if (c.releasing()) return say("idle", "正在释放实例。");
+  if (local && c.localError()) return say("down", c.localError());
+  if (c.wake()?.grab) return say("idle", "还没有实例。抢到并加载模型后可用。");
+  if (c.loadingModel()) return say("idle", "正在装载模型，完成后会重新检测。");
+  if (c.noRuntime()) return say("idle", "没有实例。唤醒并加载模型后可用。");
+  if (c.wake() && !on) return say("idle", "正在唤醒，加载模型后可用。");
+  if (local && !c.localWorks()) return say("down", OLD_SERVER);
+  if (!c.connected() && (local || !on)) return say("down", "后端没连上，正在自动找回。");
+  if (c.modelStuck()) return say("down", "模型没有反应，请重新加载或切换模型。");
+  if (!on) return say("idle", "还没有加载模型。");
+  if (!at || (probe.base && probe.base !== base) || (!local && !probe.base)) return say("idle", "检测中…");
+  if (!probe.ok) return say("down", `模型在跑，但这个地址连不上（${probe.error}）。稍后会重试。`);
+  if (on.alias && on.alias !== probe.alias) return say("warn", "这个地址返回的模型与实例不一致，正在重新检测。");
+  return say("ok");
 }
 
 type McpState =
@@ -43,81 +74,79 @@ export function mcpState(c: Console): McpState {
 
 export const mcpSummary = (c: Console) => mcpWords[mcpState(c)];
 
-type Said = [tone: Tone, note: string];
+/** The bridge to this PC's files is an extra. It has a place on the dashboard only while it is in
+ * use or somebody tried to start it; otherwise it waits on the connection page. */
+export const mcpShown = (c: Console): boolean =>
+  c.access().mcp.up || c.mcpStarting() || !!c.mcpError() || !!c.live()?.llm_server?.mcp?.forwards;
 
-/** Nothing runs that a way in could reach: what is down then is only what a wake will bring up. */
-const noRuntime = (c: Console) => !c.connected() && (!c.wake() || !!c.wake()?.grab) && c.account().active === 0 && !c.access().llama.ok;
-const grabbingNow = (c: Console) => !!c.wake()?.grab;
-
-function tailnetSaid(c: Console, ok: string): Said {
-  const { at, llama } = c.access();
-  if (!c.tsURL()) return ["idle", "没配置 Tailscale 地址，去「连接」页填写。"];
-  if (!at) return ["idle", "检测中…"];
-  if (grabbingNow(c)) return ["idle", "还没有实例。抢到并加载模型后可用。"];
-  if (noRuntime(c)) return ["idle", "没有实例。唤醒并加载模型后可用。"];
-  if (llama.ok) return ["success", ok];
-  return ["destructive", `不通（${llama.error}）：云端没有模型在跑，或这台电脑没连上 Tailscale。`];
-}
-
-function magpieSaid(c: Console, model: string): Said {
-  const { at, llama, magpie: m } = c.access();
-  if (!at) return ["idle", "检测中…"];
-  if (!m.providerId && !m.installed) return ["idle", "未安装 Magpie（可选，直接用 OpenAI 兼容 API 的 /v1 接口即可）。"];
-  if (!m.providerId) return ["warning", "Magpie 里没有指向这个 Tailscale 地址的供应商。"];
-  if (m.off) return ["warning", `「${m.providerName}」供应商在 Magpie 里是关闭的，各 agent 选不到 ${m.providerId}/*；在 Magpie 里打开即可。`];
-  if (grabbingNow(c)) return ["idle", "还没有实例。抢到并加载模型后各 agent 可选。"];
-  if (noRuntime(c)) return ["idle", "没有实例。唤醒并加载模型后各 agent 可选。"];
-  if (m.gatewayUp === null) return ["idle", "没找到 magpie 命令，无法确认网关。"];
-  if (!m.gatewayUp) return ["destructive", "Magpie 网关没在运行。"];
-  if (!llama.ok) return ["destructive", "供应商已开，但云端没有模型在跑。"];
-  if (!m.models.includes(llama.alias)) return ["warning", "当前模型不在该供应商的模型列表里（colab_kernel.py --sync-magpie 会补上）。"];
-  return ["success", `各 agent 选 ${model} 即可。`];
-}
-
-function mcpSaid(c: Console): Said {
-  if (c.access().at && !c.access().mcp.up) {
-    if (c.mcpStarting()) return ["idle", "正在启动本机 MCP 桥…"];
-    if (c.mcpError()) return ["destructive", `手动启动没成功：${c.mcpError()}`];
+/** The agents' row speaks for Magpie where it has this model and something is wrong with that, for
+ * it stands between the agents and the model. */
+function agentsState(c: Console, model: RouteState): { state: RouteState; note: string } {
+  const m = c.access().magpie;
+  if (model !== "ok" || !m.providerId || m.off) return { state: model, note: "" };
+  if (m.gatewayUp === false) return { state: "warn", note: "Magpie 没有在运行，打开它就行。" };
+  if (!magpieLists(m, c.access().llama.alias)) {
+    return { state: "warn", note: `Magpie 的「${m.providerName}」里没有正在运行的模型${m.plugin ? "，在 Magpie 里点「拉取模型列表」刷新即可" : ""}。` };
   }
+  return { state: "ok", note: "" };
+}
+
+function mcpNote(c: Console): { tone: Tone; note: string } {
+  if (c.mcpStarting()) return { tone: "idle", note: "正在启动…" };
+  if (c.mcpError()) return { tone: "destructive", note: `没能启动：${c.mcpError()}` };
+  if (!c.access().mcp.up) return { tone: "destructive", note: `本机这一头没在运行（${c.access().mcp.error}），网页里的本机工具暂时不可用。` };
   const state = mcpState(c);
   const { tone, text } = mcpWords[state];
   switch (state) {
-    case "checking":
-      return [tone, c.access().at ? "本机 MCP 已就绪，正在检查云端连接…" : "检测中…"];
-    case "quiet":
-      return [tone, "可选：配置 local_tailscale_ip 并安装 Node + Pi 后，可让云端模型读写本机文件；需要时可以手动启动。"];
-    case "down":
-      return [tone, `本机 MCP 没在运行：${c.access().mcp.error}；网页里的本机工具暂时不可用。`];
-    case "localOnly":
-      return [tone, "本机已就绪 · 未配 local_tailscale_ip，云端暂不转发。"];
+    case "localOnly": return { tone, note: "本机已就绪。云端连到这台电脑要经过 Tailscale，还没配置。" };
+    case "connected": return { tone, note: "" };
     case "noForward":
-    case "unreachable":
-      return [tone, `${text}：服务端会在 15 秒内自动补上转发；仍不通就检查本机 Tailscale。`];
-    case "connected":
-      return [tone, "本机工具已连通，默认工作目录见上方。"];
-    case "offline":
-      return [tone, "本机 MCP 已就绪；尚未连接云端。"];
+    case "unreachable": return { tone, note: `${text}，云端会在 15 秒内自动重试。还不行就检查这台电脑的 Tailscale。` };
+    case "checking": return { tone, note: "本机已就绪，正在检查云端那一头…" };
+    default: return { tone: "idle", note: "本机已就绪，还没有云端实例。" };
   }
 }
 
 export function waysIn(c: Console): WayIn[] {
-  const ts = c.tsURL();
-  const api = ts && `${ts}/v1`;
-  const alias = c.served()?.alias ?? "";
-  const { magpie, mcp, at } = c.access();
-  const model = magpie.providerId && alias ? `${magpie.providerId}/${alias}` : "";
-  const way = (title: WayIn["title"], value: string, [tone, note]: Said, actions: WayIn["actions"], manual?: WayIn["manual"]): WayIn =>
-    ({ title, value, tone, note, actions, manual });
-  return [
-    way("网页对话", ts,
-      tailnetSaid(c, "浏览器直接打开 llama-server 网页界面；只在 tailnet 内可见，免密钥。首次打开要下载约 3 MB 页面资源，之后走缓存。"),
-      [{ label: "打开", run: c.openWeb }, { label: "复制", run: () => c.copy(ts, "已复制网页地址") }]),
-    way("Magpie", model, magpieSaid(c, model), [{ label: "复制模型名", run: () => c.copy(model, "已复制 Magpie 模型名") }]),
-    way("OpenAI 兼容 API", api, tailnetSaid(c, `模型名 ${alias}；tailnet 内无需 API Key。`), [
-      { label: "复制地址", run: () => c.copy(api, "已复制 API 地址") },
-      { label: "复制模型名", run: () => c.copy(alias, "已复制模型名") },
-    ]),
-    way("MCP 桥", c.mcpRoot(), mcpSaid(c), [{ label: "打开文件夹", run: () => c.host.openFolder(c.mcpRoot()) }],
-      at && !mcp.up ? { label: c.mcpStarting() ? "启动中" : c.mcpError() ? "重试" : "启动", busy: c.mcpStarting(), run: () => void c.startMcp() } : undefined),
+  const base = c.webURL();
+  const show = base || LOCAL_URL;
+  const web = routeState(c, base);
+  const copyOff = show === LOCAL_URL ? c.localError() : "";
+  const local = routeState(c, LOCAL_URL);
+  const agents = agentsState(c, local.state);
+  const ways: WayIn[] = [
+    {
+      title: "网页对话", value: show, tone: tones[web.state], note: web.note,
+      actions: [
+        { label: "打开", off: web.state === "ok" ? "" : web.note, run: c.openWeb },
+        { label: "复制地址", off: copyOff, run: () => c.copy(show, "已复制网页地址") },
+      ],
+    },
+    {
+      title: "Agent", value: "Claude Code、Codex、OpenCode、Magpie…", tone: tones[agents.state],
+      note: base !== LOCAL_URL && local.state !== "ok" ? local.note : agents.note,
+      actions: [{ label: "接入…", run: c.openAgents }],
+    },
+    {
+      title: "OpenAI 兼容 API", value: `${show}/v1`, tone: tones[web.state], note: "",
+      actions: [{ label: "复制地址", off: copyOff, run: () => c.copy(`${show}/v1`, "已复制 API 地址") }],
+    },
   ];
+  const ts = c.tsURL();
+  if (ts && ts !== base) {
+    const { state, note } = routeState(c, ts);
+    ways.push({
+      title: "其他设备", value: ts, tone: tones[state], always: true,
+      note: state === "down" || state === "warn" ? note : "手机或别的电脑登录同一个 Tailscale 后打开。",
+      actions: [{ label: "复制地址", run: () => c.copy(ts, "已复制 Tailscale 地址") }],
+    });
+  }
+  if (mcpShown(c)) {
+    ways.push({
+      title: "模型用这台电脑", value: c.mcpRoot(), ...mcpNote(c),
+      actions: [{ label: "打开文件夹", run: () => c.host.openFolder(c.mcpRoot()) }],
+      manual: c.access().mcp.up ? undefined : { label: c.mcpError() ? "重试" : "启动", busy: c.mcpStarting(), run: () => void c.startMcp() },
+    });
+  }
+  return ways;
 }

@@ -4,8 +4,8 @@ import fs from "fs/promises";
 import { appInfo, Clipboard, Notifications, openUrl } from "nsh";
 import os from "os";
 import process from "process";
-import { findProvider, type MagpieProbe, noMagpie, type Reply } from "./access";
-import { type BridgeCommand, type Host, shortError } from "./host";
+import { findPlugin, findProvider, type MagpieProbe, noMagpie, type Reply } from "./access";
+import { type BridgeCommand, type Door, type Host, shortError } from "./host";
 import { type Json, parseObject, str } from "./json";
 import { localDir, native, type Os, packageDir, pathsFor, slashes, standardInstall } from "./paths";
 import { RELEASES, tagIn } from "./update";
@@ -34,9 +34,6 @@ const atRoot = (() => {
     });
 })();
 
-/** A wake takes a few minutes at most; past this its process is ended. */
-const WAKE_LIMIT = 15 * 60_000;
-
 /** Every word of a command line that goes through the shell. The console's own words are fixed;
  * this holds for what came from outside (an authorization code, a typed address). */
 function plainWord(word: string): string {
@@ -54,6 +51,8 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
   // A build run from the source tree has no bridge beside it: it uses the standard install's.
   const paths = pathsFor(local, bundled ? beside : standardInstall(local), env);
   // Any of them holds for plain http too, as the runtime's client reads them.
+  const noProxy = (env.NO_PROXY ?? env.no_proxy ?? "").split(",").map((h) => h.trim());
+  const loopbackDirect = noProxy.some((h) => h === "*" || h === "127.0.0.1");
   const proxied = ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].some((name) => env[name]);
 
   // The runtime starts only programs its manifest names, and the bundled Python is wherever the
@@ -69,7 +68,7 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
   const python = system === "windows" ? "runtime/python.exe" : "./runtime/bin/python3";
   // -s: the macOS runtime is a full CPython that would otherwise put the user's own
   // site-packages ahead of the pinned ones (the Windows embeddable build never reads them).
-  const bridgeWords = (command: BridgeCommand, args: string[]) =>
+  const bridgeWords = (command: BridgeCommand | "local_pipe", args: string[]) =>
     [python, "-s", "-X", "utf8", "bridge/colab_yoga_bridge.py", command, ...args];
 
   const readFile = async (path: string) => {
@@ -103,6 +102,56 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
       clearTimeout(timer);
     }
   };
+
+  const jsonOf = (text: string): Json => {
+    try {
+      return text.trim() ? parseObject(text) : {};
+    } catch {
+      return {}; // the status says what there is to say
+    }
+  };
+  const doorDirect = async (at: Door, method: string, path: string, body: Json | null, timeoutMs: number) => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), timeoutMs);
+    try {
+      const r = await fetch(`http://127.0.0.1:${at.port}${path}`, {
+        method, headers: { "Content-Type": "application/json", "X-Colab-Yoga-Key": at.key }, body: body ? JSON.stringify(body) : undefined, signal: abort.signal,
+      });
+      return { status: r.status, json: jsonOf(await r.text()) };
+    } catch (e) {
+      throw abort.signal.aborted ? new Error("timeout") : e;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  // Behind a proxy the runtime's client cannot be told to pass by, one process of the bridge stands
+  // in for it: a request a line in, an answer a line out.
+  type Waiting = { resolve: (v: { status: number; json: Json }) => void; reject: (e: Error) => void };
+  let pipe: { send: (line: string) => void; waiting: Map<number, Waiting> } | null = null;
+  let asked = 0;
+  const openPipe = () => {
+    const waiting = new Map<number, Waiting>();
+    const run = shell(paths.appDir, bridgeWords("local_pipe", []));
+    const child = process.spawn(run.command, run.args, { ...run.options, lines: true, stdin: "pipe" });
+    child.on("stdout", (line: string) => {
+      const m = jsonOf(line);
+      const one = waiting.get(Number(m.id));
+      waiting.delete(Number(m.id));
+      if (typeof m.status === "number") one?.resolve({ status: m.status, json: jsonOf(str(m, "body")) });
+      else one?.reject(new Error(str(m, "error", "no answer")));
+    }).on("exit", () => {
+      pipe = null;
+      for (const one of waiting.values()) one.reject(new Error("the pipe to the local address closed"));
+    });
+    return { send: (line: string) => void child.write(line), waiting };
+  };
+  const doorPiped = (at: Door, method: string, path: string, body: Json | null, timeoutMs: number) =>
+    atRoot(() => new Promise<{ status: number; json: Json }>((resolve, reject) => {
+      pipe ??= openPipe();
+      const id = ++asked;
+      pipe.waiting.set(id, { resolve, reject });
+      pipe.send(`${JSON.stringify({ id, port: at.port, key: at.key, method, path, body: body ? JSON.stringify(body) : null, timeout: timeoutMs / 1000 })}\n`);
+    }));
 
   const defaultMcpRoot = async () => {
     const file = await readFile(`${home}/.config/colab-cli/local-mcp.json`).catch(() => null);
@@ -190,45 +239,21 @@ export async function systemHost(moduleUrl: string): Promise<Host> {
       return tagIn(r.headers.get("location") ?? "");
     },
     bridge,
-    wake(gpu, grab, onLine, loadModelId) {
-      let cancelled = false;
-      let cancel = () => {
-        cancelled = true; // before it has started
-      };
-      let landed = () => {};
-      const done = atRoot(() => new Promise<void>((resolve, reject) => {
-        // A grab takes as long as it takes and is only ever asked to stop.
-        const args = ["--gpu", gpu, ...(grab ? ["--grab", "--stdin-cancel"] : []), ...(loadModelId ? ["--load", loadModelId] : [])];
-        const run = shell(paths.appDir, bridgeWords("wake", args), grab ? undefined : WAKE_LIMIT);
-        const child = process.spawn(run.command, run.args, { ...run.options, lines: true, stdin: grab ? "pipe" : undefined });
-        let limit: ReturnType<typeof setTimeout> | undefined;
-        landed = () => {
-          limit ??= setTimeout(() => child.kill(), WAKE_LIMIT);
-        };
-        const line = (text: string) => {
-          if (text.trim()) onLine(text.trim());
-        };
-        child.on("stdout", line).on("stderr", line).on("exit", (exit) => {
-          clearTimeout(limit);
-          if (exit.code === 0) resolve();
-          else reject(new Error(exit.error ?? `bridge exited with ${exit.code ?? exit.signal}`));
-        });
-        if (grab) {
-          cancel = () => {
-            child.write("cancel\n");
-            child.end();
-            cancel = () => {};
-          };
-          if (cancelled) cancel();
-        }
-      }));
-      return { done, cancel: () => cancel(), landed: () => landed() };
+    door: proxied && !loopbackDirect ? doorPiped : doorDirect,
+    async isFolder(path) {
+      try {
+        return (await fs.stat(slashes(path))).isDirectory();
+      } catch (e) {
+        if (code(e) === "ENOENT" || code(e) === "ENOTDIR") return false;
+        throw e;
+      }
     },
-    async magpie(tsURL): Promise<MagpieProbe> {
-      const file = await readFile(`${home}/.config/magpie/providers.json`);
-      const provider = file && findProvider(file.text, tsURL);
+    async magpie(bases): Promise<MagpieProbe> {
+      const read = async (name: string) => (await readFile(`${home}/.config/magpie/${name}`))?.text ?? null;
+      const [plugins, auth, made, providers] = await Promise.all(["plugins.json", "plugin-auth.json", "plugin-providers.json", "providers.json"].map(read)) as (string | null)[];
+      const provider = findPlugin({ plugins: plugins!, auth: auth!, made: made!, providers: providers! }) ?? (providers ? findProvider(providers, bases) : null);
       const command = await magpieCommand();
-      return { ...noMagpie, ...provider, installed: file !== null || command.installed, gatewayUp: command.up };
+      return { ...noMagpie, ...provider, installed: providers !== null || command.installed, gatewayUp: command.up };
     },
     notify(title, body) {
       void (async () => {

@@ -5,6 +5,7 @@ import {
   dayTime,
   DEFAULT_CAP,
   GPU_SPECS,
+  GRAB_HINT,
   IDLE_KEEP_CHOICES,
   type KeepMode,
   nextClock,
@@ -12,36 +13,37 @@ import {
 } from "../core/keep";
 import { GPUS } from "../store";
 import { Button, Dot, Field, Segmented, type Tone } from "../ui/controls";
-import { Card, Metric, PageHeader } from "../ui/page";
+import { Card, Failure, Metric, PageHeader, ReleaseBar } from "../ui/page";
 import { Swap } from "../ui/text";
-import { grabOff, wakeOff } from "./TopBar";
+import { grabOff, redeployOff } from "../steps";
 
 export function Connection() {
+  const c = useConsole();
   return (
     <>
-      <PageHeader title="连接" sub="云端实例、留多久、服务地址和接入地址。" />
+      <PageHeader title="连接" sub="申请哪种机器、留多久，以及可选的接法。" />
+      <ReleaseBar />
       <Runtime />
       <KeepCard />
-      <Server />
-      <Addresses />
+      {/* Without a machine there is no server either, and nothing to say of it. */}
+      <If when={c.connected() || !!c.wake() || c.account().active > 0 || !!c.serverURL()}><Server /></If>
+      <Devices />
+      <Bridge />
     </>
   );
 }
 
 function Runtime() {
   const c = useConsole();
-  const label = () => (c.wake() && !c.wake()?.grab ? "唤醒部署中…" : c.account().active > 0 ? "重新部署服务端" : "唤醒实例并部署");
-  const wakeBtnOff = () => {
-    if (c.wake()?.grab) return "正在抢机器，抢到会自动部署";
-    if (c.wake()) return "正在唤醒并部署";
-    return wakeOff(c);
-  };
+  const running = () => c.account().active > 0;
+  // While one wakes it reads as it did: the bar and the card say how it goes, and nothing here moves.
+  const label = () => (running() && (!c.wake() || c.wake()!.redeploying) ? "重新部署后端" : `唤醒 ${c.gpu()}`);
   return (
     <Card nth={1} title="云端实例" sub="机房由 Google 按空闲分配，不能指定">
       <View class="flex-row flex-wrap gap-x-8 gap-y-3">
         <Metric size="big" label="运行中的实例" value={`${c.account().active} 台`} />
-        <Metric size="big" label="机房" value={regionOf(c.account().endpoint) || "—"} />
-        <Metric size="big" label="GPU" value={c.account().accel || "—"} />
+        <Metric size="big" label="机房" value={(running() && regionOf(c.account().endpoint)) || "—"} />
+        <Metric size="big" label="GPU" value={(running() && c.account().accel) || "—"} />
       </View>
       <View class="gap-2">
         <Text class="text-note text-muted-foreground">{c.wake() ? "下次申请的 GPU" : "申请哪种 GPU"}</Text>
@@ -65,11 +67,11 @@ function Runtime() {
         />
       </View>
       <View class="flex-row flex-wrap gap-2">
-        <Button label={label()} off={wakeBtnOff()} tip="已有实例时复用同一台机器，只重启服务端；:8081 上的模型不受影响" onPress={() => void c.startWake()} />
+        <Button label={label()} off={redeployOff(c)} tip="已有实例时复用同一台机器，只重启后端；:8081 上的模型不受影响" onPress={() => void c.startWake()} />
         <If when={c.wake()?.grab} else={
-          <Button label={`抢 ${c.gpu()}`} off={grabOff(c)} tip="Colab 没有空机时一直重试，分到为止" onPress={() => void c.startGrab()} />
+          <Button label={`一直抢 ${c.gpu()}`} off={grabOff(c)} tip={`没有空闲机器时一直申请，直到分到为止。${GRAB_HINT}`} onPress={() => void c.startGrab()} />
         }>
-          <Button kind="danger" label="停止抢" off={c.wake()?.grab?.stopping ? "正在停止…" : ""} onPress={c.stopGrab} />
+          <Button kind="warn" label="停止抢" off={c.wake()?.grab?.stopping ? "正在停止…" : ""} onPress={c.stopGrab} />
         </If>
       </View>
     </Card>
@@ -120,7 +122,7 @@ function KeepCard() {
       <View class="flex-row items-center gap-2">
         <Dot tone={c.kept().mode === "hold" ? "warning" : "success"} size={7} />
         <Swap
-          text={`${c.machine() ? "这台：" : "下一台："}${c.keepText()}`}
+          text={`${c.machine() ? "这台：" : "唤醒后："}${c.keepText()}`}
           class="text-body font-semibold tabular-nums text-foreground"
         />
       </View>
@@ -134,19 +136,14 @@ function KeepCard() {
 
       <If when={viewMode() === "idle"}>
         <View class="gap-2.5">
-          <Text class="text-body text-muted-foreground">网页、API、Magpie 和 MCP 的对话都算在用。</Text>
-          <View class="flex-row flex-wrap gap-2">
-            <Each of={IDLE_KEEP_CHOICES}>
-              {(mins) => (
-                <Button
-                  small
-                  label={`闲置 ${mins()} 分钟`}
-                  off={c.kept().mode === "idle" && c.kept().minutes === mins() ? "现在就是这样" : ""}
-                  onPress={() => c.setKeep({ mode: "idle", minutes: mins(), untilMs: 0, cap: 0, before: 0, setAtMs: Date.now() })}
-                />
-              )}
-            </Each>
-          </View>
+          <Text class="text-body text-muted-foreground">从哪里来的对话都算在用。</Text>
+          {/* None is chosen while it is kept in another way, and one of these would change that. */}
+          <Segmented
+            label="闲置多久"
+            value={c.kept().mode === "idle" ? c.kept().minutes : 0}
+            options={IDLE_KEEP_CHOICES.map((m) => ({ value: m as number, label: `闲置 ${m} 分钟` }))}
+            onChange={c.setIdle}
+          />
         </View>
       </If>
 
@@ -192,7 +189,7 @@ function KeepCard() {
       <If when={viewMode() === "hold"}>
         <View class="gap-2.5">
           <Text class="text-body text-muted-foreground">
-            没有模型、长时间没人用、云端服务出错，都不会释放它。Colab 自己仍会在约 12 小时（Pro+ 最长约 24 小时）后收回。
+            没有模型、长时间没人用、后端出错，都不会释放它。Colab 自己仍会在约 12 小时（Pro+ 最长约 24 小时）后收回。
           </Text>
           <View class="flex-row flex-wrap items-center gap-2">
             <Text class="text-body text-foreground-2">再花满</Text>
@@ -216,58 +213,79 @@ function KeepCard() {
 
 function Server() {
   const c = useConsole();
-  const draft = signal(c.serverURL());
-  effect(() => draft.set(c.serverURL()));
   const state = (): [Tone, string] => {
     if (c.connected()) return ["success", "已连接"];
-    if (c.discovering()) return ["warning", "正在从云端找回…"];
-    if (!c.serverURL()) return ["idle", "没有地址"];
-    return ["destructive", `连不上（已失败 ${c.failures()} 次）`];
+    if (c.discovering()) return ["warning", "正在连接…"];
+    if (!c.serverURL()) return ["idle", "没有实例"];
+    return ["destructive", "连不上，正在自动重试"];
   };
   return (
-    <Card nth={3} title="服务地址" sub="云端服务端的公网地址；丢了会自动从云端找回">
-      <View class="flex-row items-center gap-2">
-        <Field bare label="服务地址" value={draft()} onChange={draft.set} placeholder="https://xxxx.gradio.live（留空点「找回」）" onSubmit={() => c.setServerURL(draft())} />
-        <Button label="连接" onPress={() => (draft().trim() ? c.setServerURL(draft()) : void c.discover(true))} />
-        <Button label="从云端找回" off={c.discovering() ? "正在从云端找回…" : ""} onPress={() => void c.discover(true)} />
-      </View>
+    <Card nth={3} title="Colab 上的后端" sub="跑在那台机器上的程序，管加载模型和到点释放。平时不用管，断了会自己连回来。">
       <View class="flex-row items-center gap-2">
         <Dot tone={state()[0]} size={7} pulse={c.discovering()} />
-        <Swap text={state()[1]} class="text-body text-foreground-2" />
+        <View class="flex-1"><Swap text={state()[1]} class="text-body text-foreground-2" /></View>
+        <Button
+          small
+          label="重新连接"
+          off={c.discovering() ? "正在连接…" : c.account().active === 0 && !c.connected() ? "没有实例" : ""}
+          onPress={() => void c.discover(true)}
+        />
       </View>
       <If when={c.serverUpdateNeeded()}>
         <View class="flex-row flex-wrap items-center gap-3 border-t border-border-strong/70 pt-3">
-          <Text class="min-w-0 flex-1 text-body text-foreground-2">
-            {`云端服务是 ${c.live()?.server_version}，这个版本带的是 ${c.host.localServerVersion}。更新只重启管理服务，GPU 和正在跑的模型都不受影响。`}
+          <Text class="min-w-[240px] flex-1 text-body text-foreground-2">
+            {`后端是 ${c.live()?.server_version}，这个版本带的是 ${c.host.localServerVersion}。更新只重启管理服务，GPU 和正在跑的模型都不受影响。`}
           </Text>
-          <Button
-            small
-            label="更新云端服务"
-            off={c.loadingModel() ? "模型正在加载，等它完成再重启云端服务" : c.wake() ? "正在唤醒或部署" : wakeOff(c)}
-            onPress={() => void c.startWake()}
-          />
+          <Button small label="更新后端" off={redeployOff(c)} onPress={() => void c.startWake()} />
         </View>
       </If>
     </Card>
   );
 }
 
-function Addresses() {
+const TAILSCALE_GUIDE = "https://github.com/incredible404-rgb/colab-gpu-llm-service/blob/main/references/tailscale-serve.md";
+
+/** For a phone or another PC. This PC needs none of it. */
+function Devices() {
   const c = useConsole();
   const ts = signal(c.tsURL());
-  const mcp = signal(c.mcpURL());
-  const root = signal(c.mcpRoot());
+  effect(() => ts.set(c.tsURL()));
+  const save = () => void c.saveTailnet(ts());
   return (
-    <Card nth={4} title="接入地址" sub="网页对话与 API 走 Tailscale Service；MCP 桥在本机">
-      <View class="flex-row"><Field label="Tailscale Service 地址" value={ts()} onChange={ts.set} placeholder="http://qwen.<tailnet>.ts.net:443" /></View>
-      <View class="flex-row"><Field label="本机 MCP 桥" value={mcp()} onChange={mcp.set} placeholder="http://127.0.0.1:3426" /></View>
-      <View class="flex-row"><Field label="工作目录" value={root()} onChange={root.set} /></View>
-      <View class="flex-row gap-2">
-        <Button label="保存" onPress={() => {
-          c.saveAccess({ ts: ts(), mcp: mcp(), root: root() });
-          ts.set(c.tsURL());
-        }} />
-        <Button label="打开工作目录" onPress={() => c.host.openFolder(c.mcpRoot())} />
+    <Card nth={4} title="从其他设备访问" sub="可选。这台电脑不用配置，手机和别的电脑要经过 Tailscale 私有网络。">
+      <View class="flex-row items-center gap-2">
+        <Field bare label="Tailscale 地址" value={ts()} onChange={ts.set} placeholder="http://qwen.<你的网络>.ts.net:443" onSubmit={save} />
+        <Button label="保存" name="保存 Tailscale 地址" onPress={save} />
+        <Button kind="ghost" label="怎么配置" onPress={() => c.host.openUrl(TAILSCALE_GUIDE)} />
+      </View>
+      <Failure why={c.tsError() && `没有保存，重启后会丢：${c.tsError()}`} label="再试一次" onPress={save} />
+    </Card>
+  );
+}
+
+/** The other direction: the model in the cloud working on this PC. */
+function Bridge() {
+  const c = useConsole();
+  const root = signal(c.mcpRoot());
+  effect(() => root.set(c.mcpRoot()));
+  const up = () => c.access().mcp.up;
+  const busy = () => (c.mcpStarting() ? "正在处理，稍等" : "");
+  const state = (): [Tone, string] => {
+    if (c.mcpStarting()) return ["warning", "正在处理…"];
+    if (c.mcpError()) return ["destructive", c.mcpError()];
+    return up() ? ["success", "本机这一头在运行"] : ["idle", "没有打开"];
+  };
+  return (
+    <Card nth={5} title="让云端的模型用这台电脑" sub="可选。网页对话里的模型可以读写文件、运行命令，权限和你自己一样，只在信得过模型时打开。">
+      <View class="flex-row items-end gap-2">
+        <Field label="默认文件夹" value={root()} onChange={root.set} onSubmit={() => !busy() && void c.saveMcpRoot(root())} />
+        <Button label="保存" name="保存默认文件夹" off={busy()} onPress={() => void c.saveMcpRoot(root())} />
+        <Button kind="ghost" label="打开" name="打开默认文件夹" onPress={() => c.host.openFolder(c.mcpRoot())} />
+      </View>
+      <View class="flex-row items-center gap-2">
+        <Dot tone={state()[0]} size={7} pulse={c.mcpStarting()} />
+        <Text class={`min-w-0 flex-1 text-body ${c.mcpError() ? "text-destructive select-text" : "text-foreground-2"}`}>{state()[1]}</Text>
+        <Button label={up() ? "停止" : "启动"} name={up() ? "停止本机 MCP" : "启动本机 MCP"} off={busy()} onPress={() => void (up() ? c.stopMcp() : c.startMcp())} />
       </View>
     </Card>
   );

@@ -25,7 +25,7 @@ describe("a session", () => {
     await app.waitFor("正在唤醒 G4");
     await app.waitFor("成功分配 G4 云端虚拟机！正在等待容器内核就绪…");
     await app.waitFor("实例已就绪，还没有模型", { timeout: 15_000 });
-    expect((await seen(app)).settings.colabServerURL).toBe("https://demo.gradio.live");
+    expect((await seen(app)).settings.colabServerURL).toBe("https://7860-demo.colab.dev");
 
     // Two clicks on the same spot: the first opens the library on the last model, the second loads it.
     await app.press(button("加载模型"));
@@ -38,7 +38,7 @@ describe("a session", () => {
     expect((await seen(app)).posts[0]).toMatchObject({ path: "/api/load_model", body: { model_id: "atlas-32b", context_length: 262144 } });
 
     await app.press(button("打开网页对话"));
-    expect((await seen(app)).opened).toContain("http://llm.example.ts.net:443");
+    expect((await seen(app)).opened).toContain("http://127.0.0.1:3427");
 
     await app.press(button("释放"));
     await app.waitFor("释放全部 Colab 实例？");
@@ -83,7 +83,8 @@ describe("a session", () => {
     const app = await start("lost");
     expect(app.shows("实例在计费，服务端没连上")).toBe(true);
     await app.press(button("重新部署"));
-    await app.waitFor("正在重新部署服务端");
+    await app.waitFor("正在重新部署后端");
+    expect((await seen(app)).bridge).toContain("wake_start --gpu G4 --expect-endpoint=gpu-g4-s-asso1c0-3i88");
   });
 });
 
@@ -95,9 +96,9 @@ describe("grabbing a machine", () => {
     await app.waitFor("正在抢 G4");
     await app.waitFor("第 1 次没抢到：没有可用的后端（503）。已接着申请。", { timeout: 10_000 });
     await app.waitFor("正在唤醒 G4", { timeout: 15_000 });
-    expect((await seen(app)).notified).toEqual(["抢到 G4 了：第 4 次分到，已开始计费，正在部署服务端。"]);
+    expect((await seen(app)).notified).toEqual(["抢到 G4 了：已开始计费，正在部署服务端。"]);
     await app.waitFor("实例已就绪，还没有模型", { timeout: 15_000 });
-    expect((await seen(app)).bridge).toContain("wake --gpu G4 --grab --stdin-cancel");
+    expect((await seen(app)).bridge).toContain("grab_start --gpu G4");
   });
   test("a failed wake offers it, and stopping is no failure", async () => {
     const app = await start("scarce");
@@ -106,7 +107,7 @@ describe("grabbing a machine", () => {
     await app.press(button("一直抢 G4"));
     await app.waitFor("第 2 次没抢到：没有可用的后端（503）。已接着申请。", { timeout: 10_000 });
     await app.press(button("停止"));
-    await app.waitFor("已停止抢 G4，共试了 2 次");
+    await app.waitFor("已停止抢机器");
     expect(app.shows("还没有实例")).toBe(true);
     expect((await seen(app)).notified.filter((n) => n.startsWith("抢到"))).toEqual([]);
   });
@@ -122,13 +123,11 @@ describe("what cannot be used now", () => {
     expect((await seen(app)).posts.length).toBe(0);
     expect(app.accessibility(button("续时"))!.description).toBe("没有连上的实例，不需要续时");
   });
-  test("an empty library offers the export steps popover", async () => {
+  test("without a model list it says where one comes from, and tries again", async () => {
     const app = await start("noRunners");
-    expect(app.texts().some((t) => t.includes("还没有模型"))).toBe(true);
-    await app.press(button("怎么导出"));
-    await app.waitFor("导出模型清单");
-    await app.press(button("复制命令"));
-    expect((await seen(app)).copied).toContain("python -X utf8 scripts/colab_kernel.py --all");
+    expect(app.texts().some((t) => t.includes("请在自己的 colab-gpu-llm-service 目录运行"))).toBe(true);
+    await app.press(button("重试"));
+    expect((await seen(app)).bridge.filter((b) => b === "model_init").length).toBe(2);
   });
 });
 
@@ -144,7 +143,7 @@ describe("keep policy and idle release", () => {
   });
   test("keep card sets idle minutes, until time, and hold cap through the bridge", async () => {
     const app = await start("empty", { page: "connection" });
-    await app.press(button("闲置 60 分钟"));
+    await app.press("role:tab[闲置 60 分钟]");
     await app.clock!.runFor(500);
     expect((await seen(app)).bridge.some((b) => b.startsWith("keep idle") && b.includes("--minutes=60"))).toBe(true);
     expect((await seen(app)).posts[0]).toEqual({ path: "/api/config_idle", body: { idle_timeout_minutes: 60 } });
@@ -307,12 +306,23 @@ describe("the rest of the window", () => {
     await app.press(button("撤销"));
     expect(has()).toBe(true);
   });
-  test("the local MCP starts by hand without a GPU", async () => {
-    const app = await start("none");
-    await app.press(button("MCP 桥：启动"));
-    await app.waitFor("本机 MCP 桥已启动");
-    expect((await seen(app)).bridge.filter((b) => b.startsWith("wake"))).toEqual([]);
-    expect(app.count(button("MCP 桥：启动"))).toBe(0);
+  test("the local MCP starts and stops by hand without a GPU", async () => {
+    const app = await start("none", { page: "connection" });
+    await app.press(button("启动本机 MCP"));
+    await app.waitFor("已启动，云端的模型可以用这台电脑了");
+    await app.press(button("停止本机 MCP"));
+    await app.waitFor("没有打开");
+    expect((await seen(app)).bridge.filter((b) => b.includes("wake"))).toEqual([]);
+    await app.clear("label:默认文件夹");
+    await app.type("label:默认文件夹", "C:/nowhere");
+    await app.press(button("保存默认文件夹"));
+    await app.waitFor("没有这个文件夹：C:/nowhere");
+    await app.clear("label:默认文件夹");
+    await app.type("label:默认文件夹", "C:/我的 文件");
+    await app.press(button("保存默认文件夹"));
+    await app.waitFor("已保存默认文件夹");
+    // Whatever a folder is called, no part of it is on a command line as it is.
+    expect((await seen(app)).bridge.at(-1)).toMatch(/^mcp_folder --hex=433a2fe68891e79a8420e69687e4bbb6$/);
   });
   test("a newer release is announced and opens its page", async () => {
     const app = await start("serving");
@@ -329,18 +339,94 @@ describe("the rest of the window", () => {
     expect((await seen(app)).settings).toMatchObject({ consoleTheme: "light", wakeGPUChoiceV2: "H100" });
     expect(app.shows("唤醒 H100")).toBe(true);
   });
-  test("addresses are saved as they are used", async () => {
+  test("the address for other devices is saved as it is used", async () => {
     const app = await start("none", { page: "connection" });
-    await app.clear("label:Tailscale Service 地址");
-    await app.type("label:Tailscale Service 地址", "http://box.ts.net:443/v1/");
-    await app.press(button("保存"));
-    await app.waitFor("已保存接入地址");
+    await app.clear("label:Tailscale 地址");
+    await app.type("label:Tailscale 地址", "http://box.ts.net:443/v1/");
+    await app.press(button("保存 Tailscale 地址"));
+    await app.waitFor("已保存 Tailscale 地址");
     await app.clock!.runFor(500);
     expect((await seen(app)).settings.accessTailscaleURL).toBe("http://box.ts.net:443");
   });
 });
 
-describe("1.0 features (F1–F6, N2, N3, reduced-motion Spark)", () => {
+describe("ways in", () => {
+  test("a port that is taken is said where it matters, and the tailnet stands in", async () => {
+    const app = await start("localTaken");
+    await app.clock!.runFor(3000);
+    await app.press(button("网页对话：打开"));
+    expect((await seen(app)).opened).toEqual(["http://llm.example.ts.net:443"]);
+    expect(app.texts().some((t) => t.startsWith("端口 3427 被其他程序占用"))).toBe(true);
+  });
+  test("agents are added and removed by their own commands, once there is something to add", async () => {
+    const app = await start("agents");
+    await app.press(button("Agent：接入…"));
+    await app.waitFor("本机 MCP 已就绪 · 7 个工具");
+    await app.press(button("Claude Code：添加"));
+    await app.waitFor("已接到 Claude Code，重新打开客户端后可用");
+    await app.press(button("Claude Code：移除"));
+    await app.waitFor("已从 Claude Code 移除");
+    await app.press(button("Codex：复制启动命令"));
+    await app.press("role:switch[允许 agent 唤醒和释放]");
+    await app.clock!.runFor(300);
+    const { bridge, copied, settings } = await seen(app);
+    expect(bridge.filter((b) => b.startsWith("agents"))).toEqual(["agents look", "agents add claude", "agents remove claude"]);
+    expect(copied[0]).toContain("model_providers.colab.base_url=http://127.0.0.1:3427/v1");
+    expect(settings.agentsMayWakeAndRelease).toBe(true);
+  });
+  test("with no agent installed, only what is copied by hand is offered", async () => {
+    const app = await start("serving");
+    await app.press(button("Agent：接入…"));
+    await app.waitFor("本机 MCP 已就绪 · 7 个工具");
+    expect([app.count(button("Claude Code：添加")), app.count(button("OpenCode：复制配置"))]).toEqual([0, 1]);
+  });
+});
+
+describe("what failed stays in sight", () => {
+  test("a release that is not known to have gone through is on every page", async () => {
+    const app = await start("releaseFails");
+    await app.press(barButton("释放"));
+    await app.press(`role:alertdialog >> ${button("释放")}`);
+    await app.waitFor("释放未完成：仍有 1 台实例，每小时扣 10.05 CU。", { timeout: 10_000 });
+    await app.press("role:tab[外观]");
+    await app.waitFor("释放未完成：仍有 1 台实例，每小时扣 10.05 CU。");
+    await app.press(button("知道了"));
+    expect(app.shows("释放未完成：仍有 1 台实例，每小时扣 10.05 CU。")).toBe(false);
+  });
+  test("a keep-alive that did not get through offers another try", async () => {
+    const app = await start("controlFails");
+    await app.press(button("续时"));
+    await app.waitFor("续时没成功，倒计时还在走：云端忙");
+    expect(app.accessibility(barButton("续时"))).toBeTruthy();
+  });
+});
+
+describe("the look", () => {
+  test("a style, a background and an accent are worn at once and remembered", async () => {
+    const app = await start("none", { page: "look" });
+    await app.press("role:radio[样式：暖灰]");
+    await app.clock!.runFor(1500);
+    await app.press("role:radio[墨黑]");
+    await app.press("role:radio[绿]");
+    await app.clock!.runFor(1500);
+    expect((await seen(app)).settings.appearance).toEqual({ style: "warm", canvas: { dark: "#0C0C0E" }, accent: "#3FB68B" });
+    await app.press("role:tab[浅色]");
+    await app.clock!.runFor(1500);
+    expect((await seen(app)).settings.consoleTheme).toBe("light");
+    await app.press(button("恢复默认"));
+    await app.clock!.runFor(1500);
+    expect((await seen(app)).settings.appearance).toEqual({ style: "black" });
+  });
+  test("a color that is none is said, and nothing changes", async () => {
+    const app = await start("none", { page: "look" });
+    await app.clear("label:自定义强调色");
+    await app.type("label:自定义强调色", "red");
+    await app.press(button("用这个强调色"));
+    await app.waitFor("这个颜色认不出来，写成 #4C7DFF 这样的六位。");
+  });
+});
+
+describe("1.0 features (F1–F6, N2, N3)", () => {
   test("F1 & F2: billing breakdown, 7-day pace suffix, and 往次 popover with native <Plot>", async () => {
     const app = await start("billing10");
     await app.clock!.runFor(2000);
@@ -400,8 +486,8 @@ describe("1.0 features (F1–F6, N2, N3, reduced-motion Spark)", () => {
     expect((await seen(app)).settings.wakeLoadLast).toBe(true);
 
     await app.press(barButton("唤醒 G4"));
-    await app.waitFor("唤醒部署中…");
-    expect((await seen(app)).bridge).toContain("wake --gpu G4 --load atlas-32b");
+    await app.waitFor("唤醒中…");
+    expect((await seen(app)).bridge).toContain("wake_start --gpu G4 --expect-endpoint= --load atlas-32b");
 
     // Once awake and auto-loading, switching to Dashboard exposes 取消加载
     await app.press("role:tab[仪表盘]");
@@ -435,19 +521,6 @@ describe("1.0 features (F1–F6, N2, N3, reduced-motion Spark)", () => {
     await app.dropFiles("role:toolbar", ["https://huggingface.co/Community/Delta-24B-GGUF"]);
     await app.waitFor("管理模型");
     await app.waitFor("按 G4 的 96 GB 显存算");
-  });
-
-  test("reduced motion settles hardware sparklines cleanly across samples", async () => {
-    const app = await open("./Harness.tsx", {
-      platform: "windows",
-      width: 1440,
-      height: 900,
-      reducedMotion: true,
-      clock: { time: new Date("2026-01-01T12:00:00Z") },
-      storage: { scene: "serving" },
-    });
-    await app.clock!.runFor(10_000);
-    expect(app.shows("GPU 显存")).toBe(true);
   });
 });
 

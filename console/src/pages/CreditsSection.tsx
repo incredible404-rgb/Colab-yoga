@@ -16,6 +16,7 @@ import { thousands } from "../core/format";
 import { Button, Field, popup, toneText } from "../ui/controls";
 import { tint } from "../ui/motion";
 import { Swap } from "../ui/text";
+import { Title } from "../ui/look";
 
 interface EditableRow extends ArrivalRowInput {
   id: number;
@@ -108,7 +109,7 @@ export function CreditsSection() {
           trigger={<Button small kind="ghost" label="每一批" />}
         >
           <View class="w-[360px] gap-3 p-4">
-            <Text role="header" class="font-serif text-head text-popover-foreground">每一批算力的到期日</Text>
+            <Title size="head" text="每一批算力的到期日" class="text-popover-foreground" />
             <If when={!isEditing()} else={
               <View class="gap-3">
                 <Text class="text-note text-foreground-2">

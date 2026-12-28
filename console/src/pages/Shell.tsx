@@ -1,10 +1,11 @@
-import { computed, createAnimatedValue, createMotion, Easing, effect, type JSX, keymap, reduceMotion, Scroll, type ScrollRef, setColorScheme, Shader, signal, Text, token, View, type ViewRef } from "nsh";
+import { computed, createMotion, effect, type JSX, keymap, reduceMotion, Scroll, type ScrollRef, signal, Text, View, type ViewRef } from "nsh";
 import { Dialog } from "nsh/base";
-import theme from "../../theme.json";
-import { PageViewport, useConsole, type ViewportTracker } from "../context";
+import { useConsole } from "../context";
 import type { Toast } from "../store";
 import { Button } from "../ui/controls";
-import { atOnce, follow, spring } from "../ui/motion";
+import { follow, spring } from "../ui/motion";
+import { AgentsDialog } from "./AgentsDialog";
+import { AppearancePage } from "./Appearance";
 import { CommandPalette, type PaletteActions, type PaletteState } from "./CommandPalette";
 import { Connection } from "./Connection";
 import { Dashboard } from "./Dashboard";
@@ -12,62 +13,19 @@ import { ModelManager } from "./ModelManager";
 import { Nav } from "./Nav";
 import { SignIn } from "./SignIn";
 import { TopBar } from "./TopBar";
+import { Look, Title } from "../ui/look";
 
 export function Shell() {
   const c = useConsole();
   return (
-    <View class="flex-1 bg-background">
+    <Look><View class="flex-1 bg-background">
       <If when={c.signingIn()} else={<Main />}><SignIn /></If>
       <Toasts />
       <Ask />
       <QuitDialog />
       <ModelManager />
-      <ThemeCurtain />
-    </View>
-  );
-}
-
-const CURTAIN = /* wgsl */ `
-struct Uniforms { ground: vec4f, edge: vec4f, open: f32, veil: f32 }
-fn shade(uv: vec2f) -> vec4f {
-  let origin = vec2f(247.0, nsh.size.y - 29.0);
-  let far = distance(origin, vec2f(nsh.size.x, 0.0)) + 60.0;
-  let d = distance(uv * nsh.size, origin) - far * uniforms.open;
-  let inside = smoothstep(1.0, -1.0, d);
-  let lit = exp(-pow(d / 22.0, 2.0)) * (1.0 - uniforms.open) * 0.7;
-  let color = mix(uniforms.ground.rgb, uniforms.edge.rgb, lit);
-  return vec4f(color, max(inside, lit) * uniforms.veil);
-}`;
-
-function ThemeCurtain() {
-  const c = useConsole();
-  const ground = signal<string | null>(null);
-  const opening = createAnimatedValue(0);
-  const veil = createAnimatedValue(1);
-  let shown = c.theme();
-  setColorScheme(shown);
-  effect(() => {
-    const next = c.theme();
-    if (next === shown) return;
-    shown = next;
-    void (async () => {
-      if (!reduceMotion()) {
-        opening.set(0);
-        veil.set(1);
-        ground.set(theme.cssVars[next].background);
-        await opening.timing(1, { duration: 380, easing: Easing.bezier(0.45, 0, 0.35, 1) });
-      }
-      if (next !== c.theme()) return;
-      atOnce(() => setColorScheme(next));
-      if (!ground()) return;
-      await veil.timing(0, { duration: 240, easing: "easeOut" });
-      if (next === c.theme()) ground.set(null);
-    })();
-  });
-  return (
-    <If when={ground()}>
-      {(g) => <Shader class="absolute inset-0 pointer-events-none" source={CURTAIN} uniforms={{ ground: g(), edge: token("clay"), open: opening, veil }} accessibilityElementsHidden />}
-    </If>
+      <AgentsDialog />
+    </View></Look>
   );
 }
 
@@ -80,10 +38,19 @@ function pickHfLink(links: readonly string[]): string {
 function Main() {
   const c = useConsole();
   const dropLink = signal("");
+  const width = signal(0);
+  // Where the log would leave the page too narrow for its cards, the rail makes room for it.
+  const tucked = computed(() => c.logsOpen() && width() > 0 && width() - RAIL - DRAWER < PAGE_ROOM);
+  let rail: ViewRef | undefined;
+  effect(() => {
+    tucked();
+    if (!reduceMotion()) rail?.animateLayout({ type: "spring", ...spring.glide });
+  });
   return (
     <View
       testID="shell-root"
       class="flex-1"
+      onLayout={(e) => width.set(e.bounds.size.width)}
       onFileDragEnter={(e) => {
         const hf = pickHfLink(e.links);
         if (hf) dropLink.set(hf);
@@ -97,7 +64,9 @@ function Main() {
     >
       <TopBar />
       <View class="min-h-0 flex-1 flex-row">
-        <Nav />
+        <View ref={(v) => (rail = v)} class="overflow-hidden" style={{ width: tucked() ? 0 : RAIL }}>
+          <View class="absolute bottom-0 right-0 top-0"><Nav /></View>
+        </View>
         <Page />
         <Logs />
       </View>
@@ -108,8 +77,8 @@ function Main() {
             class="absolute inset-0 items-center justify-center bg-background/80 p-8"
             style={{ pointerEvents: "none" }}
           >
-            <View class="max-w-[520px] items-center gap-2 rounded-(--radius-card) border border-clay/70 bg-popover px-8 py-6 shadow-lg">
-              <Text class="font-serif text-title text-popover-foreground">松手检查这个模型</Text>
+            <View class="max-w-[520px] items-center gap-2 rounded-(--radius-card) border border-accent/70 bg-popover px-8 py-6 shadow-lg">
+              <Title size="title" text="松手检查这个模型" class="text-popover-foreground" />
               <Text class="font-mono text-note text-foreground-2 line-clamp-1">{link()}</Text>
               <Text class="text-note text-muted-foreground">将打开「管理模型」并检查 G4 显存匹配版本</Text>
             </View>
@@ -124,6 +93,7 @@ function Main() {
       <View class="min-w-0 flex-1">
         <If when={c.page() === "dashboard"}><PageScroll><Dashboard /></PageScroll></If>
         <If when={c.page() === "connection"}><PageScroll><Connection /></PageScroll></If>
+        <If when={c.page() === "look"}><PageScroll><AppearancePage /></PageScroll></If>
       </View>
     );
   }
@@ -133,14 +103,14 @@ function PaletteHost() {
   const c = useConsole();
   const open = signal(false);
   keymap.bind("mod+k", () => {
-    if (!open() && (c.ask() || c.quitAsk() || c.manageOpen())) return;
+    if (!open() && (c.ask() || c.quitAsk() || c.manageOpen() || c.agents().open)) return;
     open.set(!open());
   });
   const state = computed<PaletteState>(() => {
     const visibleIds = new Set<string>();
     for (const g of c.visibleGroups()) for (const m of g.models) visibleIds.add(m.id);
     const servedId = c.served()?.model?.id ?? "";
-    const switchingId = c.switching()?.id ?? "";
+    const switchingId = c.loadingId();
     return {
       os: c.host.os,
       gpu: c.gpu(),
@@ -151,7 +121,7 @@ function PaletteHost() {
       releasing: c.releasing(),
       loadingModel: c.loadingModel(),
       servedName: c.served()?.model?.name ?? c.served()?.alias ?? "",
-      tsURL: c.tsURL(),
+      webURL: c.webURL(),
       keepMode: c.kept().mode,
       keepMinutes: c.kept().minutes,
       theme: c.theme(),
@@ -179,6 +149,7 @@ function PaletteHost() {
     onExtendUntil: c.extendUntilHour,
     onSetIdleMinutes: (m) => c.setIdle(m),
     onOpenConnection: () => c.page.set("connection"),
+    onOpenLook: () => c.page.set("look"),
     onOpenDashboard: () => c.page.set("dashboard"),
     onOpenManage: c.openManage,
     onRelease: c.askRelease,
@@ -188,60 +159,22 @@ function PaletteHost() {
     },
     onToggleTheme: () => c.setTheme(c.theme() === "dark" ? "light" : "dark"),
   };
-  const blocked = () => !!(c.ask() || c.quitAsk() || c.manageOpen());
+  const blocked = () => !!(c.ask() || c.quitAsk() || c.manageOpen() || c.agents().open);
   return <CommandPalette open={open()} blocked={blocked()} onClose={() => open.set(false)} state={state()} actions={actions} />;
 }
 
 function PageScroll(props: { children: JSX.Element }) {
-  const visible = signal(true);
-  let scrollY = 0;
-  let viewH = 0;
-  let innerY = 0;
-  let cardY = 0;
-  let cardH = 0;
-  const recompute = () => {
-    const next = viewH <= 0 || cardH <= 0 ? true : innerY + cardY + cardH > scrollY && innerY + cardY < scrollY + viewH;
-    if (next !== visible()) visible.set(next);
-  };
-  const tracker: ViewportTracker = {
-    reportCard(top, height) {
-      cardY = top;
-      cardH = height;
-      recompute();
-    },
-    visible: () => visible(),
-  };
   return (
-    <PageViewport.Provider value={tracker}>
-      <Scroll
-        class="flex-1"
-        contentClass="px-8 pb-9 pt-7"
-        scrollEventThrottle={100}
-        onLayout={(e) => {
-          viewH = e.bounds.size.height;
-          recompute();
-        }}
-        onScroll={(e) => {
-          scrollY = e.offset.y;
-          viewH = e.size.height;
-          recompute();
-        }}
-      >
-        <View
-          class="mx-auto w-full max-w-[1176px] gap-[22px]"
-          onLayout={(e) => {
-            innerY = e.bounds.origin.y;
-            recompute();
-          }}
-        >
-          {props.children}
-        </View>
-      </Scroll>
-    </PageViewport.Provider>
+    <Scroll class="flex-1" contentClass="px-8 pb-9 pt-7">
+      <View class="mx-auto w-full max-w-[1176px] gap-[22px]">{props.children}</View>
+    </Scroll>
   );
 }
 
+const RAIL = 280;
 const DRAWER = 400;
+/** What the page needs beside the log. */
+const PAGE_ROOM = 560;
 
 function Logs() {
   const c = useConsole();
@@ -264,28 +197,62 @@ function Logs() {
 
 function LogBody() {
   const c = useConsole();
-  let scroll: ScrollRef | undefined;
-  effect(() => {
-    c.logs();
-    queueMicrotask(() => scroll?.scrollToEnd({ animated: false }));
-  });
   const all = () => [...c.serverLog(), ...c.logs()].join("\n");
   return (
     <View class="flex-1 gap-2.5 p-4">
       <View class="flex-row items-center gap-1">
-        <Text role="header" class="flex-1 font-serif text-head text-foreground">运行日志</Text>
+        <View class="flex-1"><Title size="head" text="运行日志" /></View>
         <Button small kind="ghost" label="复制" name="复制日志" onPress={() => c.copy(all(), "已复制日志")} />
         <Button small kind="ghost" label="清空" name="清空日志" onPress={c.clearLogs} />
         <Button small kind="ghost" label="收起" name="收起日志" onPress={() => c.logsOpen.set(false)} />
       </View>
-      <Scroll ref={(v) => (scroll = v)} class="flex-1 rounded-[10px] border border-border bg-card" contentClass="gap-2 p-3">
-        <If when={c.serverLog().length}>
-          <Text class="text-note text-muted-foreground">云端服务端</Text>
-          <Text class="font-mono text-note text-foreground-2 select-text">{c.serverLog().slice(-120).join("\n")}</Text>
+      {/* Each has its own end to follow: in one list the latest of the first would be out of view. */}
+      <If when={c.serverLog().length}><LogPart name="后端" lines={c.serverLog().slice(-120)} /></If>
+      <LogPart name="本机" lines={c.logs()} />
+    </View>
+  );
+}
+
+/** One of the two logs. It opens at its latest line and stays there as lines come, until the reader
+ * scrolls up; then it holds still and offers the way back. */
+function LogPart(props: { name: string; lines: string[] }) {
+  let scroll: ScrollRef | undefined;
+  let [content, view] = [0, 0];
+  const following = signal(true);
+  const toEnd = (animated: boolean) => scroll?.scrollToEnd({ animated });
+  return (
+    <View class="min-h-0 flex-1 gap-1.5">
+      <Text class="text-note text-muted-foreground">{props.name}</Text>
+      <View class="min-h-0 flex-1">
+        <Scroll
+          ref={(v) => (scroll = v)}
+          class="flex-1 rounded-(--radius-tile) bg-card"
+          contentClass="p-3"
+          scrollEventThrottle={100}
+          onLayout={(e) => {
+            view = e.bounds.size.height;
+            if (following()) toEnd(false);
+          }}
+          onScroll={(e) => following.set(content - view - e.offset.y < 24)}
+        >
+          <View onLayout={(e) => {
+            content = e.bounds.size.height + 24;
+            if (following()) toEnd(false);
+          }}>
+            <If when={props.lines.length} else={<Text class="text-note text-muted-foreground">现在是空的。唤醒、加载和报错都会记在这里。</Text>}>
+              <Text class="font-mono text-note text-foreground-2 select-text">{props.lines.join("\n")}</Text>
+            </If>
+          </View>
+        </Scroll>
+        <If when={!following()}>
+          <View class="absolute bottom-3 right-3.5">
+            <Button small kind="ink" label="回到最新" name={`回到最新：${props.name}`} onPress={() => {
+              following.set(true);
+              toEnd(!reduceMotion());
+            }} />
+          </View>
         </If>
-        <Text class="text-note text-muted-foreground">本机</Text>
-        <Text class="font-mono text-note text-foreground-2 select-text">{c.logs().join("\n")}</Text>
-      </Scroll>
+      </View>
     </View>
   );
 }
@@ -316,7 +283,7 @@ function ToastCard(props: { toast: Toast }) {
       <If when={toast.undo}>
         <Text
           role="button"
-          class="text-body font-semibold text-clay"
+          class="text-body font-semibold text-accent"
           onPress={() => {
             toast.undo!();
             void leave();
@@ -346,7 +313,7 @@ function Ask() {
       class="m-auto w-[420px] gap-5 rounded-(--radius-card) border border-border-strong bg-popover p-6 shadow-lg"
     >
       <View class="gap-2">
-        <Text role="header" class="font-serif text-title text-popover-foreground">{last()?.title}</Text>
+        <Title size="title" text={last()?.title ?? ""} class="text-popover-foreground" />
         <Text class="text-lead text-foreground-2">{last()?.body}</Text>
       </View>
       <View class="flex-row justify-end gap-2">
@@ -365,33 +332,37 @@ function Ask() {
   );
 }
 
-/** Three-button quit dialog when a GPU is billing (aligned with main@931fb38 keep.go). */
+/** What leaving would leave behind, and the ways to go. */
 function QuitDialog() {
   const c = useConsole();
-  const body = () => {
-    const r = c.rate().rate;
-    const cost = r > 0 ? `每小时约 ${r.toFixed(1)} CU。` : "";
-    return `${cost}退出只是关掉这个程序，GPU 照旧：${c.keepText()}。`;
-  };
+  const last = signal(c.quitAsk());
+  effect(() => {
+    const now = c.quitAsk();
+    if (now) last.set(now);
+  });
   return (
     <Dialog
       open={c.quitAsk() !== null}
       onOpenChange={(e) => !e.open && c.quitAsk.set(null)}
       role="alertdialog"
       animation="fade"
-      accessibilityLabel="GPU 还在计费，确定退出？"
-      accessibilityDescription={body()}
+      accessibilityLabel={last()?.title}
+      accessibilityDescription={last()?.body}
       backdropClass="bg-black/35"
-      class="m-auto w-[440px] gap-5 rounded-(--radius-card) border border-border-strong bg-popover p-6 shadow-lg"
+      class="m-auto w-[460px] gap-5 rounded-(--radius-card) border border-border-strong bg-popover p-6 shadow-lg"
     >
       <View class="gap-2">
-        <Text role="header" class="font-serif text-title text-popover-foreground">GPU 还在计费，确定退出？</Text>
-        <Text class="text-lead text-foreground-2">{body()}</Text>
+        <Title size="title" text={last()?.title ?? ""} class="text-popover-foreground" />
+        <Text class="text-lead text-foreground-2">{last()?.body}</Text>
       </View>
       <View class="flex-row justify-end gap-2">
         <Button kind="ghost" label="取消" onPress={() => c.quitAsk.set(null)} />
-        <Button kind="danger" label="释放并退出" onPress={() => c.quitAsk()?.onReleaseAndQuit()} />
-        <Button kind="outline" label="留着，只退出" onPress={() => c.quitAsk()?.onKeepAndQuit()} />
+        <Each of={last()?.ways ?? []} key={(w) => w.label}>
+          {(w) => <Button kind={w().danger ? "danger" : "outline"} label={w().label} onPress={() => {
+            c.quitAsk.set(null);
+            w().run();
+          }} />}
+        </Each>
       </View>
     </Dialog>
   );

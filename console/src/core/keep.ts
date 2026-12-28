@@ -105,6 +105,9 @@ function wholeCU(n: number): string {
   return String(n % 2 === 0.5 ? Math.floor(n) : Math.round(n));
 }
 
+/** Said after a choice that is written down here and not there yet; the keeper retries. */
+export const KEEP_PENDING = " · 待同步，云端可能仍按原设置释放";
+
 const HOLD = "一直留着，直到你释放";
 
 export function keepText(c: KeepChoice, nowMs: number): string {
@@ -117,6 +120,8 @@ export function keepText(c: KeepChoice, nowMs: number): string {
 
 export function keepLine(opts: {
   machine: string;
+  /** The machine has not taken the choice yet: its countdown belongs to the last one. */
+  pending?: boolean;
   choice: KeepChoice;
   nowMs: number;
   reporting: boolean;
@@ -124,16 +129,17 @@ export function keepLine(opts: {
   idleRemainingSec: number;
   ledgerLive: boolean;
   ledgerSpent: number;
-}): { text: string; progress: number; tone: "clay" | "warning" | "destructive" } {
+}): { text: string; progress: number; tone: "calm" | "warning" | "destructive" } {
   const { choice: c, nowMs } = opts;
   const line = (text: string, progress = -1) => {
     // The dashboard colors the displayed gauge, which advances in 1/200 steps.
     const shown = Math.ceil(200 * progress) / 200;
     const warn = c.mode === "hold" && shown >= 1;
     const danger = c.mode !== "hold" && progress >= 0 && shown < 0.2;
-    return { text, progress, tone: warn ? "warning" : danger ? "destructive" : "clay" } as const;
+    return { text, progress, tone: warn ? "warning" : danger ? "destructive" : "calm" } as const;
   };
-  if (!opts.machine) return line("下一台：" + keepText(c, nowMs));
+  if (!opts.machine) return line("唤醒后：" + keepText(c, nowMs));
+  if (opts.pending) return line(keepText(c, nowMs) + KEEP_PENDING);
   if (c.mode === "until") {
     const left = Math.max(0, c.untilMs - nowMs);
     const whole = Math.max(1000, c.untilMs - c.setAtMs);
@@ -149,8 +155,11 @@ export function keepLine(opts: {
   if (!opts.reporting || opts.serverIdleMin <= 0) return line(keepText(c, nowMs));
   const left = Math.max(0, opts.idleRemainingSec);
   const minutes = Math.floor(left / 60), seconds = String(Math.floor(left % 60)).padStart(2, "0");
-  return line(`闲置 ${minutes} 分 ${seconds} 秒后自动释放（网页 / Magpie / MCP 的对话都算在用）`, left / (opts.serverIdleMin * 60));
+  return line(`闲置 ${minutes} 分 ${seconds} 秒后自动释放（有对话就重新计时）`, left / (opts.serverIdleMin * 60));
 }
+
+/** What the server counts by under a choice: 0 is never. */
+export const vmMinutes = (c: KeepChoice): number => (c.mode === "idle" ? c.minutes : 0);
 
 export function parseCapText(text: string): { ok: boolean; value: number } {
   const s = text.trim();
@@ -162,7 +171,7 @@ export function parseCapText(text: string): { ok: boolean; value: number } {
 export const GRAB_TURN_MS = 30_000;
 export const GRAB_EMPTY_MS = 450;
 export const GRAB_WON_MS = 1300;
-export const GRAB_HINT = "抢到就自动部署并开始计费。可以关掉窗口，托盘里会继续抢；退出程序就停。最多抢 6 小时。";
+export const GRAB_HINT = "抢到就自动部署并开始计费。关窗口或重启管理台会继续抢，退出时可选停止。最多抢 6 小时。";
 
 export function grabProgress(runMs: number): number {
   const t = runMs / GRAB_TURN_MS;

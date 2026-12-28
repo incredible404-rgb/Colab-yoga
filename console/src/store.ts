@@ -4,26 +4,30 @@
 // goes with the tray.
 
 import { batch, computed, signal } from "nsh";
-import { type Access, llamaDown, llamaHealthUp, noAccess, readLlama, readMcp } from "./core/access";
+import { type Access, isRuntime, llamaDown, llamaHealthUp, LOCAL_SINCE, LOCAL_URL, magpieLists, noAccess, noLlama, readLlama, readMcp } from "./core/access";
 import { type CreditLot, parseCredits } from "./core/credits";
 import { clockSeconds, clamp01 } from "./core/format";
-import { type Host, shortError } from "./core/host";
+import { type Door, type Host, shortError } from "./core/host";
 import { flag, isRecord, type Json, num, parseObject, str } from "./core/json";
 import {
   dayTime,
   emptyKeepBook,
+  grabLine,
   GRAB_WON_MS,
   IDLE_KEEP_CHOICES,
   isChoiceKnown,
   type KeepBook,
   type KeepChoice,
   KEEPER_REV,
+  KEEP_PENDING,
   keepText as formatKeepText,
   parseKeepBook,
   parseReminders,
   type Reminder,
+  vmMinutes,
 } from "./core/keep";
 import { emptyLedger, type Ledger, ledgerLive, measuredRate, parseLedger, pendingCU, spent } from "./core/ledger";
+import { type Appearance, isDefault, type Mode, readLook } from "./core/look";
 import { type Catalog, emptyCatalog, type Model, parseRunners } from "./core/models";
 import {
   cannotHideGroup as railCannotHideGroup,
@@ -47,17 +51,18 @@ import {
   visibleGroups as railVisibleGroups,
   visibleGroupSlots as railVisibleGroupSlots,
 } from "./core/rail";
-import { parseStatus, type Status } from "./core/status";
+import { isLoading, parseStatus, type Status } from "./core/status";
+import { type LoadTimes, loadTime, loadWait, noteLoadTime, readLoadTimes } from "./core/loads";
 import { emptyHistoryBook, type HistoryBook, historyWindowSummary, parseHistoryBook } from "./core/usage";
 import { newerThan, RELEASES, UPDATE_EVERY, versionNumbers } from "./core/update";
 import { readWakeLine, WAKE_STAGES, wakeStageOf } from "./core/wake";
+import { GRAB_STOPPED, LINE_NEWS, parseWorker, WORKER_NEWS, type WorkerFile, workerLines } from "./core/worker";
 
 export const GPUS = ["G4", "H100", "A100", "L4", "T4"] as const;
 export type Gpu = (typeof GPUS)[number];
 /** Minutes without use before the runtime is released (idle mode). */
 export const IDLE_CHOICES = IDLE_KEEP_CHOICES;
-export type Theme = "dark" | "light";
-export type Page = "dashboard" | "connection";
+export type Page = "dashboard" | "connection" | "look";
 
 /** What the bridge's auth_status reports (the official Colab ledger). */
 export interface Account {
@@ -89,13 +94,9 @@ export interface Wake {
 export interface Grab {
   /** Number of refused attempts so far (0 before first refusal). */
   tries: number;
-  /** 1-based current attempt number. */
-  attempt: number;
   /** Timestamp when the current (or scheduled next) attempt began/begins. */
   askedAt: number;
   reason: string;
-  /** When the next try is due. */
-  nextAt: number;
   stopping: boolean;
 }
 
@@ -134,24 +135,61 @@ export interface Ask {
   run: () => void;
 }
 
+/** What leaving would leave behind, and the ways to go; the last of them is the one Enter takes. */
 export interface QuitAsk {
-  onReleaseAndQuit: () => void;
-  onKeepAndQuit: () => void;
+  title: string;
+  body: string;
+  ways: { label: string; danger?: boolean; run: () => void }[];
+}
+
+/** Why the last load asked for here came to nothing. It stays on the model card until something
+ * loads, or it is dismissed: a notification is gone before someone looks back. */
+export interface LoadFault {
+  id: string;
+  why: string;
+  /** The model that served when it was asked for. */
+  fromId: string;
+  before: string;
+}
+
+/** One agent on this PC and what it has of Colab-yoga (bridge/agent_links.py). */
+export interface AgentLink {
+  id: string;
+  agent: string;
+  state: "added" | "not_added" | "name_taken" | "unreadable" | "disabled";
+  problem: string;
+  /** The commands a click runs. */
+  runs: string;
+}
+
+export interface Agents {
+  open: boolean;
+  looking: boolean;
+  /** Looked at least once: a new look keeps the last result meanwhile. */
+  seen: boolean;
+  links: AgentLink[];
+  /** The one being added or removed. */
+  busy: string;
+  error: string;
 }
 
 /** A control call the server refused: the token here is missing or of an earlier deployment. */
 class Unauthorized extends Error {}
 
 const TICK = 2500;
-const HISTORY = 48;
 const LOG_LINES = 300;
 const PUSH_TIMEOUT = 90_000;
 const PUSH_RETRY = 60_000;
 const MODEL_TIMEOUT = 190_000;
 const FLY_TOUCHDOWN_MS = 340;
 const FLY_FINISH_MS = 580;
+/** How often the process behind the local address is looked at, in ticks. */
+const LOCAL_EVERY = 8;
+/** Without a word for this long, a worker is asked after. */
+const WORKER_QUIET = 60_000;
 /** The keeper writes its file every 30 s; past this it is not taken for alive without asking. */
 const KEEPER_STALE = 90_000;
+const WORKER_POLL = 400;
 const noAccount: Account = { known: false, loggedIn: false, email: "", balance: 0, burn: 0, active: 0, endpoint: "", endpoints: [], accel: "", credits: [] };
 
 function choice<T extends string | number>(all: readonly T[], value: unknown, fallback: T): T {
@@ -210,10 +248,24 @@ export async function createConsole(host: Host) {
     return file ? parseObject(file.text) : {};
   };
   let writing: Promise<void> = Promise.resolve();
+  /** Why the last write came to nothing, "" when it did not. */
+  let saveFailed = "";
   const save = (changes: Json): void => {
     writing = writing
-      .then(async () => host.writeFile(paths.settings, JSON.stringify({ ...(await loadSettings()), ...changes }, null, 2)))
-      .catch((e: unknown) => log(`设置没能保存：${shortError(e)}`));
+      .then(async () => {
+        await host.writeFile(paths.settings, JSON.stringify({ ...(await loadSettings()), ...changes }, null, 2));
+        saveFailed = "";
+      })
+      .catch((e: unknown) => {
+        saveFailed = shortError(e);
+        log(`设置没能保存：${saveFailed}`);
+      });
+  };
+  /** Only the write waits for a pause between clicks. */
+  let lookLater: ReturnType<typeof setTimeout> | undefined;
+  const saveLook = () => {
+    clearTimeout(lookLater);
+    lookLater = setTimeout(() => save({ consoleTheme: theme(), appearance: { ...look() } }), 500);
   };
 
   const settings = await loadSettings().catch((): Json => ({}));
@@ -221,16 +273,20 @@ export async function createConsole(host: Host) {
   // ─── State ──────────────────────────────────────────────────────────────────
   const serverURL = signal(str(settings, "colabServerURL"));
   const tsURL = signal(str(settings, "accessTailscaleURL"));
-  const mcpURL = signal(str(settings, "accessMcpURL", "http://127.0.0.1:3426"));
-  const mcpRoot = signal(str(settings, "accessMcpRoot", host.defaultMcpRoot));
+  const mcpURL = str(settings, "accessMcpURL", "http://127.0.0.1:3426");
+  const mcpRoot = signal(host.defaultMcpRoot);
   const gpu = signal<Gpu>(choice(GPUS, settings.wakeGPUChoiceV2, "G4"));
   const wakeLoadLast = signal<boolean>(flag(settings, "wakeLoadLast"));
   // Any non-standard idleMinutes (including legacy 0) normalizes to 30 for new machines.
   const idleMinutes = signal<number>(choice(IDLE_KEEP_CHOICES, settings.idleTimeoutMinutes, 30));
-  const theme = signal<Theme>(choice(["dark", "light"], settings.consoleTheme, "dark"));
+  const theme = signal<Mode>(choice(["dark", "light"], settings.consoleTheme, "dark"));
+  const look = signal<Appearance>(readLook(settings));
   const lastModel = signal(str(settings, "selectedModelID"));
   const ctxK = num(settings, "contextLengthK", 256);
   const hfToken = str(settings, "hfToken");
+
+  const agentsMay = signal(flag(settings, "agentsMayWakeAndRelease"));
+  const loadTimes = signal<LoadTimes>(readLoadTimes(settings.loadTimes));
 
   const railPrefs = signal<RailPrefs>(readRailPrefs(settings));
   const hiddenOpen = signal(false);
@@ -259,7 +315,6 @@ export async function createConsole(host: Host) {
   const rawKeeperAlive = signal(false);
   const keeperEndpoint = signal("");
   const keeperRev = signal(KEEPER_REV);
-  const history = signal<{ at: number; vram: number[]; ram: number[]; disk: number[] }>({ at: 0, vram: [], ram: [], disk: [] });
 
   const logs = signal<string[]>([]);
   const serverLog = signal<string[]>([]);
@@ -271,8 +326,25 @@ export async function createConsole(host: Host) {
   const grabWon = signal(false);
   /** Why the last wake failed, and where: shown until the next wake, a connection, or dismissed. */
   const wakeFailure = signal<{ stage: number; reason: string } | null>(null);
-  const switching = signal<{ id: string; at: number; asking: boolean } | null>(null);
+  const switching = signal<{ id: string; at: number; asking: boolean; from?: { id: string; name: string } } | null>(null);
   const releasing = signal(false);
+  /** Failures that stay in sight where they happened until they are over or dismissed. */
+  const loadFault = signal<LoadFault | null>(null);
+  const releaseError = signal("");
+  const touchError = signal("");
+  const unloadError = signal("");
+  const tsError = signal("");
+  const catalogError = signal("");
+  /** The model list: being made on a first start, and why that failed. */
+  const listMaking = signal(false);
+  const listError = signal("");
+  /** When a wake last said that a machine is assigned: Colab says the rate a little later. */
+  const gotAt = signal(0);
+  const keepBusy = signal(false);
+  /** The way in to the process behind the local address, and why that address does not answer. */
+  const door = signal<Door | null>(null);
+  const localError = signal("");
+  const agents = signal<Agents>({ open: false, looking: false, seen: false, links: [], busy: "", error: "" });
   const discovering = signal(false);
   const mcpStarting = signal(false);
   const mcpError = signal("");
@@ -300,7 +372,6 @@ export async function createConsole(host: Host) {
   const authBusy = signal(false);
   const updateTag = signal("");
 
-  let userClearedURL = false;
   let tokenStale = false;
   let idleWarned = false;
   let lastDiscover = 0;
@@ -323,6 +394,14 @@ export async function createConsole(host: Host) {
   const updateOff = str(settings, "updateCheck") === "off";
   /** Counts releases: an access probe begun before one describes an instance that is gone. */
   let accessEpoch = 0;
+  let workerSeen = str(settings, "grabSeen");
+  let touchLeft = 0;
+  let unloadId = "";
+  let magpieKnows: string | null = null;
+  /** What the user was last notified of, for an agent that asks. */
+  let notice = "";
+  /** What is told now is from a while ago: read again by a window opened since. */
+  let past = false;
 
   if (!updateOff && newerThan(str(settings, "updateLatest"), host.version)) updateTag.set(str(settings, "updateLatest"));
 
@@ -339,7 +418,18 @@ export async function createConsole(host: Host) {
   };
   const notify = (title: string, body: string) => {
     log(`${title}：${body}`);
+    if (past) return;
+    notice = `${title}：${body}`;
     logsAlert.set(!logsOpen());
+    host.notify(title, body);
+  };
+  const focused = signal(true);
+  /** Something that took minutes is done. In front of the window a toast is enough; whoever went on
+   * to something else hears it from the system. */
+  const finished = (title: string, body: string) => {
+    flash(title);
+    if (past || (shown() && focused())) return;
+    notice = `${title}：${body}`;
     host.notify(title, body);
   };
 
@@ -367,27 +457,42 @@ export async function createConsole(host: Host) {
     return id ? modelById(id) ?? null : null;
   });
 
+  const loadingModel = computed(() => switching() !== null || (!!live() && isLoading(live()!)));
+  /** The model on its way. A load that started before this console did, or elsewhere, is named by the
+   * server; until a new request is accepted, a poll may still describe the last one. */
+  const loadingId = computed(() => (!switching()?.asking && loadingModel() && live()?.loading_model_id) || switching()?.id || "");
   const served = computed<{ alias: string; model: Model | undefined } | null>(() => {
     const llm = live()?.llm_server;
-    if (llm && !llm.online) return null;
-    const alias = llm ? llm.alias : access().llama.ok ? access().llama.alias : null;
+    if (loadingModel() || (llm && !llm.online)) return null;
+    const probe = access().llama;
+    const alias = llm ? llm.alias : probe.ok && (connected() || probe.base === tsURL()) ? probe.alias : null;
     if (alias === null) return null;
     const byAlias = alias ? catalog().models.find((m) => m.alias === alias) : undefined;
     const byId = llm && !byAlias ? modelById(llm.modelId) : undefined;
     return { alias, model: byAlias ?? (byId && !(byId.alias && alias) ? byId : undefined) };
   });
 
-  const switchCost = () => {
+  /** Says how long loading `id` is going to take. */
+  const timeOf = (id: string) => loadTime(loadTimes()[id], account().endpoint);
+  const switchCost = (id: string) => {
     const on = served();
-    if (!on) return "下载并装载要几分钟。";
-    return `云端正在运行 ${on.model?.name ?? on.alias}，切换会先停掉它：网页、Magpie 和 MCP 里正在进行的对话会中断。新模型下载并装载要几分钟。`;
+    if (!on) return `${timeOf(id)}。`;
+    return `云端正在运行 ${on.model?.name ?? on.alias}，切换会先停掉它，正在进行的对话会中断。新模型${timeOf(id)}。`;
   };
 
-  const loadingModel = computed(() =>
-    switching() !== null || !!live()?.is_loading_vram || !!live()?.is_downloading || live()?.llm_server?.state === "starting");
   const modelStuck = computed(() => live()?.llm_server?.state === "stuck");
   const inferring = computed(() => (live() ? (live()!.llm_server?.slotsBusy ?? 0) : access().llama.slotsBusy) > 0);
   const recovering = computed(() => !connected() && account().active > 0);
+  /** The server is new enough to serve the local address, and that is open. */
+  const localWorks = computed(() => !localError() && !(live() && newerThan(LOCAL_SINCE, live()!.server_version)));
+  /** Where the chat page is: on this PC, or over Tailscale while only that reaches the model. */
+  const webURL = computed(() => {
+    const ts = tsURL();
+    if (ts && (!localWorks() || (!connected() && access().llama.ok && access().llama.base === ts))) return ts;
+    return localWorks() ? LOCAL_URL : "";
+  });
+  /** Nothing runs that a way in could reach: what is down then is only what a wake will bring up. */
+  const noRuntime = computed(() => !connected() && !wake() && account().active === 0 && !access().llama.ok);
   const busy = computed(() => !!wake() || grabWon() || releasing() || discovering() || loadingModel() || inferring() || recovering());
 
   const sinceStatus = () => (statusAt() ? Math.min(60, Math.max(0, (now() - statusAt()) / 1000)) : 0);
@@ -456,7 +561,21 @@ export async function createConsole(host: Host) {
     return isChoiceKnown(book.next) ? book.next : fallback;
   });
 
-  const keepText = computed(() => formatKeepText(kept(), now()));
+  /** A choice survives a dropped connection. Until the machine agrees, its countdown belongs to the
+   * last one; the keeper retries. */
+  const keepPending = computed(() => {
+    const ep = machine();
+    const c = ep ? keepBook().machines[ep] : undefined;
+    return !!c && isChoiceKnown(c) && (keepBusy() || !live() || live()!.idle_timeout_minutes !== vmMinutes(c));
+  });
+  const keepText = computed(() => formatKeepText(kept(), now()) + (keepPending() ? KEEP_PENDING : ""));
+
+  /** The last account reading failed, or nobody is signed in: a cached zero is no news of the bill. */
+  const billingUnconfirmed = computed(() =>
+    !account().known || !account().loggedIn ||
+    (accountFailures() > 0 && !(keeperAlive() && ledger().checkedAt > 0 && now() - ledger().checkedAt < 120_000)));
+  /** A machine was just assigned, which bills from then on, and Colab has yet to say how fast. */
+  const unpriced = computed(() => account().active > 0 && officialRate() === 0 && gotAt() > 0 && now() - gotAt() < 180_000);
 
   const serverUpdateNeeded = computed(() => {
     const st = live();
@@ -466,7 +585,7 @@ export async function createConsole(host: Host) {
   // ─── Rail derived & actions ─────────────────────────────────────────────────
   const railActivity = computed<RailActivity>(() => ({
     runningId: served()?.model?.id ?? "",
-    switchingId: switching()?.id ?? "",
+    switchingId: loadingId(),
   }));
   const orderedGroups = computed(() => railOrderedGroups(catalog().models, railPrefs()));
   const visibleGroups = computed(() => railVisibleGroups(catalog().models, railPrefs(), railActivity()));
@@ -620,7 +739,16 @@ export async function createConsole(host: Host) {
     return file ? str(parseObject(file.text), "token") : "";
   };
   const call = async (base: string, path: string, body?: Json): Promise<Status> => {
-    const r = await host.request(base + path, { method: body ? "POST" : "GET", token: await token(), body });
+    let r: { status: number; json: Json };
+    if (isRuntime(base)) {
+      const at = door();
+      if (!at) throw new Error(localError() || "本机地址还在启动");
+      r = await host.door(at, body ? "POST" : "GET", `/server${path}`, body ?? null, 25_000);
+      const said = isRecord(r.json.error) ? str(r.json.error, "message") : "";
+      if (said) throw new Error(said);
+    } else {
+      r = await host.request(base + path, { method: body ? "POST" : "GET", token: await token(), body });
+    }
     if (r.status === 401) throw new Unauthorized("控制令牌无效，正在从云端重新取");
     if (r.status !== 200) {
       const msg = str(r.json, "message");
@@ -629,15 +757,28 @@ export async function createConsole(host: Host) {
     return parseStatus(r.json);
   };
 
-  const setServerURL = (url: string, byUser: boolean) => {
+  /** The machine is another one, for the process behind the local address too. */
+  const forgetWay = () => {
+    const at = door();
+    if (at) void host.door(at, "POST", "/forget", {}, 3000).catch(() => {}); // gone: it knows no way then
+  };
+
+  const setServerURL = (url: string) => {
     const u = url.trim().replace(/\/+$/, "");
-    if (u) userClearedURL = false;
-    else if (byUser) userClearedURL = true;
     if (u === serverURL()) return;
+    forgetWay();
+    sentSHA = "";
+    pushedAt = 0;
+    idleWarned = false;
+    statusEpoch++;
+    accessEpoch++;
     batch(() => {
       serverURL.set(u);
       failures.set(0);
-      if (!u) connected.set(false);
+      connected.set(false);
+      status.set(null);
+      switching.set(null);
+      access.set(noAccess);
     });
     save({ colabServerURL: u });
   };
@@ -663,30 +804,38 @@ export async function createConsole(host: Host) {
   const listDiffers = () => {
     const st = live();
     const sha = catalog().sha;
-    if (!connected() || !st || wake() || !sha) return false;
+    if (!connected() || !st || wake() || releasing() || !sha || catalogError()) return false;
     if (!st.runners_sha) return listChanged && sentSHA !== sha;
     return st.runners_sha !== sha;
   };
-  const listBehind = () => listDiffers() && sentSHA !== catalog().sha;
+  const listBehind = () => listDiffers() && sentSHA !== catalog().sha && !switching()?.asking;
 
-  const pushList = () =>
-    once("同步清单", async () => {
-      const sha = catalog().sha;
-      if (!sha) return;
+  // A click during an automatic upload waits for its result: two at once could arrive in reverse
+  // order and roll the instance back to the previous list.
+  let sending: Promise<string> | null = null;
+  /** "" once the instance has this list, else why it has not. */
+  const pushList = (): Promise<string> => {
+    sending ??= (async () => {
+      const [sha, url] = [catalog().sha, serverURL()];
+      let why = "";
       try {
         const m = await host.bridge("push_runners", [], PUSH_TIMEOUT);
-        if (!flag(m, "ok")) {
-          log(`新的模型清单没传到 G4，一分钟后再试：${str(m, "error", "未知错误")}`);
-          return;
-        }
-        if (str(m, "state") === "sent") {
-          sentSHA = sha;
-          listChanged = false;
-        }
+        if (url !== serverURL() || sha !== catalog().sha || catalogError()) why = "实例或清单已变化，请重试";
+        else if (!flag(m, "ok") || str(m, "state") !== "sent") why = str(m, "error", "未找到可同步的实例，请重新连接");
+        else if (str(m, "runners_sha", sha) !== sha) why = "上传期间模型清单发生变化，请重试";
       } catch (e) {
-        log(`新的模型清单没传到 G4，一分钟后再试：${shortError(e)}`);
+        why = shortError(e);
       }
-    });
+      if (why) log(`模型清单未同步，一分钟后重试：${why}`);
+      else {
+        sentSHA = sha;
+        listChanged = false;
+        log("已将模型清单同步到实例");
+      }
+      return why;
+    })().finally(() => (sending = null));
+    return sending;
+  };
 
   const syncList = () => {
     if (!listBehind() || Date.now() - pushedAt < PUSH_RETRY) return;
@@ -694,10 +843,23 @@ export async function createConsole(host: Host) {
     void pushList();
   };
 
+  /** Drops a failure that `st` shows to be over: the countdown started over some other way (a chat,
+   * another device, a request that arrived after all), or the model is gone. */
+  const settleFailures = (st: Status) => {
+    const llm = st.llm_server;
+    if (st.idle_timeout_minutes <= 0 || st.idle_remaining_seconds > touchLeft + 5) touchError.set("");
+    if (!llm?.online || llm.modelId !== unloadId) unloadError.set("");
+    const fault = loadFault();
+    if (fault && (isLoading(st) || (llm?.online && llm.modelId && llm.modelId !== fault.fromId))) loadFault.set(null);
+  };
+  const failLoad = (id: string, why: string, from?: { id: string; name: string }) => {
+    notify(`${modelName(id)} 加载失败`, why);
+    loadFault.set({ id, why: why || "后端没有说明原因", fromId: from?.id ?? "", before: from?.name ?? "" });
+  };
+
   const applyStatus = (st: Status) => {
     tokenStale = false;
-    const push = (list: number[], used: number, total: number) =>
-      total > 0 ? [...list, clamp01(used / total)].slice(-HISTORY) : list;
+    const [was, wasOn, wasLoading] = [connected(), served()?.alias, loadingModel()];
     batch(() => {
       status.set(st);
       statusAt.set(Date.now());
@@ -705,22 +867,27 @@ export async function createConsole(host: Host) {
       connected.set(true);
       failures.set(0);
       wakeFailure.set(null);
-      history.update((h) => ({
-        at: Date.now(),
-        vram: push(h.vram, st.vram_used_gb, st.vram_total_gb),
-        ram: push(h.ram, st.ram_used_gb, st.ram_total_gb),
-        disk: push(h.disk, st.disk_used_gb, st.disk_total_gb),
-      }));
+      settleFailures(st);
       if (st.console_lines.length) serverLog.set(st.console_lines);
       if (/失败|异常/.test(st.task_message)) logsAlert.set(!logsOpen());
     });
-    const job = switching();
-    if (job && !job.asking && !st.is_loading_vram && !st.is_downloading && st.llm_server?.state !== "starting") {
+    let job = switching();
+    if (job && !job.asking && isLoading(st) && st.loading_model_id && st.loading_model_id !== job.id) {
+      notify("云端正在加载另一个模型", modelName(st.loading_model_id));
+      switching.set(null);
+      job = null;
+    }
+    if (job && !job.asking && !isLoading(st)) {
       switching.set(null);
       const llm = st.llm_server;
-      if (llm?.online && llm.modelId === job.id) flash(`${modelName(job.id)} 已就绪`);
-      else notify(`${modelName(job.id)} 加载失败`, st.task_message);
+      if (llm?.online && llm.modelId === job.id) {
+        loadTimes.update((t) => noteLoadTime(t, job.id, account().endpoint, Date.now() - job.at));
+        save({ loadTimes: loadTimes() });
+        finished(`${modelName(job.id)} 已就绪`, "可以开始对话了。GPU 在计费，不用时记得释放。");
+      } else failLoad(job.id, st.task_message, job.from);
     }
+    if (!was || wasOn !== served()?.alias || wasLoading !== loadingModel()) askAccessAnew();
+    refreshMagpie();
     warnIdle(st);
     syncList();
   };
@@ -743,12 +910,13 @@ export async function createConsole(host: Host) {
         failures.update((n) => n + 1);
         if (failures() >= 5 && connected()) {
           connected.set(false);
-          log(`云端服务连不上了（${shortError(e)}），等待自动找回…`);
+          log(`后端连不上了（${shortError(e)}），等待自动找回…`);
+          askAccessAnew();
         }
       }
     });
 
-  const control = (name: string, path: string, body: Json, failed: string, done?: () => void) => {
+  const control = (name: string, path: string, body: Json, done: () => void, failed: (why: string) => void) => {
     const url = serverURL();
     if (!url || !connected()) return Promise.resolve();
     return once(name, async () => {
@@ -757,9 +925,9 @@ export async function createConsole(host: Host) {
         const st = await call(url, path, body);
         statusEpoch++;
         applyStatus(st);
-        done?.();
+        done();
       } catch (e) {
-        flash(`${failed}：${shortError(e)}`);
+        failed(shortError(e));
         noteAuth(e);
       }
     });
@@ -819,9 +987,30 @@ export async function createConsole(host: Host) {
         accountAt.set(Date.now());
         now.set(Date.now());
       });
+      if (acct.loggedIn && acct.active === 0) {
+        releaseError.set(""); // asked after the release: nothing is left
+        if (!wake() && !releasing() && isRuntime(serverURL())) retireRuntime();
+      }
+      refreshMagpie();
       if (switched) void ensureKeeper();
       void readRemindersFile();
     });
+  /** Nothing is assigned any more: what was known of the machine is over with it. */
+  const retireRuntime = () => {
+    setServerURL("");
+    statusEpoch++;
+    accessEpoch++;
+    batch(() => {
+      status.set(null);
+      connected.set(false);
+      reminder.set(null);
+      gotAt.set(0);
+      loadFault.set(null);
+      releaseError.set("");
+      account.update((a) => ({ ...a, active: 0, burn: 0, endpoint: "", endpoints: [], accel: "" }));
+      access.set(noAccess);
+    });
+  };
 
   const saveCreditArrivals = async (lots: string[]): Promise<{ error: string }> => {
     try {
@@ -849,8 +1038,7 @@ export async function createConsole(host: Host) {
 
   const startBinding = () =>
     once("绑定", async () => {
-      if (wake()?.grab) flash("先停止抢机器：抢到的会算在现在这个账号上");
-      await endGrab();
+      if (wake() || releasing()) return flash("请等本次唤醒或释放完成后再换账号");
       const m = await authCommand("auth_url", [], "没有返回授权链接");
       if (typeof m === "string") return flash(`生成授权链接失败：${m}`);
       binding.set(true);
@@ -879,7 +1067,7 @@ export async function createConsole(host: Host) {
 
   const logout = () =>
     once("退出账号", async () => {
-      await endGrab();
+      if (wake() || releasing()) return flash("请等本次唤醒或释放完成后再退出账号");
       const m = await authCommand("auth_logout", [], "未知错误");
       if (typeof m !== "string") {
         authGen++;
@@ -895,27 +1083,52 @@ export async function createConsole(host: Host) {
     let path = "";
     for (path of paths.runners) if ((found = await host.fileStamp(path)) !== null) break;
     if (found === runnersStamp) return;
-    runnersStamp = found;
     const file = found === null ? null : await host.readFile(path);
+    runnersStamp = found;
     let next = emptyCatalog;
     try {
       if (file) next = parseRunners(file.text);
     } catch (e) {
-      log(`模型清单读不出来：${path}（${shortError(e)}）`);
+      // The last list stays in sight, but nothing is sent or loaded by it.
+      if (!catalogError()) log(`模型清单读不出来：${path}（${shortError(e)}）`);
+      return catalogError.set("模型清单不完整，已暂停同步和加载。重新导出后会自动恢复。");
     }
-    if (catalog().sha) listChanged = true;
+    if (catalog().sha || connected()) listChanged = true;
     batch(() => {
+      catalogError.set("");
+      if (file) listError.set("");
       catalog.set(next);
       if (!tsURL() && next.tailnetURL) tsURL.set(next.tailnetURL);
     });
+    syncList();
   };
 
-  const recheckModels = async () => {
-    runnersStamp = null;
-    await reloadCatalog();
-    const n = catalog().models.length;
-    flash(n > 0 ? `找到 ${n} 个模型` : "还没有找到模型清单");
-  };
+  /** Has the bridge make the model list on a first start, and again after an update of the models an
+   * install carries. */
+  const makeList = () =>
+    once("准备模型清单", async () => {
+      batch(() => {
+        listMaking.set(true);
+        listError.set("");
+      });
+      let [why, state] = ["", ""];
+      try {
+        const m = await host.bridge("model_init", [], PUSH_TIMEOUT);
+        state = str(m, "state");
+        if (!flag(m, "ok")) why = str(m, "error", "没能生成模型清单。");
+      } catch (e) {
+        why = `没能生成模型清单：${shortError(e)}`;
+      }
+      listMaking.set(false);
+      if (why) log(why);
+      listError.set(why);
+      await reloadCatalog();
+      if (runnersStamp !== null || why) return;
+      if (state === "absent") listError.set("安装里缺少模型工具。请重新解压完整安装包，再点重试。");
+      if (state === "own") listError.set("请在自己的 colab-gpu-llm-service 目录运行 python scripts/colab_kernel.py --runners-only，清单会自动出现。");
+    });
+  const noModels = computed(() =>
+    listMaking() ? "正在准备模型清单…" : listError() || "还没有模型。贴一个 Hugging Face 链接就能添加。");
 
   const readLedger = async () => {
     const stamp = await host.fileStamp(paths.ledger);
@@ -951,7 +1164,7 @@ export async function createConsole(host: Host) {
   };
 
   const readKeepFile = async (force = false) => {
-    if (!force && keepBusy) return;
+    if (!force && keepBusy()) return;
     const stamp = await host.fileStamp(paths.keep);
     if (stamp === null) {
       if (keepStamp !== null || force) {
@@ -1047,7 +1260,6 @@ export async function createConsole(host: Host) {
     endpoint: string;
   }
   let keepWant: KeepOrder | null = null;
-  let keepBusy = false;
 
   const runKeepQueue = async () => {
     while (keepWant) {
@@ -1071,11 +1283,12 @@ export async function createConsole(host: Host) {
       }
       if (!keepWant) {
         await readKeepFile(true);
+        keepBusy.set(false);
         if (why) notify("没设成留多久", why);
+        else if (keepPending()) flash("已在本机保存，释放设置待同步。云端可能仍按原设置释放。");
         else flash(`${order.who}：${order.said}`);
       }
     }
-    keepBusy = false;
   };
 
   const setKeep = (next: KeepChoice) => {
@@ -1108,8 +1321,8 @@ export async function createConsole(host: Host) {
       ep ? { ...book, machines: { ...book.machines, [ep]: copy } } : { ...book, next: copy });
     reminder.set(null);
     keepWant = { args, who, said, minutes, endpoint: ep };
-    if (!keepBusy) {
-      keepBusy = true;
+    if (!keepBusy()) {
+      keepBusy.set(true);
       void runKeepQueue();
     }
   };
@@ -1281,7 +1494,6 @@ export async function createConsole(host: Host) {
         runnersStamp = null;
         await reloadCatalog();
         flash(`已加入 ${name}，在左栏加载`);
-        if (str(m!, "magpie") === "failed") log(`它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 ${str(m!, "alias")}`);
         syncList();
       } finally {
         modelBusy.set("");
@@ -1290,8 +1502,8 @@ export async function createConsole(host: Host) {
   };
 
   const cannotRemove = (m: Model): string => {
-    if (served()?.model?.id === m.id || switching()?.id === m.id) return "它正在 G4 上，先卸载或切换到别的模型";
-    if (!switching() && loadingModel()) return "G4 正在装载模型，装好再移除";
+    if (served()?.model?.id === m.id || loadingId() === m.id) return "它正在实例上，先卸载或切换到别的模型";
+    if (!loadingId() && loadingModel()) return "正在装载模型，装好再移除";
     if (!m.added && modelRefuses()) return modelRefuses();
     if (modelBusy()) return "稍等，正在处理";
     return "";
@@ -1324,7 +1536,6 @@ export async function createConsole(host: Host) {
         runnersStamp = null;
         await reloadCatalog();
         flash(`已移除 ${m.name}`);
-        if (out && str(out, "magpie") === "failed") log(`它没能从 Magpie 的模型列表里去掉，在 Magpie 里手动删掉 ${m.alias}`);
         syncList();
       } finally {
         modelBusy.set("");
@@ -1363,7 +1574,6 @@ export async function createConsole(host: Host) {
         runnersStamp = null;
         await reloadCatalog();
         flash(`已放回 ${name}`);
-        if (str(m!, "magpie") === "failed") log(`它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 ${str(m!, "alias")}`);
         syncList();
       } finally {
         modelBusy.set("");
@@ -1372,74 +1582,174 @@ export async function createConsole(host: Host) {
   };
 
   // ─── Ways in ────────────────────────────────────────────────────────────────
-  const probeAccess = async (ts: string, mcp: string): Promise<Access> => {
-    const llama = async () => {
-      if (!ts) return llamaDown("未配置");
-      const [health] = await host.getDirect([`${ts}/health`]);
-      const up = llamaHealthUp(health!);
-      const [models, slots] = up ? await host.getDirect([`${ts}/v1/models`, `${ts}/slots`]) : [health!, health!];
-      return readLlama(health!, models!, slots!);
-    };
-    const root = /^\s*(https?:\/\/[^/\s]+)/.exec(mcp)?.[1] ?? "http://127.0.0.1:3426";
+  const probeLlama = async (base: string) => {
+    if (!base) return llamaDown(base, "未配置");
+    const [health] = await host.getDirect([`${base}/health`]);
+    const up = llamaHealthUp(health!);
+    const [models, slots] = up ? await host.getDirect([`${base}/v1/models`, `${base}/slots`]) : [health!, health!];
+    return readLlama(base, health!, models!, slots!);
+  };
+  const probeAccess = async (): Promise<Access> => {
+    // With a server connected, what counts is the way agents and the browser take. Without one, a
+    // model may still answer over Tailscale.
+    const ts = tsURL();
+    const main = connected() && localWorks() ? LOCAL_URL : ts;
+    const root = /^\s*(https?:\/\/[^/\s]+)/.exec(mcpURL)?.[1] ?? "http://127.0.0.1:3426";
     const local = async () => readMcp((await host.getDirect([`${root}/health`]))[0]!);
-    const [l, m, magpie] = await Promise.all([llama(), local(), host.magpie(ts)]);
-    return { at: Date.now(), llama: l, mcp: m, magpie };
+    const [llama, tail, mcp, magpie] = await Promise.all([
+      probeLlama(main), ts && ts !== main ? probeLlama(ts) : noLlama, local(), host.magpie([LOCAL_URL, ts].filter(Boolean)),
+    ]);
+    return { at: Date.now(), llama, tail, mcp, magpie };
   };
   const refreshAccess = () =>
-    once("检测接入", async () => {
+    once(`检测接入 ${accessEpoch}`, async () => {
       const epoch = accessEpoch;
-      const found = await probeAccess(tsURL(), mcpURL());
+      const found = await probeAccess();
       if (epoch === accessEpoch) access.set(found);
+      refreshMagpie();
       await reloadCatalog();
       syncList();
     });
+  /** Probes the new route at once, even in the tray. A late success on the last one is no evidence
+   * about this machine or model. */
+  const askAccessAnew = () => {
+    accessEpoch++;
+    access.update((a) => ({ ...a, at: 0, llama: noLlama, tail: noLlama }));
+    if (!loadingModel() && !releasing()) void refreshAccess();
+  };
 
-  const startMcp = () =>
-    once("启动本机 MCP", async () => {
+  /** Has Magpie read our plugin's models again when another one serves. */
+  const refreshMagpie = () => {
+    const llm = live()?.llm_server;
+    const alias = llm ? (llm.online ? llm.alias : "") : access().llama.ok ? access().llama.alias
+      : account().loggedIn && account().active === 0 && !wake() ? "" : null;
+    if (alias === null || alias === magpieKnows || !access().magpie.plugin || access().magpie.off) return;
+    magpieKnows = alias;
+    void once("刷新 Magpie", async () => {
+      await host.bridge("agents", ["refresh"], 60_000);
+      await refreshAccess();
+    });
+  };
+
+  const changeMcp = (done: string, command: "mcp_start" | "mcp_stop" | "mcp_folder", args: string[] = []) =>
+    once("本机 MCP", async () => {
       batch(() => {
         mcpStarting.set(true);
         mcpError.set("");
       });
       let failed = "";
       try {
-        const m = await host.bridge("mcp_start", [], 45_000);
+        const m = await host.bridge(command, args, 45_000);
         if (!flag(m, "ok")) failed = str(m, "error", "未说明原因");
       } catch (e) {
-        failed = `启动命令没有返回结果：${shortError(e)}`;
+        failed = `命令没有返回结果：${shortError(e)}`;
       }
       await refreshAccess();
       batch(() => {
         mcpStarting.set(false);
         mcpError.set(failed);
       });
-      if (failed) log(`本机 MCP 桥没能启动：${failed}`);
-      else flash("本机 MCP 桥已启动");
+      if (failed) log(`本机 MCP：${failed}`);
+      else flash(done);
+    });
+  /** The folder it works in, which it reads as it starts: one that runs is started anew. */
+  const saveMcpRoot = async (folder: string) => {
+    const root = folder.trim();
+    if (!root || !(await host.isFolder(root))) return flash(`没有这个文件夹：${root}`);
+    mcpRoot.set(root);
+    // As hex: a folder's name may hold what no command line should.
+    const hex = [...new TextEncoder().encode(root)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    await changeMcp("已保存默认文件夹", "mcp_folder", [`--hex=${hex}`]);
+  };
+
+  // ─── The local address, and the agents on this PC ───────────────────────────
+  const openLocal = () =>
+    once("本机地址", async () => {
+      const had = door();
+      let problem: string | null = null;
+      if (had) {
+        const r = await host.door(had, "GET", "/identity", null, 3000).catch(() => null);
+        if (r?.status === 200) problem = str(r.json, "problem");
+      }
+      if (problem === null) {
+        const m = await host.bridge("local_start", [], 40_000).catch((e: unknown): Json => ({ error: `本机地址的后台进程没有启动（${shortError(e)}）。` }));
+        const next = flag(m, "ok") ? { port: num(m, "port"), key: str(m, "key") } : null;
+        problem = next ? str(m, "problem") : str(m, "error", "本机地址的后台进程没有启动。");
+        door.set(next);
+        // The first status had nobody to go through.
+        if (next && isRuntime(serverURL())) void pollStatus(serverURL());
+      }
+      if (problem === localError()) return;
+      if (problem) log(problem);
+      localError.set(problem);
+      askAccessAnew();
+    });
+
+  const agentLinks = (m: Json): AgentLink[] =>
+    (Array.isArray(m.links) ? m.links.filter(isRecord) : []).map(agentLink);
+  const agentLink = (l: Json): AgentLink =>
+    ({ id: str(l, "id"), agent: str(l, "agent"), state: str(l, "state") as AgentLink["state"], problem: str(l, "problem"), runs: str(l, "runs") });
+  const lookForAgents = () =>
+    once("接入", async () => {
+      agents.update((a) => ({ ...a, looking: true, error: "" }));
+      try {
+        const links = agentLinks(await host.bridge("agents", ["look"], 30_000));
+        agents.update((a) => ({ ...a, looking: false, seen: true, links }));
+      } catch (e) {
+        agents.update((a) => ({ ...a, looking: false, seen: true, error: `没能查看已安装的客户端：${shortError(e)}` }));
+      }
+    });
+  /** Adds the link to its agent, or takes it away, with the agent's own command. */
+  const changeAgent = (link: AgentLink, add: boolean) =>
+    once("接入", async () => {
+      agents.update((a) => ({ ...a, busy: link.id, error: "" }));
+      let error = "";
+      let after: AgentLink | null = null;
+      try {
+        const m = await host.bridge("agents", [add ? "add" : "remove", link.id], 180_000);
+        if (isRecord(m.link)) after = agentLink(m.link);
+        if (!flag(m, "ok")) error = str(m, "error", "没有完成");
+      } catch (e) {
+        error = shortError(e);
+      }
+      agents.update((a) => ({
+        ...a, busy: "", error: error && `${link.agent}：${error}`, links: a.links.map((l) => (after && l.id === after.id ? after : l)),
+      }));
+      if (error) return log(`${link.agent}：${error}`);
+      flash(add ? `已接到 ${link.agent}，重新打开客户端后可用` : `已从 ${link.agent} 移除`);
+      magpieKnows = null;
+      void refreshAccess();
     });
 
   // ─── Wake, discover, load, release ──────────────────────────────────────────
   const discover = (manual: boolean) =>
     once("找回地址", async () => {
       lastDiscover = Date.now();
-      if (manual) {
-        userClearedURL = false;
-        log("正在从云端实例找回服务地址…");
-      }
+      if (manual) log("正在从云端实例找回服务地址…");
       discovering.set(true);
+      const [before, held] = [serverURL(), machine()];
       try {
         const m = await host.bridge("discover_url", [], 90_000);
+        // Meanwhile it became another machine's question.
+        if (releasing() || wake() || serverURL() !== before || (held && machine() !== held)) return;
         if (!flag(m, "ok")) return log(`找回地址失败：${str(m, "error", "未知错误")}`);
-        account.update((a) => ({ ...a, active: num(m, "active_assignments", a.active) }));
-        if (flag(m, "token_saved") && tokenStale) {
-          tokenStale = false;
-          return flash("已从云端重新取得控制令牌");
+        const active = num(m, "active_assignments", account().active);
+        if (active !== account().active) {
+          account.update((a) => ({ ...a, active }));
+          void refreshAccount();
         }
         const url = str(m, "url");
-        if (url && flag(m, "app_alive") && (url !== serverURL() || !connected())) {
-          setServerURL(url, false);
-          log("已从云端实例找回服务地址");
+        if (url && flag(m, "app_alive")) {
+          if (url === serverURL() && (manual || !connected())) forgetWay();
+          setServerURL(url);
+          if (flag(m, "token_saved") && tokenStale) {
+            tokenStale = false;
+            flash("已从云端重新取得控制令牌");
+          } else log("已从云端实例找回服务地址");
+          void pollStatus(url);
         } else if (manual) {
-          flash(account().active === 0 ? "账号下没有运行中的实例，点顶栏的「唤醒」申请一台"
-            : "实例在运行，但 Colab-yoga 服务端没在跑：点顶栏的「重新部署」会复用这台机器");
+          flash(active === 0 ? "账号下没有运行中的实例，点顶栏的「唤醒」申请一台"
+            : "实例在运行，后端没有应答。点「重新部署」会复用这台机器。");
         }
       } catch (e) {
         log(`找回地址失败：${shortError(e)}`);
@@ -1448,57 +1758,68 @@ export async function createConsole(host: Host) {
       }
     });
 
-  let stopWake = () => {};
-  let leftSomething = false;
   const settled = async (isBusy: () => boolean) => {
     while (isBusy()) await new Promise((r) => setTimeout(r, 100));
   };
-  const endGrab = async () => {
-    if (!wake()?.grab) return;
-    stopWake();
-    await settled(() => !!wake()?.grab);
+
+  // A wake, a redeploy and a grab are a worker of the bridge's, which nobody has to stay for. The
+  // console starts it and follows its log, also from the middle: worker.ts.
+  let stopTold = "";
+  /** Tells a grab to stop, once it is known who it is. It is not killed: killed right after Colab said
+   * yes, it would leave a machine billing that nobody knows of. */
+  const tellGrab = async (id: string) => {
+    if (!wake()?.grab?.stopping || !id || stopTold === id) return;
+    try {
+      await host.writeFile(paths.workerStop, id);
+      stopTold = id;
+    } catch (e) {
+      wake.update((w) => w && w.grab && { ...w, grab: { ...w.grab, stopping: false } });
+      notify("没能停止抢机器", `请重试，抢到后仍会计费。${shortError(e)}`);
+    }
   };
-  const startWake = (grab = false) =>
-    once("唤醒", async () => {
-      if (releasing()) return;
-      // Redeploying a live runtime preserves its existing GPU type instead of replacing it.
-      const redeploying = account().active > 0 || connected();
-      const curAccel = account().accel as Gpu;
-      const wanted: Gpu = !grab && redeploying && GPUS.includes(curAccel) ? curAccel : gpu();
-      // F6: only fresh machines auto-load the last model; redeploying an existing runtime never passes --load.
-      const loadSlug = !redeploying && wakeLoadLast() ? (wakeLoadTarget()?.id ?? "") : "";
-      const t0 = Date.now();
-      batch(() => {
-        now.set(t0);
-        grabWon.set(false);
-        wake.set({
-          gpu: wanted,
-          startedAt: t0,
-          stage: 0,
-          line: "",
-          redeploying,
-          grab: grab ? { tries: 0, attempt: 1, askedAt: t0, reason: "", nextAt: 0, stopping: false } : null,
-        });
-        wakeFailure.set(null);
-      });
-      log(grab ? `开始抢 Colab ${wanted}：分到为止` : `开始唤醒 Colab ${wanted} 实例并部署服务端…`);
-      let reason = "";
-      let tries = 0;
-      let stopped = false;
-      let gotUrl = false;
-      const run = host.wake(wanted, grab, (line) => {
-        const e = readWakeLine(line);
-        if (e.kind === "url") {
-          gotUrl = true;
-          setServerURL(e.url, false);
-          wake.update((w) => w && { ...w, grab: null, stage: WAKE_STAGES.length - 1, line: "云端服务已就绪" });
-          log("云端服务已就绪");
-          // Connect immediately instead of waiting for post-URL local MCP startup (up to 15 s).
-          void pollStatus(e.url);
-        } else if (e.kind === "error") {
-          reason = e.reason;
-        } else if (e.kind === "machine") {
-          if (e.endpoint) {
+  let workerId = "";
+  const stopGrab = async () => {
+    const w = wake();
+    if (!w?.grab) return;
+    if (!w.grab.stopping) {
+      wake.set({ ...w, grab: { ...w.grab, stopping: true } });
+      log(`正在停止抢 ${w.gpu}…`);
+    }
+    await tellGrab(workerId);
+  };
+
+  const readWorker = async (): Promise<WorkerFile | null> => {
+    const file = await host.readFile(paths.worker);
+    try {
+      return file && parseWorker(file.text);
+    } catch {
+      return null; // being replaced: the next look has it
+    }
+  };
+  const toldToStop = async (id: string) => (await host.readFile(paths.workerStop))?.text.trim() === id;
+
+  /** Follows worker `id` to its end; why it failed, "" when it did not. */
+  const followWorker = async (id: string, grabbing: boolean): Promise<string> => {
+    let from = 0;
+    let stamp: string | null = null;
+    let quietSince = Date.now();
+    let reason = "";
+    const on = (at: number, line: string) => {
+      past = Date.now() - at > LINE_NEWS;
+      const e = readWakeLine(line);
+      const w = wake();
+      if (!w) return;
+      switch (e.kind) {
+        case "grab":
+          if (!w.grab) return;
+          wake.set({ ...w, grab: { ...w.grab, tries: e.at.attempt, reason: e.at.reason, askedAt: at + e.at.next * 1000 } });
+          // Hours of refusals would push all else out of the log.
+          if (e.at.attempt === 1 || e.at.attempt % 20 === 0) log(`抢 ${w.gpu}：第 ${e.at.attempt} 次没抢到（${e.at.reason}）`);
+          return;
+        case "machine":
+          if (!e.endpoint) return;
+          batch(() => {
+            gotAt.set(at);
             account.update((a) => ({
               ...a,
               active: Math.max(1, a.active),
@@ -1506,123 +1827,295 @@ export async function createConsole(host: Host) {
               endpoints: a.endpoints.includes(e.endpoint) ? a.endpoints : [...a.endpoints, e.endpoint],
               accel: e.accel || a.accel,
             }));
-            void readKeepFile(true);
-          }
-        } else if (e.kind === "grab") {
-          tries = e.at.attempt;
-          const nextAt = Date.now() + e.at.next * 1000;
-          if (e.at.attempt % 20 === 1) log(`第 ${e.at.attempt} 次没分到：${e.at.reason}`);
-          wake.update((w) =>
-            w && (w.grab ? { ...w, grab: { ...w.grab, tries, attempt: tries + 1, askedAt: nextAt, reason: e.at.reason, nextAt } } : w));
-        } else {
-          log(e.line);
-          const shownLine = e.shown;
-          if (!shownLine || gotUrl) return;
-          const stage = Math.max(wake()?.stage ?? 0, wakeStageOf(shownLine));
-          const got = wake()?.grab;
-          if (got && stage > 0) {
-            run.landed();
-            if (!got.stopping) {
-              notify(`抢到 ${wanted} 了`, `第 ${tries + 1} 次分到，已开始计费，正在部署服务端。`);
+            wake.set({ ...w, grab: null });
+          });
+          if (w.grab && !w.grab.stopping) {
+            notify(`抢到 ${w.gpu} 了`, "已开始计费，正在部署服务端。");
+            if (!past) {
               grabWon.set(true);
               setTimeout(() => grabWon.set(false), GRAB_WON_MS);
             }
           }
-          wake.update((w) => w && { ...w, line: shownLine, stage, grab: stage > 0 ? null : w.grab });
-        }
-      }, loadSlug || undefined);
-      stopWake = () => {
-        stopped = true;
-        wake.update((w) => w && w.grab && { ...w, grab: { ...w.grab, stopping: true } });
-        run.cancel();
-      };
-      try {
-        await run.done;
-        if (serverURL()) await pollStatus(serverURL());
-      } catch (e) {
-        reason ||= shortError(e);
+          void readKeepFile(true);
+          void refreshAccount();
+          return;
+        case "url":
+          setServerURL(e.url);
+          wake.set({ ...w, grab: null, stage: WAKE_STAGES.length - 1, line: "后端已就绪" });
+          log("后端已就绪");
+          // A machine that was grabbed has had its word.
+          if (!grabbing) finished(`${w.gpu} 已就绪`, "机器已经开始计费，现在可以加载模型。");
+          void pollStatus(e.url);
+          return;
+        case "error":
+          reason = e.reason;
+          return;
+        case "log":
+          log(e.line);
+          if (e.shown) wake.set({ ...w, line: e.shown, stage: Math.max(w.stage, wakeStageOf(e.shown)) });
       }
-      stopWake = () => {};
-      const ended = stopped && !connected();
+    };
+    for (;;) {
+      const f = await readWorker(); // before the lines: those of an end are there when it is
+      if (f && f.id !== id) return "后台任务已被替换，正在重新同步";
+      const is = await host.fileStamp(paths.workerLog);
+      if (is !== stamp) {
+        stamp = is;
+        quietSince = Date.now();
+        const file = await host.readFile(paths.workerLog);
+        const read = workerLines(file?.text ?? "", from);
+        from = read.next;
+        batch(() => read.lines.forEach((l) => on(l.at, l.line)));
+        past = false;
+      }
+      if (f?.endedAt) return f.exit === 0 ? "" : reason || `后台任务以 ${f.exit} 结束`;
+      if (wake()?.grab && !wake()!.grab!.stopping && (await toldToStop(id))) {
+        stopTold = id; // by another window or an agent
+        wake.update((w) => w && w.grab && { ...w, grab: { ...w.grab, stopping: true } });
+      }
+      if (Date.now() - quietSince > WORKER_QUIET) {
+        quietSince = Date.now();
+        const m = await host.bridge("grab_status", [], 20_000).catch((): Json => ({}));
+        if (str(m, "id") === id && m.alive === false && !num(m, "ended")) {
+          return "后台任务中途停了。请先刷新账号，确认是否有实例在计费，再决定重新部署或唤醒。";
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, shown() ? WORKER_POLL : 2000));
+    }
+  };
+
+  /** Runs a wake to its end: one that `begin` starts, or the one `begin` names. */
+  const runWake = (first: Wake, begin: () => Promise<string>) =>
+    once("唤醒", async () => {
+      const grabbing = first.grab !== null;
       batch(() => {
-        if (reason && !ended) wakeFailure.set({ stage: wake()?.stage ?? 0, reason });
+        now.set(Date.now());
+        grabWon.set(false);
+        wakeFailure.set(null);
+        loadFault.set(null);
+        releaseError.set("");
+        wake.set(first);
+      });
+      let why = "";
+      try {
+        workerId = await begin();
+        await tellGrab(workerId);
+        why = await followWorker(workerId, grabbing);
+      } catch (e) {
+        why = e instanceof Error ? e.message : String(e);
+      }
+      // Connect before the wake is called done, so the window goes from its last stage to the
+      // connected server without showing "no instance" in between.
+      if (!why && serverURL()) await pollStatus(serverURL());
+      if (workerId) {
+        workerSeen = workerId;
+        save({ grabSeen: workerId });
+      }
+      const w = wake();
+      const stopped = why === GRAB_STOPPED;
+      batch(() => {
+        if (why && !stopped && !connected()) wakeFailure.set({ stage: w?.stage ?? 0, reason: why });
         wake.set(null);
         grabWon.set(false);
+        quitAsk.update((q) => (account().active > 0 ? q : null));
       });
-      if (ended) {
-        leftSomething = reason !== "已停止抢机器";
-        if (leftSomething) notify("抢机器停了，但请看一眼账单", reason);
-        else flash(`已停止抢 ${wanted}，共试了 ${tries || 1} 次`);
-      } else if (reason) {
-        notify("唤醒失败", reason);
-      }
+      workerId = "";
+      if (stopped) flash(why);
+      else if (why) notify(w?.grab ? (w.grab.stopping ? "抢机器已停止" : `没抢到 ${first.gpu}`) : "唤醒失败", why);
       void refreshAccount();
       void ensureKeeper();
     });
 
-  /** Loads `id` on :8081, pushing an updated runners list first if the VM's copy differs. */
+  const startWake = async (grab = false) => {
+    if (wake() || releasing()) return;
+    if ((connected() || account().active > 0) && !machine()) {
+      void refreshAccount();
+      return flash("正在确认计费中的实例，稍后再试。");
+    }
+    // Another type would give this machine back first.
+    const redeploying = account().active > 0;
+    const accel = account().accel as Gpu;
+    const wanted: Gpu = redeploying && GPUS.includes(accel) ? accel : gpu();
+    const args = ["--gpu", wanted, ...(grab ? [] : [`--expect-endpoint=${machine()}`])];
+    if (wakeLoadLast() && !catalogError() && !redeploying && !connected()) {
+      const m = wakeLoadTarget();
+      if (m) args.push("--load", m.id);
+      else if (lastModel()) log("上次的模型已不在清单里，等待选择");
+    }
+    log(grab ? `开始抢 Colab ${wanted}：没有空闲机器就一直申请…` : `开始唤醒 Colab ${wanted} 实例并部署后端…`);
+    const t0 = Date.now();
+    const first: Wake = { gpu: wanted, startedAt: t0, stage: 0, line: "", redeploying, grab: grab ? { tries: 0, askedAt: t0, reason: "", stopping: false } : null };
+    await runWake(first, async () => {
+      const m = await host.bridge(grab ? "grab_start" : "wake_start", args, 40_000);
+      if (!flag(m, "ok") || !str(m, "id")) throw new Error(str(m, "error", "后台任务没有启动"));
+      return str(m, "id");
+    });
+  };
+
+  /** Shows a worker that runs, or that ended since the console was last open. */
+  const joinWorker = async () => {
+    if (wake() || running.has("唤醒")) return;
+    const f = await readWorker();
+    if (!f || f.id === workerSeen || wake()) return;
+    if (f.endedAt && Date.now() - f.endedAt > WORKER_NEWS) {
+      workerSeen = f.id;
+      return;
+    }
+    const first: Wake = {
+      gpu: choice(GPUS, f.gpu, gpu()), startedAt: f.startedAt, stage: 0, line: "", redeploying: f.kind === "redeploy",
+      grab: f.kind === "grab" ? { tries: 0, askedAt: f.startedAt, reason: "", stopping: await toldToStop(f.id) } : null,
+    };
+    void runWake(first, async () => f.id);
+  };
+
+  /** Why no model can be loaded now, "" when one can. */
+  const loadOff = computed(() => {
+    if (releasing()) return "正在释放实例";
+    if (wake()) return "唤醒完成后可用";
+    if (!connected()) return account().active > 0 ? "后端没连上：找回地址或重新部署后可用" : "先唤醒实例";
+    if (loadingModel()) return loadingId() ? `正在装载 ${modelName(loadingId())}，请等它完成` : "另一个模型正在装载";
+    return catalogError();
+  });
+
+  /** Loads `id` on :8081, pushing the model list first if the VM's copy differs. */
   const loadModel = (id: string) => {
     const url = serverURL();
-    if (!url || !connected() || switching()) return;
-    flash(`${served() ? "正在切换到" : "正在加载"} ${modelName(id)}，下载并装载要几分钟`);
-    switching.set({ id, at: Date.now(), asking: true });
+    if (loadOff() || !modelById(id)) return;
+    const on = served();
+    const from = on ? { id: on.model?.id ?? "", name: on.model?.name ?? on.alias } : undefined;
+    const job = { id, at: Date.now(), asking: true, from };
+    flash(`${on ? "正在切换到" : "正在加载"} ${modelName(id)}，${timeOf(id)}`);
+    batch(() => {
+      loadFault.set(null);
+      now.set(Date.now());
+      switching.set(job);
+      lastModel.set(id);
+    });
+    save({ selectedModelID: id });
     statusEpoch++;
-    now.set(Date.now());
+    // An old machine's request may still be on its way while a new one loads the same model.
+    const mine = () => switching()?.id === id && switching()?.at === job.at;
+    const give = (why: string) => {
+      if (!mine()) return;
+      switching.set(null);
+      failLoad(id, why, from);
+    };
     void once("装载模型", async () => {
+      const sha = catalog().sha;
+      if (listDiffers() || sending) {
+        const why = await pushList();
+        if (!mine()) return;
+        if (why || sha !== catalog().sha || url !== serverURL() || releasing()) {
+          return give(`模型清单没有同步，未开始加载：${why || "实例或清单已变化，请重新选择模型。"}`);
+        }
+      }
       try {
-        if (listDiffers()) await pushList();
         statusEpoch++;
-        const st = await call(url, "/api/load_model", { model_id: id, context_length: ctxK * 1024, hf_token: hfToken });
+        const st = await call(url, "/api/load_model", { model_id: id, context_length: ctxK * 1024, hf_token: hfToken, runners_sha: sha });
         // Discard any status GET that was issued before /api/load_model returned.
         statusEpoch++;
-        lastModel.set(id);
-        save({ selectedModelID: id });
-        switching.update((j) => (j && j.id === id ? { ...j, asking: false } : j));
+        if (!mine()) return;
+        switching.set({ ...job, asking: false });
         applyStatus(st);
       } catch (e) {
-        switching.set(null);
-        notify(`${modelName(id)} 加载失败`, shortError(e));
+        give(shortError(e));
         noteAuth(e);
       }
     });
   };
 
+  /** Notes a release that is not known to have gone through. The machine may bill on, so every page
+   * says so until one goes through or nothing is assigned any more. */
+  const failRelease = (title: string, why: string) => {
+    const said = `${why.replace(/[。.]+$/, "")}。`;
+    notify(title, said);
+    releaseError.set(`${title}：${said}`);
+  };
+
   const release = () =>
     once("释放", async () => {
-      releasing.set(true);
-      log("正在释放全部云端实例…");
+      batch(() => {
+        releasing.set(true);
+        releaseError.set("");
+      });
       try {
-        await endGrab();
+        if (wake()?.grab) await stopGrab(); // released first, it would only grab the next one
+        if (wake()) log("等待本次唤醒结束后释放，避免遗漏正在分配的实例。");
+        await settled(() => wake() !== null);
+        log("正在释放全部云端实例…");
         const url = serverURL();
         if (url) await call(url, "/api/disconnect", {}).catch(() => {});
         finishRelease(await host.bridge("stop_all", [], 90_000));
       } catch (e) {
-        notify("释放失败", shortError(e));
+        failRelease("释放没成功", `${shortError(e)}。GPU 可能还在计费`);
       } finally {
         releasing.set(false);
       }
-      await refreshAccess();
+      void refreshAccount();
+      askAccessAnew();
     });
 
   const finishRelease = (m: Json) => {
-    if (str(m, "error")) return notify("释放失败", str(m, "error"));
+    if (str(m, "error")) return failRelease("释放没成功", `${str(m, "error").replace(/[。.]+$/, "")}。GPU 可能还在计费`);
     const active = num(m, "active_assignments", -1);
-    if (active < 0) return notify("释放未确认", "未收到剩余实例数，保留当前状态。");
+    if (active < 0 || m.ok === false) return failRelease("释放未确认", "没收到剩余实例数，GPU 可能还在计费");
     account.update((a) => ({ ...a, active, burn: num(m, "burn_rate_hourly", a.burn), balance: num(m, "paid_balance", a.balance) }));
     accountAt.set(Date.now());
-    if (active > 0) return notify("释放未完成", `仍有 ${active} 台实例，当前扣费 ${account().burn.toFixed(2)} CU/h。`);
-    accessEpoch++;
-    statusEpoch++;
-    batch(() => {
-      setServerURL("", false);
-      status.set(null);
-      connected.set(false);
-      reminder.set(null);
-      history.set({ at: 0, vram: [], ram: [], disk: [] });
-      account.update((a) => ({ ...a, burn: 0 }));
-      access.set(noAccess);
-    });
+    if (active > 0) return failRelease("释放未完成", `仍有 ${active} 台实例，每小时扣 ${account().burn.toFixed(2)} CU`);
+    retireRuntime();
+    refreshMagpie();
     flash("已释放全部实例，当前扣费 0.00 CU/h");
+  };
+
+  // ─── Leaving ────────────────────────────────────────────────────────────────
+  /** Quits, unless something would go on that costs money: then it asks. */
+  const quit = (done: () => void) => {
+    const leave = async () => {
+      quitAsk.set(null);
+      // Nothing is left to reach through the local address.
+      const at = door();
+      if (at && account().known && account().active === 0 && !connected() && !wake()) await host.door(at, "POST", "/stop", {}, 2000).catch(() => {});
+      done();
+    };
+    const releaseAndLeave = () => {
+      quitAsk.set(null);
+      void release().then(() => {
+        if (account().active === 0 && !releaseError()) void leave();
+      });
+    };
+    const ask = (title: string, body: string, ways: QuitAsk["ways"]) => {
+      shown.set(true);
+      quitAsk.set({ title, body, ways });
+    };
+    const w = wake();
+    const cost = rate().rate > 0 ? `，每小时继续扣约 ${rate().rate.toFixed(1)} CU` : "";
+    const stays = `退出只关掉这个程序，GPU 不会停${cost}。它现在的设置是：${keepText()}。`;
+    const stay = { label: "留着，只退出", run: () => void leave() };
+    if (releasing()) {
+      shown.set(true);
+      toast("确认释放成功后会退出");
+      void settled(releasing).then(() => {
+        if (account().active === 0 && !releaseError()) void leave();
+      });
+    } else if (w?.grab?.stopping) {
+      void stopGrab().then(leave);
+    } else if (w?.grab) {
+      ask(`正在抢 ${w.gpu}，退出后还继续吗？`, "继续抢的话，抢到就开始计费，到时会自动打开 Colab-yoga 告诉你。再打开时也能接着看进度。", [
+        { label: "继续抢，只退出", run: () => void leave() },
+        { label: "停止抢并退出", run: () => void stopGrab().then(leave) },
+      ]);
+    } else if (w && account().active === 0) {
+      ask(`正在申请 ${w.gpu}，确定退出？`, "退出后仍会继续申请，分到机器后就开始计费。选择全部释放会等申请结束，再释放账号下的全部实例。", [
+        { label: "全部释放并退出", danger: true, run: releaseAndLeave }, stay,
+      ]);
+    } else if (account().active === 1 && connected() && kept().mode === "idle") {
+      ask("GPU 还在计费，确定退出？", stays, [stay, { label: "释放并退出", danger: true, run: releaseAndLeave }]);
+    } else if (account().active > 0 || w) {
+      // Releasing takes every machine of the account: one kept on purpose, or a notebook in the browser.
+      ask("还有 Colab 实例在运行，确定退出？", `${stays}释放会停掉账号下全部 ${account().active} 台实例，包括在浏览器里打开的。`, [
+        { label: "全部释放并退出", danger: true, run: releaseAndLeave }, stay,
+      ]);
+    } else void leave();
   };
 
   // ─── Update notice ──────────────────────────────────────────────────────────
@@ -1643,12 +2136,14 @@ export async function createConsole(host: Host) {
     void once("读取往次", readHistoryFile);
     const keeperFresh = keeperAlive() && billingLive() && account().known && account().loggedIn && account().active > 0;
     const due = schedule(tick, !shown(), connected(), account().active, keeperFresh);
-    if (due.status && serverURL()) void pollStatus(serverURL());
+    if (due.status && serverURL() && !loadingModel()) void pollStatus(serverURL());
+    if (tick % LOCAL_EVERY === 0) void openLocal();
+    void joinWorker();
     if (due.account) void refreshAccount();
     if (due.access) void refreshAccess();
     if (tick % 12 === 0) void ensureKeeper();
     const lost = !serverURL() || (!connected() && failures() >= 4);
-    if (account().loggedIn && account().active > 0 && lost && !userClearedURL && !wake() && Date.now() - lastDiscover > 120_000) {
+    if (account().loggedIn && account().active > 0 && lost && !wake() && !releasing() && Date.now() - lastDiscover > 120_000) {
       void discover(false);
     }
     void checkUpdate();
@@ -1662,21 +2157,28 @@ export async function createConsole(host: Host) {
     void ensureKeeper();
     void refreshAccount();
     void refreshAccess();
-    if (serverURL()) void pollStatus(serverURL());
+    void makeList();
+    void joinWorker();
+    void openLocal();
+    if (serverURL() && !isRuntime(serverURL())) void pollStatus(serverURL());
     setInterval(step, TICK);
     setInterval(() => {
       if (shown() && (connected() || wake() || switching() || grabWon())) now.set(Date.now());
+      if (loadingModel() && !switching()?.asking && serverURL()) void pollStatus(serverURL());
     }, 1000);
   };
 
   return {
     host,
     // settings
-    serverURL, tsURL, mcpURL, mcpRoot, gpu, wakeLoadLast, wakeLoadTarget, idleMinutes, theme, lastModel,
+    serverURL, tsURL, mcpRoot, gpu, wakeLoadLast, wakeLoadTarget, idleMinutes, theme, look, lastModel, agentsMay,
     // live state
-    shown, minimized, now, page, catalog, connected, failures, status, live, account, accountAt, accountFailures, ledger, historyBook, keepBook, reminder,
-    access, keeperAlive, history, logs, serverLog, logsOpen, logsAlert, toasts, wake, grabWon, wakeFailure,
+    shown, focused, minimized, now, page, catalog, connected, failures, status, live, statusAt, account, accountAt, accountFailures, ledger, historyBook, keepBook, reminder,
+    access, keeperAlive, logs, serverLog, logsOpen, logsAlert, toasts, wake, grabWon, wakeFailure,
     switching, releasing, discovering, mcpStarting, mcpError, ask, quitAsk, binding, skipSignIn, authBusy, updateTag,
+    loadFault, releaseError, touchError, unloadError, tsError, catalogError, listMaking, listError, noModels, door, localError, agents,
+    notice: () => notice,
+    clearNotice: () => void (notice = ""),
     // rail state & derived
     railPrefs, hiddenOpen, flyingGroup, flyingModel, flyPhase,
     orderedGroups, visibleGroups, visibleGroupSlots, hiddenGroups, hiddenModels, hiddenSummaryText, hasHiddenInRail,
@@ -1686,64 +2188,53 @@ export async function createConsole(host: Host) {
     // model manager state & actions
     manageOpen, modelLink, modelBusy, modelError, modelNoHelper, modelOffers, modelChecked, modelRepo,
     modelVariants, modelBest, modelPick, modelManages, modelRefuses, removedModels,
-    openManage, clearInspect, dropHfLink, inspectLink, addPicked, cannotRemove, removeModel, askRemove, restoreModel, recheckModels,
+    openManage, clearInspect, dropHfLink, inspectLink, addPicked, cannotRemove, removeModel, askRemove, restoreModel, makeList, reloadCatalog,
     // derived
-    served, loadingModel, modelStuck, inferring, busy, idleRemaining, uptime, billingLive, officialRate, rate, balance, balanceReadAt, pending, signingIn,
-    historySummary, machine, kept, keepText, serverUpdateNeeded,
-    modelById, modelName,
+    served, loadingModel, loadingId, loadOff, modelStuck, inferring, busy, idleRemaining, uptime, billingLive, officialRate, rate, balance, balanceReadAt, pending, signingIn,
+    historySummary, machine, kept, keepText, keepPending, serverUpdateNeeded, localWorks, webURL, noRuntime, billingUnconfirmed, unpriced,
+    modelById, modelName, timeOf,
+    /** What the card says under a load asked for here. */
+    waitText: () => {
+      const job = switching();
+      return job ? loadWait(loadTimes()[job.id], account().endpoint, now() - job.at) : "";
+    },
     // actions
-    start, dropToast, startBinding, submitAuthCode, logout, refreshAccount, saveCreditArrivals,
-    discover, startWake: () => startWake(), loadModel, release, startMcp, setKeep,
+    start, dropToast, startBinding, submitAuthCode, logout, refreshAccount, saveCreditArrivals, flash, notify,
+    discover, startWake: () => startWake(), loadModel, release, setKeep, refreshAccess, openLocal, lookForAgents, changeAgent, saveMcpRoot, quit,
+    startMcp: () => changeMcp("已启动，云端的模型可以用这台电脑了", "mcp_start"),
+    stopMcp: () => changeMcp("已停止", "mcp_stop"),
+    pollStatus: () => (serverURL() ? pollStatus(serverURL()) : Promise.resolve()),
     checkReminders: () => ensureKeeper(),
     touchClock: () => now.set(Date.now()),
     dismissReminder: () => reminder.set(null),
-    setServerURL: (url: string) => setServerURL(url, true),
     switchCost,
     askSwitch: (id: string) =>
-      ask.set({ title: `${served() ? "切换到" : "加载"} ${modelName(id)}？`, body: switchCost(), yes: served() ? "切换" : "加载", run: () => loadModel(id) }),
+      ask.set({ title: `${served() ? "切换到" : "加载"} ${modelName(id)}？`, body: switchCost(id), yes: served() ? "切换" : "加载", run: () => loadModel(id) }),
     askRelease: () =>
-      ask.set({ title: "释放全部 Colab 实例？", body: "会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。", yes: "释放", danger: true, run: () => void release() }),
+      ask.set({ title: "释放全部 Colab 实例？", body: "会停止账号下的所有实例，包括浏览器里的其他笔记本。进行中的对话会断开。请等到确认实例数为零。", yes: "释放", danger: true, run: () => void release() }),
     askLogout: () =>
       ask.set({ title: "退出 Google 账号？", body: "退出后查不到账本、也不能唤醒或释放实例；已在运行的实例会继续计费。", yes: "确认退出", danger: true, run: () => void logout() }),
     startGrab: () => startWake(true),
-    stopGrab: () => stopWake(),
-    async quit(done: () => void) {
-      if (releasing()) {
-        shown.set(true);
-        toast("正在释放，完成就退出");
-        await settled(releasing);
-        if (account().active > 0) return;
-      }
-      if (wake()?.grab) {
-        shown.set(true);
-        toast("正在停止抢机器，停好就退出（最多 45 秒）");
-        await endGrab();
-        if (!wake() && leftSomething) return;
-      }
-      if (wake()) {
-        shown.set(true);
-        ask.set({ title: "唤醒还没完成，仍要退出？", body: "退出会中断唤醒。已经申请到的 GPU 可能留在账号下继续计费，要重新打开 Colab-yoga 才能释放。", yes: "仍要退出", danger: true, run: done });
-        return;
-      }
-      if (account().active > 0) {
-        shown.set(true);
-        quitAsk.set({
-          onReleaseAndQuit: () => {
-            quitAsk.set(null);
-            void release().then(() => {
-              if (account().active === 0) done();
-            });
-          },
-          onKeepAndQuit: () => {
-            quitAsk.set(null);
-            done();
-          },
-        });
+    stopGrab: () => void stopGrab(),
+    /** Hands over to a new build of the console: this one goes at once, unless an instruction it still
+     * holds has not reached its destination. Workers and the local address go on by themselves. */
+    handOver(done: () => void) {
+      if (releasing() || quitAsk() || keepBusy() || authBusy() || binding() || agents().busy || modelBusy() || switching()?.asking || (wake() && !workerId)) {
+        log("正在处理操作，暂缓更新管理台。请完成后重试。");
         return;
       }
       done();
     },
-    touch: () => control("续时", "/api/touch", {}, "续时失败", () => flash("已续时：闲置倒计时重新开始")),
+    touch: () => control("续时", "/api/touch", {}, () => {
+      touchError.set("");
+      flash("已续时：闲置倒计时重新开始");
+    }, (why) => {
+      touchLeft = idleRemaining();
+      touchError.set(why);
+      // Asked from the tray, a toast would wait for a window.
+      if (shown()) flash(`续时失败：${why}`);
+      else notify("续时失败", why);
+    }),
     extendUntilHour() {
       const cur = kept();
       if (cur.mode !== "until") return;
@@ -1752,9 +2243,14 @@ export async function createConsole(host: Host) {
     },
     unload: (id: string) => {
       const cancelling = loadingModel();
-      return control("卸载", "/api/unload_model", { model_id: id }, cancelling ? "取消加载失败" : "卸载失败", () => {
+      unloadId = id;
+      return control("卸载", "/api/unload_model", { model_id: id }, () => {
         switching.set(null);
+        unloadError.set("");
         flash(cancelling ? "已取消加载" : id ? `已卸载 ${modelName(id)}` : "已卸载模型");
+      }, (why) => {
+        if (!cancelling) unloadError.set(why);
+        flash(`${cancelling ? "取消加载失败" : "卸载失败"}：${why}`);
       });
     },
     setIdle(minutes: number) {
@@ -1769,22 +2265,43 @@ export async function createConsole(host: Host) {
       wakeLoadLast.set(v);
       save({ wakeLoadLast: v });
     },
-    setTheme(t: Theme) {
+    setAgentsMay(v: boolean) {
+      agentsMay.set(v);
+      save({ agentsMayWakeAndRelease: v });
+    },
+    setTheme(t: Mode) {
+      if (t === theme()) return;
       theme.set(t);
-      save({ consoleTheme: t });
+      saveLook();
     },
-    saveAccess(next: { ts: string; mcp: string; root: string }) {
-      const ts = next.ts.trim().replace(/\/+$/, "").replace(/\/v1$/, "");
+    setLook(l: Appearance) {
+      look.set(l);
+      saveLook();
+    },
+    /** The address for other devices. This PC needs none. */
+    async saveTailnet(text: string) {
+      const ts = text.trim().replace(/\/+$/, "").replace(/\/v1$/, "");
+      tsURL.set(ts);
+      tsError.set("");
+      save({ accessTailscaleURL: ts });
+      await writing;
+      if (saveFailed) tsError.set(saveFailed);
+      else flash("已保存 Tailscale 地址");
+      askAccessAnew();
+    },
+    openAgents() {
+      agents.update((a) => ({ ...a, open: true }));
+      void lookForAgents();
+    },
+    closeAgents: () => agents.update((a) => ({ ...a, open: false })),
+    /** The tray can ask for a chat before there is a model: then it shows what is missing. */
+    openWeb() {
+      if (served() && webURL() && !releasing()) return host.openUrl(webURL());
       batch(() => {
-        tsURL.set(ts);
-        mcpURL.set(next.mcp.trim());
-        mcpRoot.set(next.root.trim());
+        page.set("dashboard");
+        shown.set(true);
       });
-      save({ accessTailscaleURL: ts, accessMcpURL: mcpURL(), accessMcpRoot: mcpRoot() });
-      flash("已保存接入地址");
-      void refreshAccess();
     },
-    openWeb: () => tsURL() && host.openUrl(tsURL()),
     openUpdate: () => host.openUrl(`${RELEASES}/tag/${updateTag()}`),
     copy(text: string, said: string) {
       if (!text.trim()) return;

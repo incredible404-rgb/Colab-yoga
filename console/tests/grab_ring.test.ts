@@ -1,16 +1,8 @@
 import { describe, expect, test } from "nsh/test";
-import { exportCommand } from "../src/pages/ExportPopover";
 import { GRAB_TURN_MS, grabRingProgress } from "../src/ui/grabRing";
 
 /** Equal but for rounding. */
 const near = (got: number, want: number, by = 1e-9) => expect(Math.abs(got - want)).toBeLessThan(by);
-
-describe("the export command", () => {
-  test("names the python of each system", () => {
-    expect(exportCommand("windows")).toBe("python -X utf8 scripts/colab_kernel.py --all");
-    expect(exportCommand("macos")).toBe("python3 -X utf8 scripts/colab_kernel.py --all");
-  });
-});
 
 describe("the ring of a grab", () => {
   test("fills steadily to nine tenths over a turn", () => {

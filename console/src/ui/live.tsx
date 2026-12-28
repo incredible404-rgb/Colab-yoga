@@ -1,16 +1,16 @@
 // What shows live data and jobs in flight: gauges, sparklines, a job's stages, the aura.
 
-import { Animated, Canvas, type CanvasRenderingContext2D, computed, createAnimatedValue, Easing, effect, type MotionOptions, reduceMotion, Shader, signal, Text, token, View } from "nsh";
+import { Animated, computed, createAnimatedValue, Easing, effect, type MotionOptions, reduceMotion, Shader, signal, Text, token, View } from "nsh";
 import { clamp01 } from "../core/format";
 import { Band, Tick, type Tone } from "./controls";
 import { drift, follow, spring, springTo, tint } from "./motion";
 
 /** A progress bar whose fill springs to each new value and whose color eases. A negative value
  * is work of unknown length: a band of light sweeps along it. */
-export function Gauge(props: { value: number; tone: Tone | "ram"; label: string }) {
+export function Gauge(props: { value: number; tone: Tone | "gauge" | "calm"; label: string }) {
   const width = signal(0);
   const at = follow(() => clamp01(props.value), "glide", 0.01);
-  const fill = () => ({ ram: "bg-chart-ram", clay: "bg-clay", destructive: "bg-destructive", success: "bg-success", warning: "bg-warning", info: "bg-info", idle: "bg-idle" })[props.tone];
+  const fill = () => ({ gauge: "bg-gauge", calm: "bg-muted-foreground", billing: "bg-billing", accent: "bg-accent", destructive: "bg-destructive", success: "bg-success", warning: "bg-warning", info: "bg-info", idle: "bg-idle" })[props.tone];
   return (
     <View
       class="h-1.5 overflow-hidden rounded-full bg-lift"
@@ -24,88 +24,6 @@ export function Gauge(props: { value: number; tone: Tone | "ram"; label: string 
       </If>
     </View>
   );
-}
-
-const SAMPLES = 48;
-
-/** The last two minutes of a share of something, 0 to 1. A new sample slides in from the right
- * edge rather than the line jumping a step every 2.5 s, then a ring ripples from it. When
- * `active` is false (scrolled out of view or window hidden) or reduced motion is enabled, it
- * settles directly at the endpoint and requests no animation frames. */
-export function Spark(props: { at: number; values: number[]; color: "chart-vram" | "chart-ram" | "chart-disk"; active?: boolean }) {
-  const slide = createAnimatedValue(0);
-  const ripple = createAnimatedValue(1);
-  let lastAt = 0;
-  effect(() => {
-    const quiet = reduceMotion() || props.active === false;
-    if (quiet) {
-      slide.set(0);
-      ripple.set(1);
-    }
-    const at = props.at;
-    if (!at || at === lastAt) return;
-    const hadPrev = lastAt !== 0;
-    lastAt = at;
-    if (!hadPrev || quiet) return;
-    slide.set(1);
-    void slide.timing(0, { duration: 700, easing: Easing.bezier(0.2, 0, 0, 1), frameRate: 60 });
-    ripple.set(0);
-    void ripple.timing(1, { duration: 900, easing: Easing.out(Easing.cubic), frameRate: 60 });
-  });
-  const draw = (cx: CanvasRenderingContext2D, { width, height }: { width: number; height: number }) => {
-    const color = token(props.color);
-    cx.strokeStyle = token("border-strong");
-    cx.lineWidth = 1;
-    cx.beginPath();
-    cx.moveTo(0, height - 0.5);
-    cx.lineTo(width, height - 0.5);
-    cx.stroke();
-    const v = props.values;
-    if (v.length < 2) return;
-    const step = width / (SAMPLES - 1);
-    const x = (i: number) => width - (v.length - 1 - i) * step;
-    const y = (i: number) => 4 + (height - 8) * (1 - v[i]!);
-    // Horizontal tangents at half a step: the curve never passes a sample's own value.
-    const line = () => {
-      cx.moveTo(x(0), y(0));
-      for (let i = 1; i < v.length; i++) cx.bezierCurveTo(x(i) - step / 2, y(i - 1), x(i) - step / 2, y(i), x(i), y(i));
-    };
-    const quiet = reduceMotion() || props.active === false;
-    cx.save();
-    cx.beginPath();
-    cx.rect(0, 0, width, height);
-    cx.clip();
-    if (!quiet) cx.translate(slide.mul(step), 0);
-    const under = cx.createLinearGradient(0, 0, 0, height);
-    under.addColorStop(0, `${color.slice(0, 7)}48`);
-    under.addColorStop(1, `${color.slice(0, 7)}04`);
-    cx.fillStyle = under;
-    cx.beginPath();
-    line();
-    cx.lineTo(x(v.length - 1), height);
-    cx.lineTo(x(0), height);
-    cx.closePath();
-    cx.fill();
-    cx.strokeStyle = color;
-    cx.lineWidth = 2;
-    cx.lineJoin = "round";
-    cx.beginPath();
-    line();
-    cx.stroke();
-    const last = v.length - 1;
-    if (!quiet) {
-      cx.fillStyle = ripple.interpolate({ inputRange: [0, 1], outputRange: [`${color.slice(0, 7)}60`, `${color.slice(0, 7)}00`] });
-      cx.beginPath();
-      cx.arc(x(last) - 4, y(last), ripple.mul(10).add(3), 0, Math.PI * 2);
-      cx.fill();
-    }
-    cx.fillStyle = color;
-    cx.beginPath();
-    cx.arc(x(last) - 4, y(last), 3, 0, Math.PI * 2);
-    cx.fill();
-    cx.restore();
-  };
-  return <Canvas class="h-16" draw={draw} accessibilityElementsHidden />;
 }
 
 function StageNode(props: { n: number; state: "done" | "on" | "failed" | "todo" }) {
@@ -241,7 +159,7 @@ export function Aura(props: { on: boolean; landed: boolean }) {
         class="absolute inset-0 pointer-events-none"
         source={AURA}
         renderScale={0.5}
-        uniforms={{ a: token("clay"), b: token("warning"), done: token("success"), level, burst }}
+        uniforms={{ a: token("accent"), b: token("warning"), done: token("success"), level, burst }}
         accessibilityElementsHidden
       />
     </If>

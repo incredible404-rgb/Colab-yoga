@@ -5,7 +5,8 @@ import { effect, mount, signal, Storage } from "nsh";
 import { Window } from "nsh/desktop";
 import { Store } from "../src/context";
 import { Shell } from "../src/pages/Shell";
-import { type Console, createConsole, type Page, type Theme } from "../src/store";
+import type { Mode } from "../src/core/look";
+import { type Console, createConsole, type Page } from "../src/store";
 import { fakeHost, type SceneName } from "./fakeHost";
 
 const ready = signal<Console | null>(null);
@@ -18,7 +19,7 @@ mount(() => (
 
 const { host, files, calls } = fakeHost(((await Storage.getItem("scene")) ?? "none") as SceneName);
 const settings = JSON.parse(files.get(host.paths.settings)!);
-files.set(host.paths.settings, JSON.stringify({ ...settings, consoleTheme: ((await Storage.getItem("theme")) ?? "dark") as Theme }));
+files.set(host.paths.settings, JSON.stringify({ ...settings, appearance: JSON.parse((await Storage.getItem("look")) ?? "{}"), consoleTheme: ((await Storage.getItem("theme")) ?? "dark") as Mode }));
 const c = await createConsole(host);
 c.page.set(((await Storage.getItem("page")) ?? "dashboard") as Page);
 ready.set(c);

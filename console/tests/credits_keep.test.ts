@@ -191,23 +191,23 @@ describe("dashboard keep line", () => {
 
   test("the next machine and an unreported idle timeout have no gauge", () => {
     expect(keepLine({ ...opts, machine: "", choice: hold })).toEqual({
-      text: "下一台：一直留着，直到你释放；再花满 150 CU 时提醒", progress: -1, tone: "clay",
+      text: "唤醒后：一直留着，直到你释放；再花满 150 CU 时提醒", progress: -1, tone: "calm",
     });
-    expect(keepLine({ ...opts, reporting: false })).toEqual({ text: "闲置 30 分钟自动释放", progress: -1, tone: "clay" });
+    expect(keepLine({ ...opts, reporting: false })).toEqual({ text: "闲置 30 分钟自动释放", progress: -1, tone: "calm" });
     expect(keepLine({ ...opts, serverIdleMin: 0 }).progress).toBe(-1);
   });
 
   test("idle uses server seconds and the displayed 1/200 steps for color", () => {
     expect(keepLine(opts)).toEqual({
-      text: "闲置 2 分 05 秒后自动释放（网页 / Magpie / MCP 的对话都算在用）", progress: 125.5 / 900, tone: "destructive",
+      text: "闲置 2 分 05 秒后自动释放（有对话就重新计时）", progress: 125.5 / 900, tone: "destructive",
     });
-    expect(keepLine({ ...opts, idleRemainingSec: 179 }).tone).toBe("clay");
+    expect(keepLine({ ...opts, idleRemainingSec: 179 }).tone).toBe("calm");
     expect(keepLine({ ...opts, idleRemainingSec: 175.5 }).tone).toBe("destructive");
   });
 
   test("until counts down from set_at and stops at zero", () => {
     expect(keepText(until, now)).toBe("留到今天 13:00，到点自动释放");
-    expect(keepLine({ ...opts, choice: until })).toEqual({ text: "留到今天 13:00，还有 01:00:00", progress: 0.5, tone: "clay" });
+    expect(keepLine({ ...opts, choice: until })).toEqual({ text: "留到今天 13:00，还有 01:00:00", progress: 0.5, tone: "calm" });
     expect(keepLine({ ...opts, choice: until, nowMs: until.untilMs + 1 })).toEqual({
       text: "留到今天 13:00，还有 00:00:00", progress: 0, tone: "destructive",
     });
@@ -217,10 +217,10 @@ describe("dashboard keep line", () => {
     expect(keepText({ ...hold, cap: 0 }, now)).toBe("一直留着，直到你释放");
     expect(keepText({ ...hold, cap: 150.5 }, now)).toBe("一直留着，直到你释放；再花满 150 CU 时提醒");
     expect(keepLine({ ...opts, choice: hold, ledgerLive: false })).toEqual({
-      text: "一直留着，直到你释放，用完记得点「释放」", progress: -1, tone: "clay",
+      text: "一直留着，直到你释放，用完记得点「释放」", progress: -1, tone: "calm",
     });
     expect(keepLine({ ...opts, choice: { ...hold, cap: 0 } }).progress).toBe(-1);
-    expect(keepLine({ ...opts, choice: hold })).toEqual({ text: "一直留着，直到你释放 · 提醒线 75 / 150 CU", progress: 0.5, tone: "clay" });
+    expect(keepLine({ ...opts, choice: hold })).toEqual({ text: "一直留着，直到你释放 · 提醒线 75 / 150 CU", progress: 0.5, tone: "calm" });
     expect(keepLine({ ...opts, choice: hold, ledgerSpent: 5 }).progress).toBe(0);
     expect(keepLine({ ...opts, choice: hold, ledgerSpent: 159.5 }).tone).toBe("warning");
     expect(keepLine({ ...opts, choice: hold, ledgerSpent: 173 })).toEqual({
@@ -242,7 +242,7 @@ describe("grabbing", () => {
 
   test("stopping wins, and only waits over three seconds get a countdown", () => {
     const run = { stopping: false, tries: 0, reason: "没有空闲机器", nextAtMs: now + 3000, nowMs: now };
-    expect(GRAB_HINT).toBe("抢到就自动部署并开始计费。可以关掉窗口，托盘里会继续抢；退出程序就停。最多抢 6 小时。");
+    expect(GRAB_HINT).toBe("抢到就自动部署并开始计费。关窗口或重启管理台会继续抢，退出时可选停止。最多抢 6 小时。");
     expect(grabLine({ ...run, stopping: true })).toBe("正在停止：等 Colab 回完这一次申请，最多 45 秒。");
     expect(grabLine(run)).toBe("正在向 Colab 申请。没有空闲机器时，它约半分钟才回话。");
     expect(grabLine({ ...run, tries: 2 })).toBe("第 2 次没抢到：没有空闲机器。已接着申请。");

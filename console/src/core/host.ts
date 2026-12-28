@@ -7,23 +7,20 @@ import type { Os, Paths } from "./paths";
 
 /** A bridge command, as a closed list: its words go through a shell on their way. */
 export type BridgeCommand =
-  | "auth_status" | "auth_url" | "auth_code" | "auth_logout" | "wake" | "stop_all" | "discover_url"
+  | "auth_status" | "auth_url" | "auth_code" | "auth_logout" | "wake_start" | "grab_start" | "grab_status" | "stop_all" | "discover_url"
   | "keeper_start" | "keeper_guard" | "keep" | "credits" | "push_runners"
-  | "model_inspect" | "model_add" | "model_remove" | "model_restore" | "model_list"
-  | "mcp_start" | "probe";
+  | "model_init" | "model_inspect" | "model_add" | "model_remove" | "model_restore" | "model_list"
+  | "mcp_start" | "mcp_stop" | "mcp_folder" | "local_start" | "agents" | "probe";
 
 export interface FileText {
   text: string;
   modifiedAt: number;
 }
 
-export interface WakeRun {
-  done: Promise<void>;
-  /** Asks a grab to stop. It ends by itself, so a machine it was just given is not left behind,
-   * billing with nobody keeping it. */
-  cancel(): void;
-  /** Says a grab has its machine: from here on it is a wake like any other, with a wake's limit. */
-  landed(): void;
+/** The console's way in to the process behind the local address (bridge/local_address.py). */
+export interface Door {
+  port: number;
+  key: string;
 }
 
 export interface Host {
@@ -52,12 +49,12 @@ export interface Host {
 
   /** Runs a bridge command that prints one JSON object as its last line. */
   bridge(command: BridgeCommand, args: string[], timeoutMs: number): Promise<Json>;
-  /** Runs `wake`, handing over each line. `done` rejects when it exits with a failure. With
-   * `grab` it asks again and again until Colab has a machine. With `loadModelId` on a fresh
-   * machine, passes `--load <slug>` so the server begins loading immediately after boot. */
-  wake(gpu: string, grab: boolean, onLine: (line: string) => void, loadModelId?: string): WakeRun;
-  /** Reads Magpie's own config and asks its command whether the gateway answers. */
-  magpie(tsURL: string): Promise<MagpieProbe>;
+  /** A request at the door. Rejects when nobody answers there. */
+  door(at: Door, method: "GET" | "POST", path: string, body: Json | null, timeoutMs: number): Promise<{ status: number; json: Json }>;
+  /** Whether there is such a folder. */
+  isFolder(path: string): Promise<boolean>;
+  /** Reads Magpie's own files and asks its command whether the gateway answers. */
+  magpie(bases: readonly string[]): Promise<MagpieProbe>;
 
   notify(title: string, body: string): void;
   openUrl(url: string): void;

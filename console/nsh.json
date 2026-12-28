@@ -1,8 +1,8 @@
 {
   "name": "Colab-yoga",
   "id": "app.colab-yoga",
-  "version": "1.0.0-nsh.1",
-  "build": 1,
+  "version": "1.0.0-nsh.2",
+  "build": 2,
   "icon": "resources/icon.png",
   "theme": "theme.json",
   "singleInstance": true,

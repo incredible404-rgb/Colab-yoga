@@ -161,13 +161,18 @@ const tray: TrayInput = {
   version: "1.0.0-nsh.1", accountKnown: true, loggedIn: true, active: 1, balance: 2795.7, rate: 10.05,
   wakeGpu: "", wakeGrab: false, grabTries: 0, grabStopping: false,
   kept: { ...emptyChoice(), mode: "idle", minutes: 30 }, reporting: true, serverIdleMin: 30,
-  idleRemainingSec: 1560, connected: true, tsURL: "", nowMs: now,
+  idleRemainingSec: 1560, connected: true, releasing: false, unconfirmed: false, unpriced: false, keepPending: false, warm: false, nowMs: now,
 };
 
 describe("tray", () => {
   test("the tooltip and disabled line agree through account, wake and billing states", () => {
     const cases: [Partial<TrayInput>, string][] = [
       [{ accountKnown: false, loggedIn: false }, "正在查询账号…"],
+      [{ releasing: true, unconfirmed: true }, "正在释放实例…"],
+      [{ unconfirmed: true }, "计费待确认 · 请刷新账号"],
+      [{ unpriced: true, rate: 0, reporting: false }, "计费中 · 速率读取中 · 闲置 30 分钟自动释放"],
+      [{ rate: 0 }, "未计费 · 闲置 26 分钟后释放"],
+      [{ keepPending: true }, "计费中 10.05 CU/h · 释放设置待同步"],
       [{ loggedIn: false }, "未绑定 Google 账号"],
       [{ active: 0 }, "不在计费 · 余额 2,795.70 CU"],
       [{ wakeGpu: "G4" }, "正在唤醒 G4"],
@@ -201,7 +206,7 @@ describe("tray", () => {
     expect(traySignature({ ...tray, idleRemainingSec: 1500 })).not.toBe(signature);
     expect(traySignature({ ...tray, kept: { ...tray.kept, minutes: 60 } })).not.toBe(signature);
     expect(traySignature({ ...tray, connected: false })).not.toBe(signature);
-    expect(traySignature({ ...tray, tsURL: "https://example.invalid" })).not.toBe(signature);
+    expect(traySignature({ ...tray, warm: true })).not.toBe(signature);
     const untilInput: TrayInput = { ...tray, hasMachine: false, kept: { ...tray.kept, mode: "until", untilMs: now + hour } };
     expect(traySignature({ ...untilInput, hasMachine: true })).not.toBe(traySignature(untilInput));
   });

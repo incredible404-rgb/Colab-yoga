@@ -30,6 +30,9 @@ export interface Catalog {
   sha: string;
 }
 
+/** An engine as people write it. */
+export const engineLabel = (engine: string): string => ({ llamacpp: "llama.cpp", strata: "Strata" })[engine] ?? engine;
+
 export const emptyCatalog: Catalog = { models: [], tailnetURL: "", sha: "" };
 
 const SERVICE_FQDN = /SERVICE_FQDN\s*=\s*["']([A-Za-z0-9.-]+\.ts\.net)["']/;

@@ -18,6 +18,8 @@ interface StatusFields {
   cu_burn_rate_per_hour: number;
   idle_timeout_minutes: number;
   idle_remaining_seconds: number;
+  /** Names the target during a load, since server 1.5.1. */
+  loading_model_id: string;
   is_downloading: boolean;
   is_loading_vram: boolean;
   task_progress: number;
@@ -57,6 +59,12 @@ export interface LlmServer {
 }
 
 export type Status = Readonly<StatusFields>;
+
+/** A model on its way. A probe that is still going says more than the task: it may be long over. */
+export function isLoading(st: Status): boolean {
+  if (st.llm_server?.state === "stuck") return false;
+  return st.llm_server?.state === "starting" || st.is_loading_vram || st.is_downloading;
+}
 
 function parseLlmState(m: Json, online: boolean): LlmState {
   const s = str(m, "state");
@@ -118,6 +126,7 @@ export function parseStatus(m: Json): Status {
     cu_burn_rate_per_hour: num(m, "cu_burn_rate_per_hour"),
     idle_timeout_minutes: num(m, "idle_timeout_minutes"),
     idle_remaining_seconds: num(m, "idle_remaining_seconds"),
+    loading_model_id: str(m, "loading_model_id"),
     is_downloading: flag(m, "is_downloading"),
     is_loading_vram: flag(m, "is_loading_vram"),
     task_progress: num(m, "task_progress"),

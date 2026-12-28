@@ -19,21 +19,31 @@ export interface TrayInput {
   serverIdleMin: number;
   idleRemainingSec: number;
   connected: boolean;
-  tsURL: string;
+  releasing: boolean;
+  /** The warm style is worn: it has an icon of its own. */
+  warm: boolean;
+  /** Billing is not known for certain: the last account reading failed. */
+  unconfirmed: boolean;
+  /** Assigned a moment ago: Colab has yet to say the rate. */
+  unpriced: boolean;
+  keepPending: boolean;
   nowMs: number;
 }
 
 export function trayStatusLine(input: TrayInput): string {
   const { wakeGpu, kept } = input;
+  if (input.releasing) return "正在释放实例…";
   if (wakeGpu) {
     if (input.wakeGrab && input.grabStopping) return "正在停止抢机器";
     return input.wakeGrab ? `正在抢 ${wakeGpu}` : `正在唤醒 ${wakeGpu}`;
   }
+  if (input.unconfirmed) return "计费待确认 · 请刷新账号";
   if (!input.accountKnown) return "正在查询账号…";
   if (!input.loggedIn) return "未绑定 Google 账号";
   if (input.active <= 0) return `不在计费 · 余额 ${thousands(input.balance)} CU`;
 
-  const billing = `计费中 ${input.rate.toFixed(2)} CU/h`;
+  const billing = input.unpriced ? "计费中 · 速率读取中" : input.rate > 0 ? `计费中 ${input.rate.toFixed(2)} CU/h` : "未计费";
+  if (input.keepPending) return `${billing} · 释放设置待同步`;
   if (kept.mode === "hold") return `${billing} · 一直留着`;
   if (kept.mode === "until") return `${billing} · 留到 ${clockTime(kept.untilMs)}`;
   if (input.reporting && input.serverIdleMin > 0) {
@@ -65,14 +75,15 @@ export function traySignature(input: TrayInput): string {
   return JSON.stringify({
     tooltip: trayTooltip(input),
     held,
+    warm: input.warm,
     menu: [
       { label: trayStatusLine(input), disabled: true },
       { label: "留多久", items: trayKeepSubmenuItems(input) },
       { label: "打开 Colab-yoga" },
-      { label: "打开网页对话", disabled: !input.tsURL },
+      { label: "打开网页对话" },
       { label: isUntil ? "续 1 小时" : "续时", disabled: held || (!input.connected && !isUntil) },
       { label: "释放全部实例…" },
-      { label: "退出（GPU 由后台保活照常管理）" },
+      { label: "退出" },
     ],
   });
 }

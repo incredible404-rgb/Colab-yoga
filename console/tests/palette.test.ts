@@ -13,7 +13,7 @@ const birch = model("birch-70b", { name: "Birch 70B", alias: "birch-q4", hidden:
 /** Signed in, nothing running. */
 const off: PaletteState = {
   os: "windows", gpu: "G4", connected: false, active: 0, waking: false, grabbing: false, loadingModel: false,
-  servedName: "", tsURL: "http://llm.example.ts.net:443", keepMode: "idle", keepMinutes: 30, theme: "dark",
+  servedName: "", webURL: "http://127.0.0.1:3427", keepMode: "idle", keepMinutes: 30, theme: "dark",
   logsOpen: false, page: "dashboard", loggedIn: true, models: [atlas, birch],
 };
 const serving: PaletteState = {
@@ -135,7 +135,7 @@ describe("with a machine", () => {
 
   test("opens the web chat once a model answers at a known address", () => {
     expect(enabled(serving, "open-web")).toBe(true);
-    expect(enabled({ ...serving, tsURL: "" }, "open-web")).toBe(false);
+    expect(enabled({ ...serving, webURL: "" }, "open-web")).toBe(false);
   });
 });
 
@@ -184,7 +184,7 @@ describe("running a command", () => {
     const actions: PaletteActions = {
       onWake: say("wake"), onGrab: say("grab"), onStopGrab: say("stopGrab"), onLoadModel: (id) => void calls.push(`load ${id}`),
       onOpenWeb: say("web"), onKeepTouch: say("touch"), onExtendUntil: say("extend"), onSetIdleMinutes: (m) => void calls.push(`idle ${m}`),
-      onOpenConnection: say("connection"), onOpenDashboard: say("dashboard"), onOpenManage: say("manage"), onRelease: say("release"),
+      onOpenConnection: say("connection"), onOpenDashboard: say("dashboard"), onOpenLook: say("look"), onOpenManage: say("manage"), onRelease: say("release"),
       onToggleLogs: say("logs"), onToggleTheme: say("theme"),
     };
     return { calls, actions };
@@ -195,7 +195,7 @@ describe("running a command", () => {
       wake: "wake", grab: "grab", "stop-grab": "stopGrab", "open-web": "web", release: "release",
       "model:birch-70b": "load birch-70b", "model:a:b": "load a:b", "manage-models": "manage",
       "keep-touch": "touch", "extend-until": "extend", "idle-15": "idle 15", "idle-30": "idle 30", "idle-60": "idle 60",
-      "keep-more": "connection", "open-connection": "connection", "open-dashboard": "dashboard", "toggle-logs": "logs", "toggle-theme": "theme",
+      "keep-more": "connection", "open-connection": "connection", "open-dashboard": "dashboard", "open-look": "look", "toggle-logs": "logs", "toggle-theme": "theme",
     };
     for (const [id, call] of Object.entries(want)) {
       const { calls, actions } = recorder();

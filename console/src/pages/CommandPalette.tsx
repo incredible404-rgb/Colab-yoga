@@ -30,13 +30,13 @@ export interface PaletteState {
   loadingModel: boolean;
   /** The model that answers now; "" when none does. */
   servedName: string;
-  tsURL: string;
+  webURL: string;
   /** "idle" | "until" | "hold" */
   keepMode: string;
   keepMinutes: number;
   theme: "dark" | "light";
   logsOpen: boolean;
-  page: "dashboard" | "connection";
+  page: "dashboard" | "connection" | "look";
   loggedIn: boolean;
   models: PaletteModelItem[];
 }
@@ -51,6 +51,7 @@ export interface PaletteActions {
   onExtendUntil: () => void;
   onSetIdleMinutes: (m: 15 | 30 | 60) => void;
   onOpenConnection: () => void;
+  onOpenLook: () => void;
   onOpenDashboard: () => void;
   onOpenManage: () => void;
   onRelease: () => void;
@@ -86,7 +87,7 @@ function sessionRows(s: PaletteState): Row[] {
 
   const wakeOff = s.releasing ? "正在释放实例" : s.grabbing ? "正在抢机器" : waking ? "正在唤醒" : s.connected ? "已在运行" : !s.loggedIn ? "先登录 Google 账号" : "";
   const grabOff = s.releasing ? "正在释放实例" : waking ? "正在唤醒" : running ? "已有实例在计费" : !s.loggedIn ? "先登录 Google 账号" : "";
-  const webOff = !s.servedName ? (s.loadingModel ? "模型装载中" : s.connected ? "先加载模型" : "先唤醒实例") : !s.tsURL ? "没配置 Tailscale 地址" : "";
+  const webOff = !s.servedName ? (s.loadingModel ? "模型装载中" : s.connected ? "先加载模型" : "先唤醒实例") : !s.webURL ? "本机地址没有打开" : "";
   const releaseOff = s.releasing ? "正在释放实例" : s.grabbing ? "还没分到机器" : !running && !waking ? "没有实例" : "";
 
   return [
@@ -184,6 +185,7 @@ function viewRows(s: PaletteState): Row[] {
   return [
     { id: "open-dashboard", label: "仪表盘", keywords: ["首页", "页面", "dashboard", "home", "yibiaopan"], checked: s.page === "dashboard" },
     { id: "open-connection", label: "连接", keywords: ["服务地址", "设置", "页面", "connection", "settings", "lianjie"], checked: s.page === "connection" },
+    { id: "open-look", label: "外观", keywords: ["颜色", "字体", "样式", "页面", "appearance", "look", "waiguan"], checked: s.page === "look" },
     { id: "toggle-logs", label: s.logsOpen ? "收起日志" : "打开日志", keywords: ["运行日志", "logs", "console output", "rizhi"] },
     {
       id: "toggle-theme",
@@ -235,6 +237,7 @@ export function runPaletteCommand(id: string, actions: PaletteActions): boolean 
     case "open-connection": actions.onOpenConnection(); return true;
     case "open-dashboard": actions.onOpenDashboard(); return true;
     case "toggle-logs": actions.onToggleLogs(); return true;
+    case "open-look": actions.onOpenLook(); return true;
     case "toggle-theme": actions.onToggleTheme(); return true;
     default: return false;
   }
@@ -308,9 +311,9 @@ function PaletteRow(props: { entry: CommandEntry; detail: string }) {
     <View class="h-[34px] flex-row items-center gap-3">
       <Text class={`min-w-0 flex-1 text-body line-clamp-1 ${ink()}`}>{props.entry.label}</Text>
       <If when={props.detail || props.entry.shortcutLabel}>
-        {(end) => <Text class="shrink-0 font-mono text-note tabular-nums text-muted-foreground">{end()}</Text>}
+        {(end) => <Text class="shrink-0 font-figure text-note tabular-nums text-muted-foreground">{end()}</Text>}
       </If>
-      <If when={props.entry.checked}><Icon src={checkIcon} size={13} ink="clay" /></If>
+      <If when={props.entry.checked}><Icon src={checkIcon} size={13} ink="accent" /></If>
     </View>
   );
 }

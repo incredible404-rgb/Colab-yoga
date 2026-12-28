@@ -5,9 +5,11 @@ import { computed, Scroll, Text, View } from "nsh";
 import { Button as BaseButton, Dialog } from "nsh/base";
 import { useConsole } from "../context";
 import { groupLabel, versionName } from "../core/rail";
-import { Button, Chip, Confirm, Field, hint } from "../ui/controls";
+import { Band, Button, Chip, Confirm, Field, hint, MiddleCut } from "../ui/controls";
 import { tint } from "../ui/motion";
-import { LLM_SERVICE_PAGE } from "./ExportPopover";
+import { Title } from "../ui/look";
+
+const LLM_SERVICE_PAGE = "https://github.com/incredible404-rgb/colab-gpu-llm-service";
 
 function formatSize(gb: number): string {
   return gb < 10 ? `${gb.toFixed(1)} GB` : `${Math.round(gb)} GB`;
@@ -18,6 +20,10 @@ export function ModelManager() {
   const busy = () => c.modelBusy();
   const hasInspect = computed(() => c.modelVariants().length > 0 || c.modelOffers().length > 0 || !!c.modelChecked());
   const groups = computed(() => c.orderedGroups());
+  const line = () => {
+    const doing = { "": "", inspect: "正在查看这个仓库…", add: "正在登记模型…", remove: "正在移除…", restore: "正在放回…" }[busy()];
+    return doing || c.modelError() || "这一步只登记，加载时才下载到 G4。";
+  };
 
   return (
     <Dialog
@@ -30,15 +36,13 @@ export function ModelManager() {
       class="m-auto max-h-[82%] w-[560px] gap-4 rounded-(--radius-card) border border-border-strong bg-popover p-6 shadow-lg"
     >
       <View class="flex-row items-center gap-2">
-        <Text role="header" class="flex-1 font-serif text-title text-popover-foreground">管理模型</Text>
+        <View class="flex-1"><Title size="title" text="管理模型" class="text-popover-foreground" /></View>
         <Button small kind="ghost" label="关闭" onPress={() => c.manageOpen.set(false)} />
       </View>
 
       {/* Add from Hugging Face link */}
       <View class="gap-2.5">
-        <Text class="text-body text-foreground-2">
-          贴一个 Hugging Face 模型的链接来添加。这一步只登记，加载时才下载到 G4。
-        </Text>
+        <Text class="text-body text-foreground-2">贴一个 Hugging Face 模型的链接来添加。</Text>
         <View class="flex-row items-center gap-2">
           <Field
             bare
@@ -50,23 +54,20 @@ export function ModelManager() {
             onSubmit={() => void c.inspectLink()}
           />
           <Button
-            label={busy() === "inspect" ? "检查中…" : "检查"}
+            label="检查"
             off={!c.modelLink().trim() ? "先粘贴 Hugging Face 链接" : busy() ? "稍等，正在处理" : ""}
             onPress={() => void c.inspectLink()}
           />
         </View>
 
-        <If when={c.modelError()}>
-          {(err) => (
-            <View class="gap-2 rounded-(--radius) border border-warning/40 bg-warning/10 p-3">
-              <Text class="text-body text-warning select-text">{err()}</Text>
-              <If when={c.modelNoHelper()}>
-                <View class="flex-row">
-                  <Button small label="打开项目页" onPress={() => c.host.openUrl(LLM_SERVICE_PAGE)} />
-                </View>
-              </If>
-            </View>
-          )}
+        {/* What it does, why it failed and otherwise a hint share one place, with room for two lines, so
+            that nothing below moves under the pointer. */}
+        <View class="-mt-1 min-h-[45px] gap-[7px]">
+          <View class="h-0.5"><If when={busy()}><Band class="h-0.5" /></If></View>
+          <Text class={`text-body ${tint()} ${c.modelError() && !busy() ? "text-warning select-text" : "text-muted-foreground"}`}>{line()}</Text>
+        </View>
+        <If when={c.modelNoHelper()}>
+          <View class="flex-row"><Button small label="打开项目页" onPress={() => c.host.openUrl(LLM_SERVICE_PAGE)} /></View>
         </If>
 
         {/* Suggestions when user pasted an original-weights repo */}
@@ -81,7 +82,7 @@ export function ModelManager() {
                   }}
                   class={`flex-row items-center gap-2 rounded-(--radius) border border-border-strong bg-lift/60 px-3 py-2 ${tint()} hover:bg-lift`}
                 >
-                  <Text class="flex-1 font-mono text-body text-popover-foreground line-clamp-1">{o().repo}</Text>
+                  <MiddleCut text={o().repo} class="text-body font-medium text-popover-foreground" />
                   <If when={o().downloads > 0}>
                     <Text class="text-note tabular-nums text-muted-foreground">{`${Math.round(o().downloads)} 次下载`}</Text>
                   </If>
@@ -113,8 +114,8 @@ export function ModelManager() {
                       class={`flex-row items-center gap-2.5 rounded-(--radius) px-2.5 py-2 ${tint()} ${
                         !v().fits ? "opacity-55" : picked() ? "bg-lift" : "hover:bg-lift/55"}`}
                     >
-                      <View class={`size-3.5 items-center justify-center rounded-full border-[1.5px] ${picked() ? "border-clay" : "border-border-strong"}`}>
-                        <View class={`size-1.5 rounded-full bg-clay ${picked() ? "" : "scale-0"}`} />
+                      <View class={`size-3.5 items-center justify-center rounded-full border-[1.5px] ${picked() ? "border-accent" : "border-border-strong"}`}>
+                        <View class={`size-1.5 rounded-full bg-accent ${picked() ? "" : "scale-0"}`} />
                       </View>
                       <Text class={`flex-1 text-body ${picked() ? "font-semibold text-foreground" : "text-foreground-2"} line-clamp-1`}>
                         {v().quant || v().id}
@@ -125,7 +126,7 @@ export function ModelManager() {
                         <Text class="text-note text-muted-foreground">{`上下文 ${Math.floor(v().context / 1024)}K`}</Text>
                       </If>
                       <If when={v().sizeGB > 0}>
-                        <Text class="font-mono text-note tabular-nums text-muted-foreground">{formatSize(v().sizeGB)}</Text>
+                        <Text class="font-figure text-note tabular-nums text-muted-foreground">{formatSize(v().sizeGB)}</Text>
                       </If>
                     </BaseButton>
                   );
@@ -153,6 +154,14 @@ export function ModelManager() {
 
       {/* Current catalog + removed models */}
       <Scroll class="h-[360px] border-t border-border-strong" contentClass="gap-3 pb-1 pt-3">
+        <If when={!groups().length}>
+          <View class="gap-1 py-2.5">
+            <Text class="text-lead font-semibold text-foreground">还没有模型</Text>
+            <Text class="text-note text-muted-foreground">
+              {c.removedModels().length ? "在上面贴一个链接来添加，或把下面移除过的放回来。" : "在上面贴一个 Hugging Face 链接，点「检查」就能添加。"}
+            </Text>
+          </View>
+        </If>
         <Each of={groups()} key={(g) => g.key}>
           {(g) => {
             const multi = () => g().models.length > 1;
@@ -186,11 +195,9 @@ export function ModelManager() {
                     const removeOff = () => c.cannotRemove(m());
                     return (
                       <View class="flex-row items-center gap-2 py-0.5">
-                        <Text class="min-w-0 flex-1 text-body text-foreground line-clamp-1" tooltip={hint(() => m().name)}>
-                          {label()}
-                        </Text>
+                        <MiddleCut text={label()} full={m().name} class="text-body text-foreground" />
                         <If when={m().sizeGB > 0}>
-                          <Text class="font-mono text-note tabular-nums text-muted-foreground">{`${Math.round(m().sizeGB)} GB`}</Text>
+                          <Text class="font-figure text-note tabular-nums text-muted-foreground">{`${Math.round(m().sizeGB)} GB`}</Text>
                         </If>
                         <Button
                           small

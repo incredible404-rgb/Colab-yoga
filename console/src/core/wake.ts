@@ -4,8 +4,8 @@
 
 import { num, parseObject, str } from "./json";
 
-export const WAKE_STAGES = ["申请 GPU", "启动内核", "部署服务端", "服务就绪"] as const;
-export const WAKE_DOING = ["正在申请 GPU…", "正在启动内核…", "正在部署服务端…", "服务已就绪，正在连接…"] as const;
+export const WAKE_STAGES = ["申请 GPU", "启动机器", "装上服务", "服务就绪"] as const;
+export const WAKE_DOING = ["正在申请 GPU…", "正在启动机器…", "正在装上服务…", "服务已就绪，正在连接…"] as const;
 export const LOAD_STAGES = ["下载权重", "装入显存", "模型就绪"] as const;
 
 const WORDS: readonly (readonly [stage: number, words: readonly string[]])[] = [
@@ -29,7 +29,7 @@ export function cleanWakeLine(line: string): string {
     .replace(/\.{3,}$/, "…");
 }
 
-/** One refused try of a grab (`wake --grab`), as the bridge reports it. Times in seconds. */
+/** One refused try of a grab, as the bridge reports it. Times in seconds. */
 export interface GrabTry {
   attempt: number;
   waited: number;

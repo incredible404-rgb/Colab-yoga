@@ -59,7 +59,7 @@ export function Roll(props: { text: string; line: number; class: string; down?: 
   return (
     <View class="flex-row" accessible accessibilityLabel={props.text}>
       <Each of={cells()} key={(c) => c.key}>
-        {(c) => <Cell char={c().char} line={props.line} down={props.down ?? false} class={`font-mono tabular-nums ${props.class}`} />}
+        {(c) => <Cell char={c().char} line={props.line} down={props.down ?? false} class={`font-figure tabular-nums ${props.class}`} />}
       </Each>
     </View>
   );
