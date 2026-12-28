@@ -172,6 +172,10 @@ type App struct {
 	binding           bool               // waiting for the Google authorization code
 	skipSignIn        bool               // the sign-in page was passed by for now: the console shows with no account bound
 	authCode          *ui.Signal[string] // pasted code; cleared right after use, never logged
+	touchErr          string             // why the last keep-alive failed: shown until one works or the countdown starts over
+	touchLeft         float64            // what the countdown had left then
+	unloadErr         string             // why the last unload failed: shown until that model is gone, or dismissed
+	unloadErrID       string             // the model it was for
 	tokenStale        bool               // a control call was refused; the next discover refreshes the token
 	authBusy          bool
 	askLogout         *ui.Signal[bool]
@@ -486,6 +490,7 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			return discovering != a.discovering || !a.connected && a.page == "connection"
 		}
 		prev, switching, wakeErr := a.status, a.switching, a.wakeErr
+		touchErr, unloadErr := a.touchErr, a.unloadErr
 		alert, warned := a.logsAlert, a.idleWarned
 		was := a.connected
 		a.applyStatus(st)
@@ -494,7 +499,8 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			return true
 		}
 		// Even identical reports re-anchor the clocks.
-		return switching != a.switching || wakeErr != a.wakeErr || alert != a.logsAlert || !warned && a.idleWarned ||
+		return switching != a.switching || wakeErr != a.wakeErr || touchErr != a.touchErr || unloadErr != a.unloadErr ||
+			alert != a.logsAlert || !warned && a.idleWarned ||
 			a.reportNeedsFrame(prev)
 	})
 }
@@ -524,6 +530,7 @@ func (a *App) applyStatus(st *Status) {
 	a.tokenStale = false
 	a.statusAt = a.now()
 	a.wakeErr = ""
+	a.settleFailures(st)
 	a.syncList()
 	if len(st.Console) > 0 {
 		a.serverLog = st.Console
@@ -543,6 +550,17 @@ func (a *App) applyStatus(st *Status) {
 	a.warnIdle()
 	a.updateTray()
 	a.refreshMagpiePlugin()
+}
+
+// settleFailures drops a failure that st shows to be over: the countdown started over some other
+// way (a chat, another device, a request that arrived after all), or the model is gone.
+func (a *App) settleFailures(st *Status) {
+	if st.IdleTimeoutMin <= 0 || st.IdleRemaining > a.touchLeft+5 {
+		a.touchErr = ""
+	}
+	if st.LLM == nil || !st.LLM.Online || st.LLM.ModelID != a.unloadErrID {
+		a.unloadErr = ""
+	}
 }
 
 func (a *App) warnIdle() {
@@ -941,10 +959,16 @@ func (a *App) touch() {
 				return
 			}
 			if err != nil {
-				a.flash("续时失败：" + shortErr(err))
+				a.touchErr, a.touchLeft = shortErr(err), a.idleRemainingAt(a.now())
+				if a.panes == nil { // asked from the tray: a toast would wait for a window
+					a.notify("续时失败", a.touchErr)
+				} else {
+					a.flash("续时失败：" + a.touchErr)
+				}
 				a.noteAuth(err)
 				return
 			}
+			a.touchErr = ""
 			a.applyControlStatus(st)
 			a.flash("已续时：闲置倒计时重新开始")
 		})
@@ -1041,10 +1065,12 @@ func (a *App) unload(id string) {
 				return
 			}
 			if err != nil {
-				a.flash("卸载失败：" + shortErr(err))
+				a.unloadErr, a.unloadErrID = shortErr(err), id
+				a.flash("卸载失败：" + a.unloadErr)
 				a.noteAuth(err)
 				return
 			}
+			a.unloadErr = ""
 			a.applyControlStatus(st)
 			a.flash("已卸载 " + a.modelName(id))
 		})

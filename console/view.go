@@ -345,13 +345,13 @@ func modelID(m Model) string { return m.ID }
 // pickRow is a model in the load button's library: a radio row that chooses it.
 func (a *App) pickRow(m Model) {
 	on := a.follow(func() bool { return m.ID == a.pickID })
-	ui.Row().Style(s.Padding(8, 10), s.Radius(12), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	ui.Row().Style(s.Padding(8, 10), s.Radius(radiusControl), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
 		s.When(on, s.Background(pal.Raised), s.Hover(s.Background(pal.Raised))), colorMotion).
 		Role(ui.RoleButton).Label("选择 " + m.Name).OnClick(a.on(func() { a.pickID = m.ID })).Children(func() {
-		ui.Box().Style(s.Size(14), s.Radius(7), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
+		ui.Box().Style(s.Size(14), s.Radius(round), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
 			s.When(on, s.BorderColor(pal.Accent)), s.Justify(s.Center), s.Align(s.Center), colorMotion).Children(func() {
-			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(3), s.Background(pal.Accent), popIn) })
+			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(round), s.Background(pal.Accent), popIn) })
 		})
 		words(m.Name, 13, pal.Text, s.FontWeight(500), s.When(on, s.FontWeight(650)), s.SingleLine(true),
 			s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
@@ -444,7 +444,7 @@ func (a *App) keepButton() {
 		return "续时"
 	}), button{
 		look: func() look {
-			if left() >= 0 {
+			if left() >= 0 || a.touchFailed() {
 				return warn
 			}
 			return outline
@@ -459,6 +459,9 @@ func (a *App) keepButton() {
 			return ""
 		},
 		tip: func() string {
+			if a.touchFailed() {
+				return "上次续时没成功，点一下再试：" + a.touchErr
+			}
 			if left() >= 0 {
 				return "快被自动释放了：点一下重置闲置倒计时"
 			}
@@ -593,7 +596,7 @@ func (a *App) themeButton() {
 		}
 		return "切换到浅色"
 	}
-	b = ui.ButtonBase().Style(s.Size(34), s.Radius(17), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	b = ui.ButtonBase().Style(s.Size(34), s.Radius(round), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised))).
 		Label(label).Tooltip(label).OnClick(func() { // no part of the state changes with it that a view shows
 		a.from(b)
@@ -616,7 +619,7 @@ func (a *App) themeButton() {
 func (a *App) navRow(page, name, sub string) {
 	in := here()
 	active := func() bool { return in.route.Get() == page }
-	row := ui.Box().Style(s.Padding(10, 14), s.Radius(17), s.Gap(2), s.Cursor(s.CursorPointer),
+	row := ui.Box().Style(s.Padding(10, 14), s.Radius(radiusGroup), s.Gap(2), s.Cursor(s.CursorPointer),
 		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
 		s.When(active, s.Background(pal.Raised), s.Hover(s.Background(pal.Raised))), colorMotion).
 		Role(ui.RoleButton).Label(name).OnClick(func() {
@@ -640,7 +643,7 @@ type dragModel struct{ GroupKey, ID string }
 
 // pinButton draws a compact 5-point star that toggles pin/favorite state in one click.
 func (a *App) pinButton(pinned func() bool, label, tip func() string, onClick func()) {
-	btn := ui.ButtonBase().Style(s.Size(20, 20), s.Radius(6), s.Cursor(s.CursorPointer),
+	btn := ui.ButtonBase().Style(s.Size(20, 20), s.Radius(radiusSmall), s.Cursor(s.CursorPointer),
 		s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true),
 		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.7))),
 		s.Pressed(s.Background(pal.Raised)), colorMotion).
@@ -701,7 +704,7 @@ func (a *App) groupCard(slot groupSlot) {
 	})
 	dragging := ui.NewSignal(false)
 	dropOver := ui.NewSignal(false)
-	box := ui.Column().Style(s.Radius(17), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
+	box := ui.Column().Style(s.Radius(radiusGroup), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
 		s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
 		s.When(hasFlyingRow, s.ZIndex(10)),
 		s.When(onTop, s.ZIndex(30)),
@@ -750,7 +753,7 @@ func (a *App) groupCard(slot groupSlot) {
 	}
 	box.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 0)).Children(func() {
-			ui.ButtonBase().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Padding(10, 4, 10, 12), s.Radius(14), s.Cursor(s.CursorPointer),
+			ui.ButtonBase().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Padding(10, 4, 10, 12), s.Radius(radiusGroup-1), s.Cursor(s.CursorPointer),
 				s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
 				s.Pressed(s.Background(pal.Raised.Alpha(0.75))), colorMotion).
 				Drag(dragGroup{Key: key}).DragAxis(s.Vertical).OnDragging(func(on bool) { dragging.Set(on) }).
@@ -808,7 +811,7 @@ func (a *App) groupCard(slot groupSlot) {
 					mDropOver := ui.NewSignal(false)
 					mLifted := a.follow(func() bool { return a.flyingModel == m.ID && a.flyPhase == 1 })
 					mOnTop := a.follow(func() bool { return a.flyingModel == m.ID && a.flyPhase > 0 })
-					rowBox := ui.Column().Style(s.Padding(7, 8, 7, 8), s.Radius(12),
+					rowBox := ui.Column().Style(s.Padding(7, 8, 7, 8), s.Radius(radiusControl),
 						s.BorderWidth(1), s.BorderColor(pal.Border.Alpha(0)),
 						s.Background(pal.Card),
 						s.When(mOnTop, s.ZIndex(30)),
@@ -886,7 +889,7 @@ func (a *App) foldMark(folded func() bool) {
 // individual versions are hidden from the rail, letting the user bring any back in a click.
 func (a *App) hiddenTray() {
 	ui.Show(a.follow(a.hasHiddenInRail), func() {
-		ui.Column().Style(s.Margin(4, 0, 6, 0), s.Radius(16), s.BorderWidth(1), s.BorderColor(pal.Border),
+		ui.Column().Style(s.Margin(4, 0, 6, 0), s.Radius(radiusGroup), s.BorderWidth(1), s.BorderColor(pal.Border),
 			s.Background(pal.Raised.Alpha(0)), s.Overflow(s.Clip), foldMotion).Children(func() {
 			ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(8, 12), s.Cursor(s.CursorPointer),
 				s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
@@ -1138,7 +1141,7 @@ func (a *App) logBody() ui.Element {
 			a.button("清空", button{look: is(ghost), do: a.clearLogs})
 			a.button("收起", button{look: is(ghost), do: func() { a.logsOpen = false }})
 		})
-		ui.ScrollView().Style(s.Grow(1), s.Padding(12), s.Radius(16), s.Background(pal.Card), s.BorderWidth(1),
+		ui.ScrollView().Style(s.Grow(1), s.Padding(12), s.Radius(radiusGroup), s.Background(pal.Card), s.BorderWidth(1),
 			s.BorderColor(pal.Border), s.Gap(3), themeMotion).Children(func() {
 			server := a.follow(func() []logLine { return logLines(a.serverLog[max(0, len(a.serverLog)-120):]) })
 			ui.Show(a.follow(func() bool { return len(a.serverLog) > 0 }), func() { words("后端", 12, pal.Text3) })
@@ -1268,7 +1271,7 @@ func title(text string, size float32, attrs ...s.Attr) ui.Element {
 // fit the new word, and the word crossfades with a short blur.
 func (a *App) pill(state func() (string, s.Color)) {
 	col := a.follow(func() s.Color { _, c := state(); return c })
-	ui.Box().Style(s.Padding(3, 10), s.Radius(999), s.Background(func() s.Color { return col().Alpha(0.16) }),
+	ui.Box().Style(s.Padding(3, 10), s.Radius(round), s.Background(func() s.Color { return col().Alpha(0.16) }),
 		ui.Animate(&ui.Transition{Colors: true, Width: true, Animation: springSize})).Children(func() {
 		words(a.follow(func() string { text, _ := state(); return text }), 12, col, s.FontWeight(600), s.NoWrap(true), colorMotion).
 			ContentTransition(crossfade)
@@ -1291,7 +1294,7 @@ const (
 )
 
 var (
-	buttonShape = s.Of(s.Padding(7, 16), s.Radius(12), s.BorderWidth(1), s.FontSize(13), s.FontWeight(550), colorMotion)
+	buttonShape = s.Of(s.Padding(7, 16), s.Radius(radiusControl), s.BorderWidth(1), s.FontSize(13), s.FontWeight(550), colorMotion)
 )
 
 func face(bg, hover, fg, border s.Color) s.Attr {
@@ -1377,7 +1380,7 @@ func (a *App) wakeButton() {
 		})
 	}
 	var body ui.Element
-	row := ui.Row().Style(s.Grow(1), s.Align(s.Stretch), s.Radius(12), s.Overflow(s.Clip), s.BorderWidth(1),
+	row := ui.Row().Style(s.Grow(1), s.Align(s.Stretch), s.Radius(radiusControl), s.Overflow(s.Clip), s.BorderWidth(1),
 		s.Dynamic(a.follow(func() s.Attr { return splitColors(kind()).row })), colorMotion).Children(func() {
 		body = ui.ButtonBase().Style(half, s.Grow(1), s.Padding(7, 12, 7, 18), colorMotion).
 			AccessDisabled(a.follow(func() bool { return !usable() })).Tooltip(tip("")).
@@ -1435,7 +1438,7 @@ func splitHalf(hover s.Color) s.Attr {
 // doneStep stands where a step's button was once the step is done: dimmed and ticked, it
 // keeps its place in the bar, so the session still reads from left to right.
 func doneStep(label string, attrs ...s.Attr) ui.Element {
-	return ui.Row().Style(s.Padding(7, 14), s.Radius(12), s.Gap(6), s.Justify(s.Center), s.Align(s.Center),
+	return ui.Row().Style(s.Padding(7, 14), s.Radius(radiusControl), s.Gap(6), s.Justify(s.Center), s.Align(s.Center),
 		s.BorderWidth(1), s.BorderColor(s.Transparent)).Style(attrs...).Label(label).Children(func() {
 		tickMark(pal.Text3, 12)
 		words(label, 13, pal.Text3, s.FontWeight(600), s.NoWrap(true))
@@ -1445,7 +1448,7 @@ func doneStep(label string, attrs ...s.Attr) ui.Element {
 // busyButton stands where a button will be while its job runs: nothing to click, and a
 // band of light travelling along its foot until the job is done.
 func (a *App) busyButton(label func() string, attrs ...s.Attr) ui.Element {
-	return ui.Row().Style(s.Padding(7, 16), s.Radius(12), s.Justify(s.Center), s.Align(s.Center), s.Overflow(s.Clip),
+	return ui.Row().Style(s.Padding(7, 16), s.Radius(radiusControl), s.Justify(s.Center), s.Align(s.Center), s.Overflow(s.Clip),
 		s.Background(pal.Raised), s.BorderWidth(1), s.BorderColor(pal.Raised), themeMotion).Style(attrs...).
 		Label(a.follow(label)).Children(func() {
 		words(a.follow(label), 13, pal.Text2, s.FontWeight(600), s.FontFeatures("tnum"), s.NoWrap(true)).ContentTransition(numeric)
@@ -1456,7 +1459,7 @@ func (a *App) busyButton(label func() string, attrs ...s.Attr) ui.Element {
 // card is the page's unit: a title, a quiet subtitle, an optional badge. It rises
 // in order (nth) when its page shows, and its border brightens under the pointer.
 func card(nth int, name, sub string, badge func(), body func()) ui.Element {
-	box := ui.Column().Style(s.Padding(25, 27), s.Gap(18), s.Radius(25), s.Background(pal.Card), s.BorderWidth(1),
+	box := ui.Column().Style(s.Padding(25, 27), s.Gap(18), s.Radius(radiusCard), s.Background(pal.Card), s.BorderWidth(1),
 		s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)), colorMotion)
 	arrive(box, time.Duration(nth)*stagger, false)
 	return box.Children(func() {

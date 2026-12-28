@@ -256,6 +256,24 @@ func (a *App) idleBlock() {
 				return pal.Text3 // time enough: nothing to look at
 			}, "留多久")
 		})
+		a.failure(a.touchFailed, func() string { return "续时没成功，倒计时还在走：" + a.touchErr },
+			"再试一次", a.touch)
+	})
+}
+
+// touchFailed: the countdown the last keep-alive was to reset still runs towards a release.
+func (a *App) touchFailed() bool {
+	return a.touchErr != "" && a.connected && a.kept().Mode == keepIdle
+}
+
+// failure is a row that stays where something failed for as long as failed says so: the whole
+// reason, and the one thing to do about it. A toast is gone before someone looks back.
+func (a *App) failure(failed func() bool, why func() string, label string, do func()) {
+	ui.Show(a.follow(failed), func() {
+		ui.Row().Style(s.Gap(12), s.Align(s.Center), liveMotion).Children(func() {
+			words(a.follow(why), 13, pal.Danger, s.Pretty(true), s.Grow(1), s.Shrink(1), s.Basis(0))
+			a.button(label, button{do: do}, s.Padding(4, 12))
+		})
 	})
 }
 
@@ -598,6 +616,8 @@ func (a *App) servedRows() {
 				cost: is("释放显存，网页对话会断开；GPU 仍在计费，不用了请点「释放」。"), yes: is("确认卸载"), danger: true,
 				do: func() { a.unload(served()) }})
 		})
+		a.failure(func() bool { return a.unloadErr != "" }, func() string { return "卸载没成功：" + a.unloadErr },
+			"知道了", func() { a.unloadErr = "" })
 	})
 }
 
@@ -660,7 +680,7 @@ func (a *App) mcpSummary(p Palette) (string, s.Color) {
 }
 
 func chip(text string) {
-	ui.Box().Style(s.Padding(3, 9), s.Radius(8), s.Background(pal.Raised), themeMotion).Children(func() {
+	ui.Box().Style(s.Padding(3, 9), s.Radius(radiusRow), s.Background(pal.Raised), themeMotion).Children(func() {
 		words(text, 12, pal.Text2, s.NoWrap(true))
 	})
 }

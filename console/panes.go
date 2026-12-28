@@ -123,10 +123,10 @@ func (w *panes) toasts() {
 		v.Style(s.AlignSelf(s.Center), s.Margin(s.AutoMargin, 16, 16, 16), s.Gap(8))
 	}, func(t ui.ToastParts) {
 		ui.Themed(w.theme).Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12),
-			s.Padding(9, 16), s.Radius(12), s.MaxWidth(480), s.Background(pal.Ink), s.TextColor(pal.InkText)).Children(func() {
+			s.Padding(9, 16), s.Radius(radiusControl), s.MaxWidth(480), s.Background(pal.Ink), s.TextColor(pal.InkText)).Children(func() {
 			ui.Text(t.Title).Style(s.Grow(1), s.Shrink(1), s.FontWeight(500))
 			if t.Action != "" {
-				t.ActionButton().Style(s.Padding(4, 10), s.Radius(8), s.Background(pal.InkText.Alpha(0.12)),
+				t.ActionButton().Style(s.Padding(4, 10), s.Radius(radiusRow), s.Background(pal.InkText.Alpha(0.12)),
 					s.Hover(s.Background(pal.InkText.Alpha(0.22))), s.Cursor(s.CursorPointer)).Children(func() {
 					ui.Text(t.Action).Style(s.NoWrap(true), s.FontWeight(600))
 				})

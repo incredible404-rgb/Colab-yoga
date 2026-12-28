@@ -309,16 +309,27 @@ func titleFace(size func() float32) s.Attr {
 	})
 }
 
+// Corners come in these sizes. A box p inside another has the outer radius less p, so that both
+// turn around one center: radiusGroup-3 is what sits 3 DIPs inside a group.
+const (
+	radiusSmall   = 6  // an icon's button, a line of text that can be clicked
+	radiusRow     = 8  // chips, and rows in a list
+	radiusControl = 12 // buttons, fields, toasts, a list with rows in it
+	radiusGroup   = 16 // what holds controls: a model in the rail, a page's name, the log
+	radiusCard    = 24 // a page's cards
+	round         = 999
+)
+
 func init() {
 	barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
-	quietRow = s.Of(s.Padding(8, 10), s.Radius(14), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+	quietRow = s.Of(s.Padding(8, 10), s.Radius(radiusControl), s.Cursor(s.CursorPointer), s.BorderWidth(1),
 		s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
 		s.Hover(s.Background(pal.Raised.Alpha(0.55)), s.BorderColor(pal.BorderStrong)), colorMotion)
 	hairline = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderStrong.Alpha(0.7)))
-	choiceRow = s.Of(s.AlignSelf(s.Start), s.Align(s.Stretch), s.Padding(3), s.Gap(2), s.Radius(16), s.Background(pal.Panel), themeMotion)
+	choiceRow = s.Of(s.AlignSelf(s.Start), s.Align(s.Stretch), s.Padding(3), s.Gap(2), s.Radius(radiusGroup), s.Background(pal.Panel), themeMotion)
 	choiceItem = s.Of(s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(1), s.Padding(7, 18), s.MinWidth(76),
-		s.Radius(13), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Background(pal.Hover.Alpha(0)), s.Checked(s.TextColor(pal.Text), s.Background(pal.Hover)))
+		s.Radius(radiusGroup-3), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Background(pal.Hover.Alpha(0)), s.Checked(s.TextColor(pal.Text), s.Background(pal.Hover)))
 	flySurface = pal.Raised
 	stageLooks = [...]s.Attr{
 		stageAhead:   s.Of(s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Background(pal.Success.Alpha(0))),
@@ -361,7 +372,7 @@ func (l appearance) theme(mode string) *ui.Theme {
 	t.Selection = p.Accent.Alpha(0.35)
 	t.Inverse, t.InverseText = p.Ink, p.InkText
 	t.Scrollbar = p.BorderStrong
-	t.Radius = 12
+	t.Radius = radiusControl
 	t.FontSize = 14
 	t.Font = l.sans()
 	return t

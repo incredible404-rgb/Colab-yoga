@@ -430,24 +430,25 @@ func (a *App) addTrouble() {
 			ui.Row().Style(rowShape, s.Width(s.Fill), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised))).
 				Role(ui.RoleButton).Label("检查 " + o.Repo).
 				OnClick(a.on(func() { add.link.Set(o.Repo); a.inspectLink() })).Children(func() {
-				words(o.Repo, 13, pal.Text, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(o.Repo)
+				// What tells two uploads of one model apart is at the end of the name.
+				words(o.Repo, 13, pal.Text, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle().TooltipTruncated()
 				words(count(o.Downloads)+"次下载", 12, pal.Text3, s.NoWrap(true))
 			})
 		})
 	})
 }
 
-var rowShape = s.Of(s.Padding(8, 10), s.Radius(8), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer), colorMotion)
+var rowShape = s.Of(s.Padding(8, 10), s.Radius(radiusRow), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer), colorMotion)
 
 func (a *App) variantList() {
 	add := a.add
 	ui.Column().Style(s.Gap(8), rowMotion).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			words(a.follow(func() string { return add.repo }), 13, pal.Text, s.FontWeight(600), s.SingleLine(true),
-				s.Grow(1), s.Shrink(1), s.MinWidth(40))
+				s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle().TooltipTruncated()
 			words("按 G4 的 96 GB 显存算", 12, pal.Text3, s.NoWrap(true))
 		})
-		ui.ScrollView().Style(s.MaxHeight(260), s.Padding(4, 14, 4, 4), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
+		ui.ScrollView().Style(s.MaxHeight(260), s.Padding(4, 14, 4, 4), s.Radius(radiusControl), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 			ui.For(a.follow(func() []variant { return add.variants }), func(v variant) string { return v.ID }, a.variantRow)
 		})
 	})
@@ -468,9 +469,9 @@ func (a *App) variantRow(v variant) {
 	ui.Row().Style(rowShape, s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
 		s.When(on, s.Background(pal.Raised), s.Hover(s.Background(pal.Raised)))).
 		Role(ui.RoleButton).Label("选择 " + v.Quant).OnClick(a.on(func() { add.pick = v.ID })).Children(func() {
-		ui.Box().Style(s.Size(14), s.Radius(7), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
+		ui.Box().Style(s.Size(14), s.Radius(round), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
 			s.When(on, s.BorderColor(pal.Accent)), s.Justify(s.Center), s.Align(s.Center), colorMotion).Children(func() {
-			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(3), s.Background(pal.Accent), popIn) })
+			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(round), s.Background(pal.Accent), popIn) })
 		})
 		words(v.Quant, 13, pal.Text, s.FontWeight(500), s.When(on, s.FontWeight(650)), s.SingleLine(true),
 			s.Grow(1), s.Shrink(1), s.MinWidth(40))
@@ -493,7 +494,7 @@ func (a *App) working() string {
 // libraryList is the models as the rail groups them, each with its way off the list, and
 // below them the removed ones that can be put back.
 func (a *App) libraryList() {
-	ui.ScrollView().Style(s.MaxHeight(300), s.Padding(4, 14, 4, 12), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
+	ui.ScrollView().Style(s.MaxHeight(300), s.Padding(4, 14, 4, 12), s.Radius(radiusControl), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
 			words("清单是空的。", 13, pal.Text3, s.Margin(8, 0))
 		})

@@ -467,7 +467,7 @@ func (a *App) passOn(all []reminder) {
 func (a *App) reminderBar() {
 	shown := func() bool { return a.reminder.ID != 0 && a.machine() != "" }
 	ui.Show(a.follow(shown), func() {
-		ui.Row().Style(s.Gap(14), s.Align(s.Center), s.Wrap(true), s.Padding(14, 18), s.Radius(12), s.BorderWidth(1),
+		ui.Row().Style(s.Gap(14), s.Align(s.Center), s.Wrap(true), s.Padding(14, 18), s.Radius(radiusControl), s.BorderWidth(1),
 			s.Background(pal.Warning.Alpha(0.10)), s.BorderColor(pal.Warning.Alpha(0.5)), rowMotion).Children(func() {
 			ui.Column().Style(s.Gap(3), s.Grow(1), s.Shrink(1), s.MinWidth(260)).Children(func() {
 				words(a.follow(func() string { return a.reminder.Title }), 14, pal.Text, s.FontWeight(650))

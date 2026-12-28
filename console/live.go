@@ -173,7 +173,7 @@ func tickMark(col s.Color, size float32) {
 
 func (a *App) stageNode(n int, at func() stage) {
 	const d = 22
-	ui.Box().Style(s.Size(d), s.Radius(d/2), s.Justify(s.Center), s.Align(s.Center),
+	ui.Box().Style(s.Size(d), s.Radius(round), s.Justify(s.Center), s.Align(s.Center),
 		s.Dynamic(a.follow(func() s.Attr { return stageLooks[at()] })), colorMotion).Children(func() {
 		ui.DynamicOn(a.follow(at), func(now stage) {
 			switch now {
@@ -250,7 +250,7 @@ func (a *App) signInStart() {
 	words("会在浏览器打开 Google 授权页。用的是 Google 官方 Colab 命令行工具的身份，页面上显示它的名字是正常的。", 12, pal.Text3)
 	// Signing in can be passed by: the log and the server address are worth reaching
 	// most when the authorization itself is what fails.
-	ui.Button("先不登录，进入控制台").Style(s.Padding(4, 0), s.Radius(4), s.Background(s.Transparent), s.Pressed(s.Background(s.Transparent)),
+	ui.Button("先不登录，进入控制台").Style(s.Padding(4, 0), s.Radius(radiusSmall), s.Background(s.Transparent), s.Pressed(s.Background(s.Transparent)),
 		s.BorderWidth(1), s.BorderColor(s.Transparent), s.FontSize(12), s.TextColor(pal.Text3),
 		s.Hover(s.Background(s.Transparent), s.TextColor(pal.Text)), colorMotion).
 		Tooltip("不登录也能看界面和日志；唤醒和查余额要先登录").OnClick(a.on(func() { a.skipSignIn = true }))

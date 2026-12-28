@@ -162,17 +162,17 @@ func (a *App) styleTile(x styleOf) {
 	filled, accent := of(func(p *Palette) *s.Color { return &p.Ink }), of(func(p *Palette) *s.Color { return &p.Accent })
 	on := func() bool { return in.outfit().look.Style == x.id }
 	bar := func(w, h float32, c func() s.Color) {
-		ui.Box().Style(s.Width(w), s.Height(h), s.Radius(h/2), s.Background(c))
+		ui.Box().Style(s.Width(w), s.Height(h), s.Radius(round), s.Background(c))
 	}
 	var tile ui.Element
-	tile = ui.ButtonBase().Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(10), s.Padding(8, 8, 10, 8), s.Radius(18), s.BorderWidth(1),
+	tile = ui.ButtonBase().Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(10), s.Padding(8, 8, 10, 8), s.Radius(radiusGroup), s.BorderWidth(1),
 		s.Width(210), s.Cursor(s.CursorPointer), s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
 		s.Hover(s.BorderColor(pal.BorderStrong)), s.When(on, s.BorderColor(pal.Accent))).
 		Label(func() string { return "样式：" + name() }).OnClick(func() {
 		a.from(tile)
 		a.restyle(func(l *appearance) { *l = appearance{Style: x.id, Font: l.Font} })
 	}).Children(func() {
-		ui.Row().Style(s.Height(84), s.Radius(11), s.Overflow(s.Clip), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).Children(func() {
+		ui.Row().Style(s.Height(84), s.Radius(radiusGroup-8), s.Overflow(s.Clip), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).Children(func() {
 			ui.Column().Style(s.Width(52), s.Padding(9, 7), s.Gap(6), s.Background(panel)).Children(func() {
 				bar(26, 4, text)
 				ui.Box().Style(s.Height(11), s.Radius(3), s.Background(raised))
@@ -225,11 +225,11 @@ func (a *App) swatches(dark, light []option, now func() string, pick func(string
 			}
 			on := func() bool { return strings.EqualFold(now(), it().name) }
 			var dot ui.Element
-			dot = ui.ButtonBase().Style(s.Size(30), s.Radius(15), s.Padding(0), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			dot = ui.ButtonBase().Style(s.Size(30), s.Radius(round), s.Padding(0), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 				s.Background(s.Transparent), s.BorderWidth(2), s.BorderColor(pal.Text.Alpha(0)), s.When(on, s.BorderColor(pal.Text))).
 				Label(func() string { return it().note }).Tooltip(func() string { return it().note + " " + it().name }).
 				OnClick(func() { a.from(dot); pick(ui.Untrack(it).name) }).Children(func() {
-				ui.Box().Style(s.Size(22), s.Radius(11), s.Background(func() s.Color { return s.Hex(it().name) }), s.BorderWidth(1), s.BorderColor(pal.BorderStrong))
+				ui.Box().Style(s.Size(22), s.Radius(round), s.Background(func() s.Color { return s.Hex(it().name) }), s.BorderWidth(1), s.BorderColor(pal.BorderStrong))
 			})
 		}
 		ui.TextInput(typed).OnSubmit(a.on(take)).Style(field, s.Width(104)).Label("自定义颜色")
