@@ -782,7 +782,7 @@ func (a *App) groupCard(slot groupSlot) {
 				}).
 				OnClick(a.on(func() { a.toggleGroup(key) })).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-					words(slot.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
+					words(slot.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle()
 					words(a.follow(func() string { return fmt.Sprintf("%d 个版本", len(live().Models)) }), 12, pal.Text3, s.NoWrap(true))
 					a.foldMark(folded)
 				})
@@ -846,7 +846,7 @@ func (a *App) groupCard(slot groupSlot) {
 								return versionName(slot.Name, m.Name)
 							}
 							return ""
-						}), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).
+						}), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle().
 							Tooltip(a.follow(func() string {
 								if m, ok := active(); ok {
 									return m.Name
@@ -924,7 +924,7 @@ func (a *App) hiddenTray() {
 						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
 							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
 							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Gap(1)).Children(func() {
-								words(g.label(), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).Tooltip(g.label())
+								words(g.label(), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).TruncateMiddle().Tooltip(g.label())
 								if len(g.Models) > 1 {
 									words(fmt.Sprintf("%d 个版本", len(g.Models)), 11, pal.Text3, s.NoWrap(true))
 								}
@@ -938,7 +938,7 @@ func (a *App) hiddenTray() {
 						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
 							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
 							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Gap(1)).Children(func() {
-								words(m.Name, 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).Tooltip(m.Name)
+								words(m.Name, 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).TruncateMiddle().Tooltip(m.Name)
 								if it.Group.Name != "" && len(it.Group.Models) > 1 {
 									words(it.Group.Name, 11, pal.Text3, s.SingleLine(true))
 								}
@@ -992,7 +992,8 @@ func (a *App) modelRow(gKey string, m Model, name string, solo bool) {
 	a.confirmHere(row, ask, a.removal(m))
 	row.Children(func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			words(name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
+			// The quantization ends the name and tells the versions apart: the cut goes in the middle.
+			words(name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle().Tooltip(m.Name)
 			if solo {
 				a.pinButton(
 					func() bool { return a.groupPinned(gKey) },
