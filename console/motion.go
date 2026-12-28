@@ -77,7 +77,13 @@ var (
 	// inside a wrapping row, whose children are measured at several widths in one frame,
 	// is sent to a new target by each measure and never comes to rest.
 	rowMotion = s.Of(
-		ui.Animate(&ui.Transition{Animation: springEnter, Position: true, Colors: true}),
+		// What goes makes room at once, quicker than what comes: with no time of its own it left
+		// on the spring it came on, and a choice between panels took 0.8 s to come to rest.
+		ui.Animate(&ui.Transition{
+			Animation: springSize, Position: true, Colors: true,
+			ExitDuration: 120 * time.Millisecond,
+			ExitEase:     ui.EaseOut,
+		}),
 		s.Enter(s.Opacity(0), s.Collapse(true), s.Y(-6)),
 		s.Exit(s.Opacity(0), s.Collapse(true), s.Y(-6)),
 	)
