@@ -2,6 +2,7 @@ import { signal, Text, View } from "nsh";
 import { useConsole } from "../context";
 import { Button, Field } from "../ui/controls";
 import { arrive } from "../ui/motion";
+import { GPU_RATES } from "../steps";
 import { ThemeButton } from "./Nav";
 import { Title } from "../ui/look";
 
@@ -27,7 +28,8 @@ function Start() {
   return (
     <View class="w-[440px] items-start gap-3.5">
       <View style={arrive(0)}><Title size="display" text="登录 Google 账号" class="text-foreground" /></View>
-      <Text class="text-lead text-foreground-2" style={arrive(1)}>用来申请 Colab GPU 和查官方账本的余额。只需要做一次，之后会一直保持登录。</Text>
+      <Text class="text-lead text-foreground-2" style={arrive(1)}>用来申请 Colab 的 GPU 和查余额。只需要做一次，之后会一直保持登录。</Text>
+      <Text class="text-body text-muted-foreground" style={arrive(2)}>{`跑大模型要用付费的 Colab 算力，单位是 CU，100 CU 约 10 美元。G4 每小时约 ${GPU_RATES.G4} CU，也就是约 ${(GPU_RATES.G4 / 10).toFixed(1)} 美元。还没有的话，登录后再买也行。`}</Text>
       <View class="mt-1.5" style={arrive(2)}>
         <Button kind="ink" label={c.authBusy() ? "正在打开授权页…" : "用 Google 账号登录"} off={c.authBusy() ? "正在生成授权链接" : ""} onPress={() => void c.startBinding()} />
       </View>

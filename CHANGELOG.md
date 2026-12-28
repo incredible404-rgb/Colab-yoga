@@ -2,7 +2,7 @@
 
 每个版本的安装包在 [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases)。
 
-## 1.0.0-nsh.2（nsh 试水版，未发布）
+## 1.0.0-nsh.2（nsh 试水版，2026-12-28）
 
 功能和正式版 1.0.0 对齐，界面用 nsh 0.11.1 重写。和正式版不同的地方：
 

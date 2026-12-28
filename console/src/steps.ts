@@ -41,7 +41,8 @@ export function grabLineOf(c: Console): string {
 }
 
 /** CU an hour, for the types this was seen of; the bill of a running one is Colab's. */
-export const GPU_RATES: Partial<Record<string, number>> = { G4: 12, T4: 2.2 };
+export const GPU_RATES = { G4: 12, T4: 2.2 };
+export const rateOf = (gpu: string): number | undefined => (gpu in GPU_RATES ? GPU_RATES[gpu as keyof typeof GPU_RATES] : undefined);
 /** Where Colab sells compute units. */
 export const BUY_PAGE = "https://colab.research.google.com/signup";
 
@@ -50,7 +51,7 @@ export const outOfUnits = (c: Console): boolean => c.account().known && c.accoun
 /** What a wake costs, before it is clicked. */
 export function beforeWake(c: Console): string {
   if (outOfUnits(c)) return "跑这些模型要用付费的 Colab 算力。买好后余额会自动更新。";
-  const rate = GPU_RATES[c.gpu()];
+  const rate = rateOf(c.gpu());
   const { known, loggedIn, balance } = c.account();
   const cost = !rate ? "唤醒后开始计费。"
     : `唤醒后开始计费，${c.gpu()} 每小时约 ${rate.toFixed(0)} CU${known && loggedIn ? `，余额大约够用 ${(balance / rate).toFixed(0)} 小时` : ""}。`;

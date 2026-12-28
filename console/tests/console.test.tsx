@@ -280,6 +280,7 @@ describe("account", () => {
   });
   test("signing in can be passed by", async () => {
     const app = await start("signedOut");
+    expect(app.texts().some((t) => t.includes("G4 每小时约 12 CU，也就是约 1.2 美元"))).toBe(true);
     await app.press(button("先不登录，进入控制台"));
     await app.waitFor("仪表盘");
     expect(app.accessibility(barButton("唤醒 G4"))!.description).toBe("先登录 Google 账号");

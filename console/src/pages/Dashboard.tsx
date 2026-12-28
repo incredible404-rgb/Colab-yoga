@@ -6,7 +6,7 @@ import { GRAB_HINT, keepLine } from "../core/keep";
 import { lastSettle, spent } from "../core/ledger";
 import { engineLabel } from "../core/models";
 import { LOAD_STAGES, WAKE_STAGES } from "../core/wake";
-import { beforeWake, BUY_PAGE, GPU_RATES, grabLineOf, grabOff, outOfUnits, wakeOff } from "../steps";
+import { beforeWake, BUY_PAGE, grabLineOf, grabOff, outOfUnits, rateOf, wakeOff } from "../steps";
 import { BusyStep, Button, Chip, Confirm, Dot, hint, Pill, popup, type Tone, toneText } from "../ui/controls";
 import { GrabRing } from "../ui/grabRing";
 import { Aura, Gauge, StageTrack } from "../ui/live";
@@ -465,7 +465,7 @@ function rateReading(c: C): Reading {
   const value = `${rate.toFixed(2)} CU/h`;
   if (c.billingUnconfirmed()) return rate > 0 ? { value, sub: "上次读取", tone: "warning" } : { value: "—" };
   if (c.unpriced()) {
-    const known = GPU_RATES[c.account().accel];
+    const known = rateOf(c.account().accel);
     return { value: known ? `≈ ${known.toFixed(0)} CU/h` : "读取中", sub: "已经开始计费", tone: "billing" };
   }
   if (steps) {
