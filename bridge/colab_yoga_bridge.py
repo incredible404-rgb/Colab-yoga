@@ -21,6 +21,7 @@ Supports subcommands:
   - mcp_start    : Start the local MCP server by hand; wakes no GPU
   - probe        : GET URLs without a proxy, for the console's access checks
 """
+import contextlib
 import errno
 import os
 import re
@@ -460,17 +461,17 @@ def cmd_auth_logout():
 
 
 def _safe_sync_sessions(with_status: bool = False):
-    """(sessions, assignments[, ok]). On repeated failure falls back to cached sessions with
-    an empty assignment list, which is NOT the same as "no runtime": callers that would
-    allocate or release on that basis must ask with_status=True and check ok."""
+    """An outage is never an empty account. Long-running callers can handle a failed
+    round themselves; a one-shot read without the third result must report the error."""
     for attempt in range(3):
         try:
             sessions, assignments = state.sync_sessions()
             return (sessions, assignments, True) if with_status else (sessions, assignments)
         except Exception:
             if attempt == 2:
-                cached = {s.name: s for s in state.store.list()}
-                return (cached, [], False) if with_status else (cached, [])
+                if not with_status:
+                    raise
+                return {}, [], False
             time.sleep(1.2)
 
 
@@ -517,7 +518,10 @@ def cmd_auth_status():
         if not sync_ok:
             raise synced
         local_sessions, assignments = synced
-        name_by_ep = {s.endpoint: s.name for s in local_sessions.values()}
+        live = _live_sessions(local_sessions, {a.endpoint for a in assignments})
+        if live:  # keep, wake, discover and the gateway all use this machine
+            assignments = sorted(assignments, key=lambda a: a.endpoint != live[0].endpoint)
+        name_by_ep = {s.endpoint: s.name for s in reversed(live)}
         sess_list = []
         for a in assignments:
             sess_list.append({
@@ -605,6 +609,19 @@ def _stop_cli_keepers() -> None:
 
 
 def cmd_stop_all():
+    # A launching worker publishes its id just before taking the runtime lock.
+    # Never report zero while an outstanding assignment can still arrive.
+    folder = _colab_yoga_config_dir()
+    with books.locked(folder, 0, name="launch.lock") as launch:
+        if launch:
+            stopping = cmd_grab_stop()["running"]
+            with books.locked(folder, GRAB_REQUEST_S + 10 if stopping else 0, name="runtime.lock") as held:
+                if held and (stopping or not grab_status()["alive"]):
+                    return _stop_all()
+    print(json.dumps({"ok": False, "error": "正在唤醒或释放，尚未确认停止计费。请等当前操作结束后重试。"}))
+
+
+def _stop_all():
     # Before the first request: whoever sees the machine gone from here on finds out why.
     _note(books.claim, "released", time.time(), wait=0.5)
     try:
@@ -620,18 +637,18 @@ def cmd_stop_all():
         local_sessions, assignments = state.sync_sessions()
         sessions = list(local_sessions.values())
         stopped_count = _release_all([s.endpoint for s in sessions] + [a.endpoint for a in assignments])
-        for s in sessions:
-            state.store.remove(s.name)
-
-        stop_keeper()
-        guard_remove()
-        clear_server_token()
-        _stop_cli_keepers()
-
         asked = time.time()
         info = state.client.get_consumption_user_info()
         ledger_record(info.paid_compute_units_balance, info.assignments_count, info.consumption_rate_hourly, now=asked)
-        if int(info.assignments_count) <= 0:  # another manager may still have one
+        if int(info.assignments_count) == 0:
+            # A partial release or a lost answer must leave the owner able to reach the
+            # runtime, keep it on its idle policy and try the release again.
+            for s in sessions:
+                state.store.remove(s.name)
+            stop_keeper()
+            guard_remove()
+            clear_server_token()
+            _stop_cli_keepers()
             stop_local_mcp()
         print(json.dumps({
             "ok": True,
@@ -684,7 +701,9 @@ SINGLE_SHAPE_GPUS = ("G4", "H100", "L4")
 
 def _resolve_gpu_accel(gpu_type: str) -> Accelerator:
     name = (gpu_type or "").strip().upper()
-    return Accelerator(name if name in GPU_TYPES else "G4")
+    if name not in GPU_TYPES:
+        raise ValueError("GPU 型号须为 " + "、".join(GPU_TYPES))
+    return Accelerator(name)
 
 
 def _new_uuid():
@@ -805,23 +824,161 @@ def _grab(accel: Accelerator, shape, cancel: threading.Event):
     return end(GrabStopped("已停止抢机器"))
 
 
-def _cancel_from_stdin() -> threading.Event:
-    """Set once a line saying cancel comes in, or once whoever started this is gone. A grab is
-    stopped this way and not by killing it: killed right after Colab said yes, it would leave
-    a machine billing that nobody knows of."""
-    cancel = threading.Event()
+# ─── A grab of its own ───────────────────────────────────────────────────────
+# It can take hours, so it is a process nobody has to stay for: grab_start starts it and returns. It
+# writes what a wake prints to grab.log, each line behind the time it came, and who it is to
+# grab.json. Whoever is there reads them (the console does, from the first line on when it opens) and
+# stops it by putting its id into grab.stop. It is not killed: killed right after Colab said yes, it
+# would leave a machine billing that nobody knows of.
 
-    def listen():
-        try:
-            for line in sys.stdin:
-                if line.strip() == "cancel":
-                    break
-        except Exception:
-            pass
-        cancel.set()
 
-    threading.Thread(target=listen, daemon=True).start()
-    return cancel
+def _grab_path(name: str) -> str:
+    return os.path.join(_colab_yoga_config_dir(), "grab." + name)
+
+
+def grab_status() -> dict:
+    """grab.json: id, pid, started, gpu, and once it is over ended and exit. alive: it runs."""
+    try:
+        with open(_grab_path("json"), "r", encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return {"alive": False}
+    st["alive"] = "ended" not in st and _still(int(st.get("pid") or 0), st.get("started"))
+    return st
+
+
+def cmd_grab_start(gpu: str, load: str = "", *, expect_endpoint: str | None = None) -> dict:
+    """One detached worker for the console's wake, redeploy or repeated request."""
+    kind = _worker_kind(expect_endpoint)
+    os.makedirs(_colab_yoga_config_dir(), exist_ok=True)
+    with books.locked(_colab_yoga_config_dir(), 10.0, name="launch.lock") as held:
+        if not held:
+            return {"ok": False, "error": "另一个操作还没结束，稍后再试"}
+        st = grab_status()
+        if st["alive"]:
+            if st.get("kind", "grab") != kind:
+                return {"ok": False, "error": "已有后台任务，正在同步进度。"}
+            return {"ok": True, "already": True, "id": st["id"], "gpu": st.get("gpu")}
+        run = _new_uuid().hex
+        for name in ("json", "log", "stop"):
+            try:
+                os.remove(_grab_path(name))
+            except OSError:
+                pass
+        bridge = os.path.abspath(__file__)
+        install_dir = os.path.dirname(os.path.dirname(bridge))
+        py = _keeper_python()
+        bundled = os.path.abspath(py).startswith(os.path.join(install_dir, "runtime") + os.sep)
+        cmd = [py] + (["-s"] if bundled else []) + ["-X", "utf8", bridge, "grab_run", "--gpu", gpu, "--id", run]
+        if expect_endpoint is not None:
+            cmd.append("--expect-endpoint=" + expect_endpoint)
+        if load:
+            cmd += ["--load", load]
+        if not _spawn_detached(cmd, cwd=install_dir, env=dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")):
+            return {"ok": False, "error": "后台任务没有启动"}
+        for _ in range(150):
+            time.sleep(0.1)
+            if grab_status().get("id") == run:
+                return {"ok": True, "id": run, "gpu": gpu}
+    return {"ok": False, "error": "未收到后台任务的启动确认，请检查账号状态。"}
+
+
+def cmd_grab_stop() -> dict:
+    """Ask the grab that runs to stop. It ends once Colab has answered the request in flight."""
+    st = grab_status()
+    if not st["alive"] or st.get("kind", "grab") != "grab":
+        return {"ok": True, "running": False}
+    with open(_grab_path("stop"), "w", encoding="ascii") as f:
+        f.write(st["id"])
+    return {"ok": True, "running": True, "id": st["id"]}
+
+
+class _GrabStop(threading.Event):
+    """Check the file at the actual decision to keep a new assignment, even if the
+    stop arrived less than a polling interval before Colab answered."""
+
+    def __init__(self, run: str):
+        super().__init__()
+        self.run = run
+
+    def is_set(self) -> bool:
+        if not super().is_set():
+            try:
+                with open(_grab_path("stop"), "r", encoding="ascii") as f:
+                    if f.read().strip() == self.run:
+                        self.set()
+            except FileNotFoundError:
+                return False
+        return super().is_set()
+
+    def wait(self, timeout=None):
+        end = time.monotonic() + timeout if timeout is not None else float("inf")
+        while not self.is_set():
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            super().wait(min(0.5, left))
+        return True
+
+
+class _GrabLog:
+    """stdout of a grab of its own: grab.log, and told(line) for each line."""
+
+    def __init__(self, path: str, told):
+        self._f, self._told, self._part, self._lock = open(path, "w", encoding="utf-8", newline="\n"), told, "", threading.Lock()
+
+    def write(self, text):
+        with self._lock:
+            *lines, self._part = (self._part + text).split("\n")
+            for line in lines:
+                self._f.write(f"{time.time():.1f}\t{line}\n")
+            self._f.flush()
+        for line in lines:
+            self._told(line)
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self._f.close()
+
+
+def _worker_kind(expect_endpoint: str | None) -> str:
+    if expect_endpoint is None:
+        return "grab"
+    return "redeploy" if expect_endpoint else "wake"
+
+
+def cmd_grab_run(gpu: str, run: str, load: str = "", *, expect_endpoint: str | None = None) -> int:
+    """The process grab_start starts. Billing begins when a machine comes, so the console is opened
+    then, in the tray, for it to be said; and at the end, unless it was stopped as asked."""
+    st = {"id": run, "kind": _worker_kind(expect_endpoint), "pid": os.getpid(), "started": time.time(), "gpu": gpu}
+    cancel = _GrabStop(run) if expect_endpoint is None else None
+    said = []
+
+    def told(line: str) -> None:
+        if line.startswith("WAKE_MACHINE:"):
+            _open_console_in_tray()
+        elif line.startswith("WAKE_ERROR:"):
+            said.append(line)
+
+    out, was = _GrabLog(_grab_path("log"), told), (sys.stdout, sys.stderr)
+    code = 1
+    try:
+        json_file.replace(_grab_path("json"), st)
+        sys.stdout = sys.stderr = out
+        code = 0 if cmd_wake(gpu, grab=cancel, load=load, expect_endpoint=expect_endpoint) else 1
+    except BaseException as e:
+        print(f"WAKE_ERROR: 后台任务出错了（{type(e).__name__}）", flush=True)
+        raise
+    finally:
+        sys.stdout, sys.stderr = was
+        out.close()
+        json_file.replace(_grab_path("json"), dict(st, ended=time.time(), exit=code))
+        if said and said[-1].removeprefix("WAKE_ERROR:").strip() != "已停止抢机器":
+            _open_console_in_tray()
+    return code
 
 
 class _Unheard:
@@ -988,6 +1145,22 @@ def _upload(contents, remote: str, path: str = "", text: str = None) -> None:
                 pass
 
 
+def _send_runners(contents, path: str) -> str:
+    """The Contents API reopens a path. Give it the complete export whose digest we report,
+    even if the model manager is writing the next export while the upload is in flight."""
+    import hashlib
+    with open(path, "rb") as f:
+        data = f.read()
+    if not isinstance(json.loads(data), dict):
+        raise ValueError("Invalid model list")
+    with tempfile.TemporaryDirectory(prefix="colab-yoga-list-") as folder:
+        snapshot = os.path.join(folder, "colab_kernel_runners.json")
+        with open(snapshot, "wb") as f:
+            f.write(data)
+        _upload(contents, "content/colab_kernel_runners.json", snapshot)
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
 def _deploy_files(contents, server_py: str, token: str, choice, load: str) -> bool:
     """Everything the server reads as it starts, uploaded side by side, and the token once that is
     there, beside the one in use (_BOOT_CODE puts it in place). Without the server's code or the
@@ -996,7 +1169,7 @@ def _deploy_files(contents, server_py: str, token: str, choice, load: str) -> bo
     jobs = {"server": partial(_upload, contents, "content/colab_yoga_server.py", server_py)}
     runners = resolve_runners_path()
     if runners and os.path.isfile(runners):
-        jobs["runners"] = partial(_upload, contents, "content/colab_kernel_runners.json", runners)
+        jobs["runners"] = partial(_send_runners, contents, runners)
     if choice:
         # Without it a server started anew counts by its own default until somebody tells it.
         jobs["idle"] = partial(_upload, contents, "content/colab_yoga_idle", text=str(int(keep_policy.vm_minutes(choice))))
@@ -1048,6 +1221,17 @@ def _keep_alive() -> None:
         print("WAKE_LOG: 已启动后台保活（独立进程，关掉这个命令也不会中断）", flush=True)
 
 
+SERVER_PORT = 7860  # the server's on the VM
+RUNTIME_ADDRESS = "https://runtime.colab"
+
+
+def _address(sess, url):
+    """The address of sess's server, for what its log calls url. A server says RUNTIME_ADDRESS: it is
+    behind Colab's own proxy, at the host its Jupyter has with another port. One from before 1.5 names
+    a tunnel."""
+    return re.sub(r"^https://\d+-", f"https://{SERVER_PORT}-", sess.url) if url == RUNTIME_ADDRESS else url
+
+
 def _on_wake_url(token: str, line: str = "") -> None:
     """The server is up. Before the URL line reaches the console or an agent: store the
     token it needs for POST calls, and make sure a keeper is keeping the runtime alive (the
@@ -1061,7 +1245,7 @@ def _on_wake_url(token: str, line: str = "") -> None:
     if line:
         print(line, flush=True)
 
-    if not local_mcp_tunnel_configured():
+    if not local_mcp_wanted():
         return  # no reverse tunnel: the local MCP is optional and starts only by hand
     mcp = ensure_local_mcp()
     if mcp["state"] == "started":
@@ -1088,10 +1272,8 @@ def _release_fresh_session(session: SessionState, stopped: bool = False) -> str:
                 continue
             print(f"WAKE_LOG: ⚠️ 释放新实例失败（{type(e).__name__}），请在 Colab 页面或点「释放」确认它已停。", flush=True)
             left = "。刚分到的那台没能退回，还在计费，请点「释放」"
-    try:
+    if not left:
         state.prune_session(session.name)
-    except Exception:
-        pass
     return left
 
 
@@ -1125,23 +1307,21 @@ def _after_failed_deploy(fresh) -> str:
 
 def cmd_wake(*args, **kwargs) -> bool:
     """_wake, marked as under way: it restarts the server itself, so the keeper leaves that be."""
-    mark = _wake_mark_path()
-    try:
-        with open(mark, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid()}, f)
-    except OSError:
-        pass
-    try:
-        return _wake(*args, **kwargs)
-    finally:
+    with books.locked(_colab_yoga_config_dir(), 0, name="runtime.lock") as held:
+        if not held:
+            print("WAKE_ERROR: 正在唤醒或释放，请等待当前操作结束。", flush=True)
+            return False
+        mark = _wake_mark_path()
+        json_file.replace(mark, {"pid": os.getpid(), "started": time.time()})
         try:
-            os.remove(mark)
-        except OSError:
-            pass
+            return _wake(*args, **kwargs)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(mark)
 
 
 def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = None,
-             grab: threading.Event = None, load: str = "") -> bool:
+          grab: threading.Event = None, load: str = "", expect_endpoint: str | None = None) -> bool:
     """
     Wake/reuse Colab GPU VM, upload colab_yoga_server.py & runners, execute vm_boot.py.
     Returns True only when the server printed its WAKE_URL. An instance allocated by this
@@ -1177,11 +1357,18 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             return False
         ep_map = {a.endpoint: a for a in assignments}
 
-        named = [local_sessions.get(session_name)]
-        live = [s for s in named if s] + list(local_sessions.values())
-        target_session = next((s for s in live if s.endpoint in ep_map), None)
-        if target_session is None and not assignments:
-            target_session = next((s for s in live), None)
+        requested_accel = _resolve_gpu_accel(gpu_type)
+        live = _live_sessions(local_sessions, ep_map)
+        target_session = live[0] if live else None
+        if expect_endpoint is not None:
+            # A click to repair an existing runtime is never permission to rent another,
+            # or to replace one that came up since the account was last read.
+            actual = target_session.endpoint if target_session else next(iter(ep_map), "")
+            if (actual != expect_endpoint or actual and
+                    (ep_map[actual].accelerator.value != requested_accel.value
+                     or target_session and target_session.accelerator != requested_accel.value)):
+                print("WAKE_ERROR: 账号下的实例已变化，未申请或替换机器。请刷新账号状态后重试。", flush=True)
+                return False
         if target_session:
             session_name = target_session.name
 
@@ -1199,18 +1386,16 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
             )
             state.store.add(target_session)
 
-        requested_accel = _resolve_gpu_accel(gpu_type)
         if target_session:
             cur_acc = (target_session.accelerator or "").strip().upper()
             if cur_acc != requested_accel.value.upper():
-                if grab is not None and target_session.endpoint in ep_map:
+                if grab is not None:
                     print(f"WAKE_ERROR: 账号下还有一台 {cur_acc or 'CPU'} 在计费。抢机器不会先放掉它；"
                           f"确定要换成 {requested_accel.value}，先点「释放」再抢。", flush=True)
                     return False
-                if target_session.endpoint in ep_map:
-                    proxy = ep_map[target_session.endpoint].runtime_proxy_info
-                    target_session.token, target_session.url = proxy.token, proxy.url
-                if target_session.endpoint in ep_map and _to_be_kept(target_session):
+                proxy = ep_map[target_session.endpoint].runtime_proxy_info
+                target_session.token, target_session.url = proxy.token, proxy.url
+                if _to_be_kept(target_session):
                     print(f"WAKE_ERROR: 账号下的 {cur_acc or 'CPU'} 设了要留着，不会为换成 {requested_accel.value} 释放它；"
                           "确定不要了，先点「释放」。", flush=True)
                     return False
@@ -1218,15 +1403,9 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                     f"WAKE_LOG: 🔄 当前已分配实例型号为 [{cur_acc or 'CPU'}]，正在释放并切换为您选择的 [{requested_accel.value}]...",
                     flush=True,
                 )
-                try:
-                    state.client.unassign(target_session.endpoint)
-                    _note(books.claim, "released", time.time(), target_session.endpoint, released=True)
-                except Exception:
-                    pass
-                state.prune_session(target_session.name)
-                target_session = None
-            elif target_session.endpoint not in ep_map:
-                print("WAKE_LOG: ⚠️ 旧实例已不在账号的分配列表里（已被回收），正在重新分配新实例...", flush=True)
+                if not _release(target_session.endpoint):
+                    print("WAKE_ERROR: 还不能确认原实例已释放，未申请新机器。请检查账号下的实例后重试。", flush=True)
+                    return False
                 state.prune_session(target_session.name)
                 target_session = None
             else:
@@ -1309,7 +1488,8 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                             continue
                         if line.startswith("WAKE_URL:"):
                             got_url = True
-                            _on_wake_url(api_token, line)
+                            url = line[len("WAKE_URL:"):].strip()
+                            _on_wake_url(api_token, "WAKE_URL:" + _address(target_session, url))
                             continue
                         print(line, flush=True)
                 elif out.get("output_type") == "error":
@@ -1390,6 +1570,12 @@ print('EC_DISCOVER:' + json.dumps({'url': _u, 'app_alive': _alive, 'token': _t})
 """
 
 
+def _live_sessions(sessions, endpoints) -> list:
+    """This PC's sessions whose machine still runs, the one a wake made first: with several,
+    everything here must mean the same machine."""
+    return sorted((s for s in sessions.values() if s.endpoint in endpoints), key=lambda s: s.name != "easycolab")
+
+
 def cmd_discover_url():
     """
     Find public URL of server already running on the active runtime.
@@ -1406,7 +1592,7 @@ def cmd_discover_url():
     try:
         local_sessions, assignments = _safe_sync_sessions()
         ep_map = {a.endpoint: a for a in assignments}
-        live = [s for s in local_sessions.values() if s.endpoint in ep_map]
+        live = _live_sessions(local_sessions, ep_map)
         if not live and assignments:
             a0 = assignments[0]
             s_auto = SessionState(
@@ -1449,7 +1635,7 @@ def cmd_discover_url():
                 token_saved = True
             except Exception:
                 pass
-        found.update(ok=True, active_assignments=len(assignments), accelerator=s.accelerator,
+        found.update(ok=True, url=_address(s, found.get("url")), active_assignments=len(assignments), accelerator=s.accelerator,
                      token_saved=token_saved)
         print(json.dumps(found))
     except Exception as e:
@@ -1544,7 +1730,8 @@ def _wake_mark_path() -> str:
 def _waking() -> bool:
     try:
         with open(_wake_mark_path(), "r", encoding="utf-8") as f:
-            return _pid_alive(int(json.load(f).get("pid") or 0))
+            mark = json.load(f)
+            return _still(int(mark.get("pid") or 0), mark.get("started"))
     except Exception:
         return False
 
@@ -1610,19 +1797,22 @@ def _pid_started(pid: int):
     return times[0].value / 1e7 - 11644473600 if ok else None
 
 
+def _still(pid: int, started) -> bool:
+    """Whether the process that wrote down pid, within moments of its start, still runs. After a
+    restart of the PC the number may be another program's."""
+    if not _pid_alive(pid):
+        return False
+    began = _pid_started(pid) if started else None
+    return began is None or abs(began - float(started)) < 120
+
+
 def keeper_status() -> dict:
     try:
         with open(keeper_state_path(), "r", encoding="utf-8") as f:
             st = json.load(f)
     except Exception:
         return {"alive": False}
-    pid = int(st.get("pid") or 0)
-    st["alive"] = not st.get("exit_reason") and _pid_alive(pid)
-    if st["alive"] and st.get("started"):
-        # After a restart of the PC the number may be another program's. A keeper writes down its
-        # start within moments of it.
-        began = _pid_started(pid)
-        st["alive"] = began is None or abs(began - float(st["started"])) < 120
+    st["alive"] = not st.get("exit_reason") and _still(int(st.get("pid") or 0), st.get("started"))
     return st
 
 
@@ -2068,7 +2258,7 @@ def _revive_server(sess) -> str:
     for out in _exec_on_session(sess, code, timeout=300):
         for line in str(out.get("text") or "").splitlines():
             if line.startswith("WAKE_URL:"):
-                return line[len("WAKE_URL:"):].strip()
+                return _address(sess, line[len("WAKE_URL:"):].strip())
     return ""
 
 
@@ -2246,7 +2436,7 @@ def cmd_keeper():
     mcp_fails = [0]  # consecutive failed automatic starts, written by the check thread
 
     def keeper_mcp_check():
-        if not local_mcp_tunnel_configured():
+        if not local_mcp_wanted():
             return
         if local_mcp_healthy():
             mcp_fails[0] = 0
@@ -2262,10 +2452,7 @@ def cmd_keeper():
                     last_assign_check = cycle
                     _note(books.assigned, {a.endpoint: "" for a in assigns}, cycle, _account_id())
                     ep_map = {a.endpoint: a for a in assigns}
-                    live = sorted(
-                        (s for s in local.values() if s.endpoint in ep_map),
-                        key=lambda s: 0 if s.name == "easycolab" else 1,
-                    )
+                    live = _live_sessions(local, ep_map)
                     if not live:
                         st["exit_reason"] = "no_assignment"
                         break
@@ -2312,7 +2499,7 @@ def cmd_keeper():
                 if time.time() - revived_at > 3600:
                     revives = 0
                 vm_said = vm
-                st.update(server_url=vm.get("url"), idle_remaining=vm.get("idle_remaining"),
+                st.update(server_url=_address(sess, vm.get("url")), idle_remaining=vm.get("idle_remaining"),
                           llm_online=vm.get("llm_online"))
             try:  # again: a beat can take a while, and a choice made meanwhile is the one to follow
                 choice, unreadable = keep_file.of(sess.endpoint), ""
@@ -2492,6 +2679,7 @@ LOCAL_MCP_CHECK_S = 60  # while a session is live, the keeper checks the local M
 LOCAL_MCP_TIMEOUT_S = 15  # the helper waits up to 8 s for readiness; past this the call counts as failed
 LOCAL_MCP_BACKOFF_S = (60, 300, 1800)  # the keeper's wait after 1, 2, 3+ failed starts in a row
 LOCAL_MCP_CONFIG = "local_mcp_bridge.json"
+KIT_SCRIPTS = os.path.join("models", "scripts")  # tools/model_kit.py puts them there
 
 
 def local_mcp_retry_s(failures: int) -> int:
@@ -2507,13 +2695,19 @@ def _install_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _in_kit(script: str) -> bool:
+    """Whether script belongs to the copy an install carries, this one's or another's."""
+    return os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(script)), "KIT"))
+
+
 def local_mcp_script_path(install_dir: str = None, env=None, home: str = None):
     """The helper script: the first existing of $COLAB_LOCAL_MCP_SCRIPT, the install's
     local_mcp_bridge.json "script", the config dir's %LOCALAPPDATA%/Colab-yoga/
-    local_mcp_bridge.json "script" (colab_kernel.py writes it on export), then the
-    colab-gpu-llm-service skill under ~/.agents and ~/.claude. Relative paths count from the
-    install dir. None when there is none, which is the normal state of an install without the
-    local MCP."""
+    local_mcp_bridge.json "script" (colab_kernel.py writes it on export), the
+    colab-gpu-llm-service skill under ~/.agents and ~/.claude, then the copy an install carries
+    (models/). A clone of the user's own comes first: it may hold models of theirs. The copy of
+    another install, whose path an export left in local_mcp_bridge.json, is not one. Relative
+    paths count from the install dir. None when there is none."""
     install_dir = _install_dir() if install_dir is None else install_dir
     env = os.environ if env is None else env
     home = os.path.expanduser("~") if home is None else home
@@ -2534,9 +2728,10 @@ def local_mcp_script_path(install_dir: str = None, env=None, home: str = None):
     for cand in candidates:
         if cand:
             path = os.path.abspath(os.path.join(install_dir, cand))
-            if os.path.isfile(path):
+            if os.path.isfile(path) and not _in_kit(path):
                 return path
-    return None
+    own = os.path.join(os.path.abspath(install_dir), KIT_SCRIPTS, "local_mcp.py")
+    return own if os.path.isfile(own) else None
 
 
 def _local_mcp_python() -> str:
@@ -2688,6 +2883,8 @@ def _status_confirms_running(st) -> bool:
 def cmd_mcp_start() -> dict:
     """The console's manual fallback for the local MCP. It starts that server and nothing else:
     no GPU is woken or kept, so it works with no runtime running."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(_mcp_off_mark())
     mcp = ensure_local_mcp()
     if mcp["state"] == "absent":
         return {"ok": False, "state": "absent",
@@ -2699,6 +2896,57 @@ def cmd_mcp_start() -> dict:
         why = (status or {}).get("error") or "没有返回运行状态"
         return {"ok": False, "state": "failed", "error": f"启动命令已返回，但状态检查没确认服务在跑：{why}"}
     return {"ok": True, "state": mcp["state"], "error": ""}
+
+
+def _mcp_off_mark() -> str:
+    return os.path.join(_colab_yoga_config_dir(), "local_mcp_off")
+
+
+def local_mcp_wanted() -> bool:
+    """Whether a wake and the keeper start the local MCP by themselves: the cloud is set up to reach
+    it, and the user has not stopped it since."""
+    return local_mcp_tunnel_configured() and not os.path.exists(_mcp_off_mark())
+
+
+def cmd_mcp_stop() -> dict:
+    """Stop the local MCP, and keep it stopped until the user starts it again."""
+    with open(_mcp_off_mark(), "w", encoding="ascii"):
+        pass
+    res = stop_local_mcp()
+    if res is None:
+        return {"ok": False, "state": "absent", "error": "没找到本机 MCP 桥脚本 local_mcp.py。"}
+    return {"ok": bool(res.get("ok")), "state": "stopped" if res.get("ok") else "failed", "error": str(res.get("error") or "")}
+
+
+def cmd_mcp_folder(folder: str) -> dict:
+    """The folder the local MCP works in by default. It reads that as it starts, from its settings
+    file, whose other keys (its token among them) stay: one that runs is started anew."""
+    folder = os.path.abspath(folder)
+    if not os.path.isdir(folder):
+        return {"ok": False, "state": "failed", "error": f"没有这个文件夹：{folder}"}
+    path = os.path.join(os.path.expanduser("~"), ".config", "colab-cli", "local-mcp.json")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            settings = json.load(f)
+        if not isinstance(settings, dict):
+            raise ValueError("not an object")
+    except FileNotFoundError:
+        settings = {}
+    except (OSError, ValueError):
+        return {"ok": False, "state": "failed", "error": f"读不了本机 MCP 的设置，没有改动它：{path}"}
+    settings["cwd"] = folder
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    before = os.umask(0o077)  # it holds a token
+    try:
+        json_file.replace(path, settings, indent=2)
+    finally:
+        os.umask(before)
+    if not local_mcp_healthy():
+        return {"ok": True, "state": "saved", "error": ""}
+    res = stop_local_mcp() or {}
+    if not res.get("ok"):
+        return {"ok": False, "state": "failed", "error": str(res.get("error") or "没能停下正在运行的那个")}
+    return cmd_mcp_start()
 
 
 # ─── Adding a model ───────────────────────────────────────────────────────────
@@ -2718,6 +2966,68 @@ def add_model_script_path():
     return path if os.path.isfile(path) else ""
 
 
+def _model_env(script: str) -> dict:
+    """The environment for a script of colab-gpu-llm-service. An install is replaced whole by the next
+    version, so what the user has of models and settings is kept in the config dir instead."""
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    if _in_kit(script):
+        kept = os.path.join(_colab_yoga_config_dir(), "models")
+        os.makedirs(kept, exist_ok=True)
+        env.setdefault("COLAB_USER_MODELS", os.path.join(kept, "user_models.json"))
+        env.setdefault("COLAB_LLM_SECRETS", os.path.join(kept, "secrets.json"))
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _list_made_by() -> str:
+    """The commit of the kit that made the model list; "" for a list that is the user's own."""
+    try:
+        with open(os.path.join(_colab_yoga_config_dir(), "models", "made_by"), "r", encoding="ascii") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _is_list(path: str) -> bool:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return isinstance(json.load(f), dict)
+    except ValueError:
+        return False
+
+
+def cmd_model_init() -> dict:
+    """Make the model list where there is none, and again where an earlier version of this install
+    made it. A list from the user's own colab-gpu-llm-service is theirs and stays; one that cannot
+    be read is put aside. "state": made, current, own or absent."""
+    helper = local_mcp_script_path()
+    if helper is None:
+        return {"ok": True, "state": "absent"}
+    runners = resolve_runners_path()
+    if not _in_kit(helper):
+        return {"ok": True, "state": "own"}
+    kit = os.path.dirname(os.path.dirname(helper))
+    with open(os.path.join(kit, "KIT"), "r", encoding="ascii") as f:
+        version = f.read().strip()
+    env = _model_env(helper)
+    stamp = os.path.join(_colab_yoga_config_dir(), "models", "made_by")
+    made_by = _list_made_by()
+    if os.path.isfile(runners):
+        if not _is_list(runners):
+            os.replace(runners, runners + ".broken")
+        elif made_by in ("", version):
+            return {"ok": True, "state": "current" if made_by else "own"}
+    done = subprocess.run([_local_mcp_python(), "-X", "utf8", os.path.join(os.path.dirname(helper), "colab_kernel.py"),
+                           "--runners-only", "--no-sync-magpie"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=ADD_MODEL_TIMEOUT_S, env=env, **_NO_WINDOW)
+    if done.returncode != 0 or not os.path.isfile(resolve_runners_path()):
+        tail = done.stdout.decode("utf-8", errors="replace").strip().splitlines()[-1:]
+        return {"ok": False, "state": "failed", "error": "没能生成模型清单" + (f"：{tail[0][:200]}" if tail else "。")}
+    with open(stamp, "w", encoding="ascii") as f:
+        f.write(version)
+    return {"ok": True, "state": "made"}
+
+
 def cmd_model(*args) -> dict:
     """Run add_model.py with args and return the JSON object it ends with. "state" says why there
     is none to run: absent or outdated."""
@@ -2728,7 +3038,16 @@ def cmd_model(*args) -> dict:
     if not script:
         return {"ok": False, "state": "outdated",
                 "error": "本机的 colab-gpu-llm-service 版本太旧，还不能添加模型。在它的目录里运行 git pull 更新。"}
-    env = {**os.environ, "PYTHONUTF8": "1"}
+    if _in_kit(script) and not os.path.isfile(resolve_runners_path()):
+        made = cmd_model_init()  # what the console does at its start: the list is known for ours from then on
+        if not made["ok"]:
+            return made
+    if _in_kit(script) and os.path.isfile(resolve_runners_path()) and not _list_made_by():
+        # An export from here would put this install's list in place of theirs.
+        return {"ok": False, "state": "foreign",
+                "error": "这份模型清单来自你自己的 colab-gpu-llm-service，但现在找不到它了，改动会覆盖掉你的清单。"
+                         f"把它放回原处再试；不要这份清单了，就删掉 {resolve_runners_path()}，重开 Colab-yoga 会生成一份新的。"}
+    env = _model_env(script)
     if not env.get("HF_TOKEN"):
         token = _setting("hfToken")
         if isinstance(token, str) and token.strip():
@@ -2761,25 +3080,24 @@ def cmd_push_runners() -> dict:
     """Put this PC's model list on the running instance, whose copy dates from the wake. The
     server reads it at every load, so nothing is restarted. "state": sent, or idle without an
     instance."""
-    import hashlib
-
     path = resolve_runners_path()
     if not os.path.isfile(path):
         return {"ok": False, "error": "本机还没有模型清单。"}
     try:
-        with open(path, "rb") as f:
-            sha = hashlib.sha256(f.read()).hexdigest()[:16]
         sessions, assignments, synced = _safe_sync_sessions(with_status=True)
         if not synced:
             return {"ok": False, "error": "现在查不到 Colab 实例。"}
         by_endpoint = {a.endpoint: a for a in assignments}
-        session = next((s for s in sessions.values() if s.endpoint in by_endpoint), None)
-        if session is None:
+        live = _live_sessions(sessions, by_endpoint)
+        if not live:
             return {"ok": True, "state": "idle"}
+        session = live[0]
         proxy = by_endpoint[session.endpoint].runtime_proxy_info
         session.token, session.url, session.token_expires_at = proxy.token, proxy.url, proxy.expires_at()
         state.store.add(session)
-        _contents(session).upload(path, "content/colab_kernel_runners.json")
+        sha = _send_runners(_contents(session), path)
+    except ValueError:
+        return {"ok": False, "error": "模型清单不完整，重新导出后再试。"}
     except AuthUnavailableError:
         return {"ok": False, "error": "现在连不上 Google 账号。"}
     except Exception as e:
@@ -2809,6 +3127,71 @@ def cmd_probe(urls: list) -> dict:
         return {"ok": True, "results": list(pool.map(get, urls))}
 
 
+def cmd_gateway() -> dict:
+    """Where Colab's own port proxy has the running instance's server, and the pass for it, good
+    for about an hour: what Colab's web page and VS Code extension reach a runtime's ports with.
+    The answer holds the pass. It is for the console, not for a log."""
+    from urllib.parse import urljoin
+
+    from colab_cli.client import RuntimeProxyInfo
+
+    try:
+        sessions, assignments, synced = _safe_sync_sessions(with_status=True)
+        if not synced:
+            return {"ok": False, "error": "现在查不到 Colab 实例。"}
+        if not assignments:
+            return {"ok": False, "error": "没有实例。先唤醒并加载模型。"}
+        live = _live_sessions(sessions, {a.endpoint for a in assignments})
+        endpoint = live[0].endpoint if live else assignments[0].endpoint
+        client = state.client
+        found = client._issue_request(
+            urljoin(client.colab_domain, "/tun/m/runtime-proxy-token"),
+            params={"endpoint": endpoint, "port": str(SERVER_PORT)}, headers={"X-Colab-Tunnel": "Google"},
+            schema=RuntimeProxyInfo)
+    except AuthUnavailableError:
+        return {"ok": False, "error": "现在连不上 Google 账号。"}
+    except Exception as e:
+        return {"ok": False, "error": _reason(e)}
+    return {"ok": True, "url": found.url, "pass": found.token, "expires_in": found.token_expires_in_seconds}
+
+
+def cmd_local_start() -> dict:
+    """The process behind this PC's address of the model (local_address.py). Its answer holds the key
+    to the console's door: for the console, not for a log."""
+    import local_address
+
+    def spawn(args: list) -> bool:
+        py = _keeper_python()
+        bundled = os.path.abspath(py).startswith(os.path.join(_install_dir(), "runtime") + os.sep)
+        return _spawn_detached([py, *(["-s"] if bundled else []), "-X", "utf8", *args], cwd=_colab_yoga_config_dir())
+
+    return local_address.start(_colab_yoga_config_dir(), _install_dir(), spawn)
+
+
+def cmd_local_stop(wait_s: float) -> dict:
+    import local_address
+    return local_address.stop(_colab_yoga_config_dir(), wait_s)
+
+
+def cmd_local_pipe() -> None:
+    import local_address
+
+    def write(line: str) -> None:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+    local_address.pipe(sys.stdin, write)
+
+
+def cmd_agents(action: str, agent: str) -> dict:
+    import agent_links
+    if action == "look":
+        return agent_links.look(_install_dir())
+    if action == "refresh":
+        return agent_links.refresh_magpie(_install_dir())
+    return agent_links.change(_install_dir(), agent, action == "add")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Colab-yoga Bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -2821,7 +3204,8 @@ def main(argv=None):
     p_code.add_argument("code", type=str)
 
     p_wake = sub.add_parser("wake")
-    p_wake.add_argument("--gpu", type=str, default="G4")
+    p_wake.add_argument("--gpu", type=str.upper, choices=GPU_TYPES, default="G4")
+    p_wake.add_argument("--expect-endpoint", help="Deploy only to this runtime; an empty value requires no assignment")
     p_wake.add_argument(
         "--server-py",
         type=str,
@@ -2846,11 +3230,19 @@ def main(argv=None):
         help="Model (its slug in the runners file) a new instance loads by itself once the server is up; "
              "ignored for an instance that was already there",
     )
-    p_wake.add_argument(
-        "--stdin-cancel",
-        action="store_true",
-        help="With --grab: stop on a line saying cancel on stdin, or when stdin closes",
-    )
+
+    for name, what in (("grab_start", "Keep asking for a GPU in the background"),
+                       ("wake_start", "Wake or redeploy once in the background"),
+                       ("grab_run", "Run the background worker")):
+        p_grab = sub.add_parser(name, help=what)
+        p_grab.add_argument("--gpu", type=str.upper, choices=GPU_TYPES, default="G4")
+        p_grab.add_argument("--load", metavar="SLUG", default="", help="As wake's")
+        if name != "grab_start":
+            p_grab.add_argument("--expect-endpoint", required=name == "wake_start", help="As wake's")
+        if name == "grab_run":
+            p_grab.add_argument("--id", required=True)
+    sub.add_parser("grab_stop", help="Have it stop; a machine that comes at the last moment goes back")
+    sub.add_parser("grab_status")
 
     sub.add_parser("stop_all")
     sub.add_parser("discover_url")
@@ -2862,12 +3254,17 @@ def main(argv=None):
     p_relay.add_argument("result_file", type=str)
     p_probe = sub.add_parser("probe")
     p_probe.add_argument("urls", nargs="+", type=str)
+    sub.add_parser("mcp_stop")
+    p_folder = sub.add_parser("mcp_folder", help="Set the folder the local MCP works in")
+    p_folder.add_argument("folder", nargs="?")
+    p_folder.add_argument("--hex", help="The folder as the hex of its UTF-8, for a caller that starts this through a shell")
     sub.add_parser("model_inspect", help="What a Hugging Face link offers and what fits the GPU").add_argument("link")
     p_add = sub.add_parser("model_add", help="Register a model from a Hugging Face link and export the model list")
     p_add.add_argument("link")
     p_add.add_argument("--choice", default="", help="A choice id from model_inspect; default: the recommended one")
     sub.add_parser("model_remove", help="Take a model off the list").add_argument("slug")
     sub.add_parser("model_restore", help="Put back a removed one that came with colab-gpu-llm-service").add_argument("slug")
+    sub.add_parser("model_init", help="Make the model list from the copy of colab-gpu-llm-service an install carries, if it has none")
     sub.add_parser("model_list", help="The removed models that model_restore can put back")
     p_keep = sub.add_parser("keep", help="How long the machine is kept: until idle, until a time, or until released")
     p_keep.add_argument("mode", choices=["idle", "until", "hold"])
@@ -2879,9 +3276,20 @@ def main(argv=None):
     p_credits.add_argument("--lot", action="append", required=True, metavar="YYYY-MM-DD=CU",
                            help="One arrival; repeat for every one since the oldest named")
     sub.add_parser("keeper_guard", help="Start the keeper if it died (the scheduled task's job)")
+    sub.add_parser("gateway", help="The running instance's server through Colab's port proxy (for the console; prints a secret)")
+    sub.add_parser("local_start", help="Have this PC's address of the model answer (for the console; prints a secret)")
+    sub.add_parser("local_stop", help="End the process behind that address").add_argument("--wait", type=float, default=0)
+    sub.add_parser("local_pipe", help="Requests to that process, a line each, for a console behind a proxy")
+    p_agents = sub.add_parser("agents", help="What the agents on this PC have of Colab-yoga, and adding or removing it")
+    p_agents.add_argument("action", choices=("look", "add", "remove", "refresh"))
+    p_agents.add_argument("agent", nargs="?", choices=("magpie", "claude", "codex"))
     sub.add_parser("push_runners", help="Send this PC's model list to the running instance")
 
     args = parser.parse_args(argv)
+    if args.cmd == "agents" and args.action in ("add", "remove") and not args.agent:
+        parser.error("agents add and remove need an agent")
+    if args.cmd == "mcp_folder" and not (args.folder or args.hex):
+        parser.error("mcp_folder needs a folder")
     if args.cmd == "auth_status":
         cmd_auth_status()
     elif args.cmd == "auth_url":
@@ -2894,10 +3302,25 @@ def main(argv=None):
         # Only wake reports failure through its exit code; the JSON commands always exit 0
         # and carry ok/error in their output, which is what the console parses.
         kw = {"server_py_path": args.server_py, "app_py_path": args.app_py, "load": args.load.strip()}
+        if args.expect_endpoint is not None:
+            kw["expect_endpoint"] = args.expect_endpoint
+        if grab_status()["alive"]:
+            print("WAKE_ERROR: 正在后台抢机器或部署，请先等它结束。", flush=True)
+            return 1
         if args.grab:
-            kw["grab"] = _cancel_from_stdin() if args.stdin_cancel else threading.Event()
+            kw["grab"] = threading.Event()
             sys.stdout = _Unheard(sys.stdout, kw["grab"])
         return 0 if cmd_wake(args.gpu, **kw) else 1
+    elif args.cmd == "grab_start":
+        print(json.dumps(cmd_grab_start(args.gpu, args.load.strip()), ensure_ascii=False), flush=True)
+    elif args.cmd == "wake_start":
+        print(json.dumps(cmd_grab_start(args.gpu, args.load.strip(), expect_endpoint=args.expect_endpoint), ensure_ascii=False), flush=True)
+    elif args.cmd == "grab_run":
+        return cmd_grab_run(args.gpu, args.id, args.load.strip(), expect_endpoint=args.expect_endpoint)
+    elif args.cmd == "grab_stop":
+        print(json.dumps(cmd_grab_stop(), ensure_ascii=False), flush=True)
+    elif args.cmd == "grab_status":
+        print(json.dumps(grab_status(), ensure_ascii=False), flush=True)
     elif args.cmd == "stop_all":
         cmd_stop_all()
     elif args.cmd == "discover_url":
@@ -2912,6 +3335,10 @@ def main(argv=None):
         print(json.dumps(cmd_probe(args.urls), ensure_ascii=False), flush=True)
     elif args.cmd == "mcp_start":
         print(json.dumps(cmd_mcp_start(), ensure_ascii=False), flush=True)
+    elif args.cmd == "mcp_stop":
+        print(json.dumps(cmd_mcp_stop(), ensure_ascii=False), flush=True)
+    elif args.cmd == "mcp_folder":
+        print(json.dumps(cmd_mcp_folder(bytes.fromhex(args.hex).decode("utf-8") if args.hex else args.folder), ensure_ascii=False), flush=True)
     elif args.cmd == "model_inspect":
         print(json.dumps(cmd_model("inspect", "--", args.link), ensure_ascii=False), flush=True)
     elif args.cmd == "model_add":
@@ -2920,6 +3347,8 @@ def main(argv=None):
         print(json.dumps(cmd_model("remove", "--", args.slug), ensure_ascii=False), flush=True)
     elif args.cmd == "model_restore":
         print(json.dumps(cmd_model("restore", "--", args.slug), ensure_ascii=False), flush=True)
+    elif args.cmd == "model_init":
+        print(json.dumps(cmd_model_init(), ensure_ascii=False), flush=True)
     elif args.cmd == "model_list":
         print(json.dumps(cmd_model("list"), ensure_ascii=False), flush=True)
     elif args.cmd == "keep":
@@ -2928,6 +3357,16 @@ def main(argv=None):
         print(json.dumps(cmd_credits(args.lot), ensure_ascii=False), flush=True)
     elif args.cmd == "keeper_guard":
         print(json.dumps({"ok": True, "keeper": ensure_keeper()}), flush=True)
+    elif args.cmd == "gateway":
+        print(json.dumps(cmd_gateway(), ensure_ascii=False), flush=True)
+    elif args.cmd == "local_start":
+        print(json.dumps(cmd_local_start(), ensure_ascii=False), flush=True)
+    elif args.cmd == "local_stop":
+        print(json.dumps(cmd_local_stop(args.wait)), flush=True)
+    elif args.cmd == "local_pipe":
+        cmd_local_pipe()
+    elif args.cmd == "agents":
+        print(json.dumps(cmd_agents(args.action, args.agent), ensure_ascii=False), flush=True)
     elif args.cmd == "push_runners":
         print(json.dumps(cmd_push_runners(), ensure_ascii=False), flush=True)
 

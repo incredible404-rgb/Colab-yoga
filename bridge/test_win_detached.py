@@ -91,7 +91,7 @@ class OutlivesTheJobTests(unittest.TestCase):
         # Only these names leave the process: a user's environment holds keys, and a failing
         # assertion prints what it was given.
         code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import win_detached as w; "
-                "env = {k.upper(): v for k, v in w._merged_environment({'cy_mark': '1'}).items()}; "
+                "env = {k.upper(): v for k, v in w.merged_environment({'cy_mark': '1'}).items()}; "
                 "print(json.dumps({k: env.get(k) for k in "
                 "('PATH', 'CY_MARK', 'USERPROFILE', 'SYSTEMDRIVE', 'PROGRAMDATA')}))")
         r = subprocess.run([sys.executable, "-c", code, str(HERE)], env=short, capture_output=True, text=True,

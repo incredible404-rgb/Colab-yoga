@@ -6,6 +6,8 @@ adapting them to colab_yoga_bridge, plus tests for URL parsing and runner select
 """
 from __future__ import annotations
 
+import atexit
+import shutil
 import contextlib
 import io
 import json
@@ -36,6 +38,7 @@ import keep_policy
 
 # Nothing here may write to the real %LOCALAPPDATA%\Colab-yoga: a test that cares patches its own.
 _SANDBOX = tempfile.mkdtemp(prefix="colab-yoga-test-")
+atexit.register(shutil.rmtree, _SANDBOX, ignore_errors=True)
 cb._colab_yoga_config_dir = lambda: _SANDBOX
 from test_auth_failures import MemoryTokenStore, isolate_token_store
 
@@ -43,6 +46,7 @@ from test_auth_failures import MemoryTokenStore, isolate_token_store
 isolate_token_store()
 # No test may touch the real %LOCALAPPDATA%\Colab-yoga\ledger.json; tests that read it patch their own.
 _LEDGER_SANDBOX = Path(tempfile.mkdtemp()) / "ledger.json"
+atexit.register(shutil.rmtree, _LEDGER_SANDBOX.parent, ignore_errors=True)
 cb.ledger_state_path = lambda: str(_LEDGER_SANDBOX)
 
 
@@ -100,6 +104,7 @@ class WakeReuseTests(unittest.TestCase):
         # Wake stores the control token and starts a keeper: keep both off the real config
         # dir and the real process table.
         self.cfg = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.cfg, ignore_errors=True)
         self.spawned = 0
         patch(cb, "_colab_yoga_config_dir", lambda: str(self.cfg))
 
@@ -165,6 +170,62 @@ class WakeReuseTests(unittest.TestCase):
         self.assertEqual(self.calls["allocate"], 0)
         self.assertEqual(self.calls["unassign"], [])
         self.assertIn("WAKE_ERROR", out)
+
+    def test_discovery_during_an_outage_does_not_report_a_stopped_machine(self) -> None:
+        self.sync_ok = False
+        with self._redirect:
+            cb.cmd_discover_url()
+        answer = json.loads(self._out.getvalue())
+        self.assertFalse(answer["ok"])
+        self.assertNotIn("active_assignments", answer)
+
+    def test_refused_gpu_change_keeps_the_first_machine_and_never_bills_a_second(self) -> None:
+        self.sessions = {"easycolab": self._sess("easycolab", "vm1", acc="A100")}
+        self.assignments = [self._assign("vm1", acc="A100")]
+        keep_policy.save(cb.keep_path(), {"machines": {"vm1": keep_policy.choice("idle", 0)}, "next": None})
+        def refused(endpoint):
+            self.calls["unassign"].append(endpoint)
+            raise OSError("offline")
+        cb.state.client.unassign = refused
+        self.assertIn("WAKE_ERROR", self._wake())
+        self.assertEqual((self.calls["unassign"], self.calls["pruned"], self.calls["allocate"]), (["vm1"], [], 0))
+
+    def test_console_deploy_never_follows_a_changed_assignment(self) -> None:
+        for expected, actual, cloud, local in (
+                ("vm1", "", "", ""), ("vm1", "vm2", "G4", "G4"), ("", "vm2", "G4", "G4"),
+                ("vm1", "vm1", "G4", "A100"), ("vm1", "vm1", "A100", "G4"), ("vm1", "vm1", "L4", "")):
+            with self.subTest(expected=expected, actual=actual, cloud=cloud, local=local):
+                self.assignments = [self._assign(actual, cloud)] if actual else []
+                self.sessions = {"easycolab": self._sess("easycolab", actual, local)} if local else {}
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(cb.main(["wake", "--gpu", "G4", "--expect-endpoint=" + expected]), 1)
+                self.assertIn("WAKE_ERROR", out.getvalue())
+                self.assertEqual((self.calls["allocate"], self.calls["unassign"], self.calls["upload"]), (0, [], 0))
+
+    def test_console_can_repair_the_exact_machine_even_after_losing_the_local_record(self) -> None:
+        self.assignments = [self._assign("vm1")]
+        for saved in (True, False):
+            with self.subTest(saved=saved), self._redirect:
+                self.sessions = {"easycolab": self._sess("easycolab", "vm1")} if saved else {}
+                self.calls["upload"] = 0
+                cb.cmd_wake("G4", expect_endpoint="vm1")
+                self.assertEqual((self.calls["upload"], self.calls["allocate"], self.calls["unassign"]), (1, 0, []))
+
+    def test_second_wake_during_assignment_cannot_start_another_machine(self) -> None:
+        sync = cb.state.sync_sessions
+        results = []
+
+        def overlapping():
+            cb.state.sync_sessions = sync
+            results.append(cb.cmd_wake("G4"))
+            return sync()
+
+        cb.state.sync_sessions = overlapping
+        out = self._wake()
+        self.assertEqual(results, [False])
+        self.assertEqual(self.calls["allocate"], 1, out)
+        self.assertIn("正在唤醒或释放", out)
 
     def test_reclaimed_vm_gets_fresh_allocation_without_release(self) -> None:
         self.sessions = {"easycolab": self._sess("easycolab", "gone")}
@@ -335,7 +396,7 @@ class WakeReuseTests(unittest.TestCase):
             self.cb.cmd_wake("G4", server_py_path=server_py)
 
         out = out_buf.getvalue()
-        self.assertIn("WAKE_URL: https://yoga-test.gradio.live", out)
+        self.assertIn("WAKE_URL:https://yoga-test.gradio.live", out)
         # Verify server upload
         self.assertTrue(any(r == "content/colab_yoga_server.py" for _, r in uploaded))
         # Verify runners upload
@@ -373,6 +434,19 @@ class KeeperTests(unittest.TestCase):
             self.assertFalse(self.cb.keeper_status()["alive"])
         finally:
             self.cb.keeper_state_path = orig
+
+
+class AddressTests(unittest.TestCase):
+    def test_a_server_behind_colabs_proxy_and_one_with_a_tunnel(self) -> None:
+        sess = types.SimpleNamespace(url="https://8080-gpu-g4-s-asso1c0-3i88-b.asia-southeast1.prod.r.colab.dev")
+        self.assertEqual(cb._address(sess, "https://runtime.colab"),
+                         "https://7860-gpu-g4-s-asso1c0-3i88-b.asia-southeast1.prod.r.colab.dev")
+        self.assertEqual(cb._address(sess, "https://x.gradio.live"), "https://x.gradio.live")
+        self.assertIsNone(cb._address(sess, None))
+
+    def test_the_server_says_what_the_bridge_reads(self) -> None:
+        source = Path(cb.__file__).resolve().parent.parent / "server" / "colab_yoga_server.py"
+        self.assertIn(f'RUNTIME_ADDRESS = "{cb.RUNTIME_ADDRESS}"', source.read_text(encoding="utf-8"))
 
 
 class UrlParsingTests(unittest.TestCase):
@@ -807,10 +881,10 @@ class LocalMcpTests(unittest.TestCase):
             if threading.current_thread() is not threading.main_thread():
                 real_sleep(sec)
                 return
+            if self.settle_checks:  # before the clock moves: a check reads the time it was started at
+                self._join_checks()
             self.now += sec
             self.on_sleep(self.now)
-            if self.settle_checks:
-                self._join_checks()
 
         def sync(with_status=False):
             assigns = [types.SimpleNamespace(endpoint="vm1", runtime_proxy_info=types.SimpleNamespace(
@@ -838,6 +912,7 @@ class LocalMcpTests(unittest.TestCase):
         self._patch(cb, "local_mcp_script_path", lambda: self.script)
         self.tunnel = True
         self._patch(cb, "local_mcp_tunnel_configured", lambda: self.tunnel)
+        self._patch(cb, "_mcp_off_mark", lambda: os.path.join(self.id(), "nowhere"))
         self._patch(cb.time, "time", lambda: self.now)
         self._patch(cb.time, "sleep", sleep)
 

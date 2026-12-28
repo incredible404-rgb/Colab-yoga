@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]  # macOS: tools/mac.py, on the maintainer's Mac
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -34,7 +34,6 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/colab-yoga-ci/AppData/Local/Colab-yoga/cache
-            ${{ runner.temp }}/colab-yoga-ci/Library/Application Support/Colab-yoga/cache
           key: colab-yoga-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/install.py') }}
           restore-keys: |
             colab-yoga-runtime-${{ runner.os }}-${{ runner.arch }}-

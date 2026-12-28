@@ -11,6 +11,7 @@ Builds the release package: a zip that runs from wherever it is unpacked, no ins
       site-packages/      the bridge's pinned packages (bridge/requirements.txt)
       bridge/colab_yoga_bridge.py
       server/colab_yoga_server.py, vm_boot.py
+      plugins/magpie-colab-yoga/   native Magpie dynamic provider plugin (zero dependencies)
       skills/colab-yoga/    the agent skill (SKILL.md, references/api.md), ready to copy
       README.txt, LICENSE, NOTICE
 
@@ -74,84 +75,99 @@ SECRET_RES = (
 PEM_RE = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----\s*[A-Za-z0-9+/=\s]{80,}")
 
 README = """\
-Colab-yoga {version} (Windows x64, no installer)
+Colab-yoga {version} · nsh 试水版（Windows x64，免安装）
 
-Run Colab-yoga.exe. Everything it needs is in this folder: the exe with nsh\\ and
-dxcompiler.dll, runtime\\ (Python), site-packages\\, bridge\\ and server\\. Move or copy the
-whole folder anywhere; do not move the exe out of it.
+运行 Colab-yoga.exe 就能用，需要的东西都在这个文件夹里。整个文件夹可以搬走，但不要把
+Colab-yoga.exe 单独拿出来。
 
-- Settings and state are kept in %LOCALAPPDATA%\\Colab-yoga (not in this folder).
-- First time: the window opens on a sign-in page; sign in with your Google account there.
-- To start models, run `python -X utf8 scripts/colab_kernel.py --all` in
-  colab-gpu-llm-service: it writes colab_kernel_runners.json (with your API keys) to
-  %LOCALAPPDATA%\\Colab-yoga automatically, so this folder works from anywhere without copying
-  files by hand (a file next to Colab-yoga.exe overrides it). This package ships without it.
-- For an AI agent (Claude Code, Codex, ...): copy skills\\colab-yoga\\ (the whole folder) into
-  the agent's skills directory, e.g. ~/.claude/skills/ or ~/.agents/skills/. It tells the
-  agent how to bind, wake, check and release, and references\\api.md has the server API.
-- Delete the folder to uninstall; delete %LOCALAPPDATA%\\Colab-yoga to forget settings.
+1. 按窗口提示登录 Google 账号。
+2. 点「唤醒 G4」租一台机器。分到机器就开始计费，释放才停止。
+3. 在左栏选一个模型，点「加载」，好了以后点「打开网页对话」。
+4. 用完点「释放」。它会停掉这个账号下所有的 Colab 机器，包括浏览器里开的笔记本。
 
-Colab-yoga {version}（Windows x64，免安装）
+想让 Claude Code、Codex 等 agent 使用这个模型，点仪表盘上的「接入…」。只用命令行的 agent，
+可以把 skills\\colab-yoga 整个文件夹复制到它的技能目录，比如 ~/.claude/skills/。
 
-运行 Colab-yoga.exe 即可，所需的 Python 运行时、依赖、bridge 和 server 都在这个文件夹里。
-整个文件夹可以放到任何位置，但不要把 exe 单独拿出去。
+更新：释放机器，从托盘退出旧版，再用新包覆盖这个文件夹，设置会保留。
+卸载：先释放机器，从托盘退出，再删掉这个文件夹。想连设置一起清掉，再删
+%LOCALAPPDATA%\\Colab-yoga
 
-- 设置和状态保存在 %LOCALAPPDATA%\\Colab-yoga，不在这个文件夹里。
-- 第一次使用：窗口打开就是登录页，在那里用 Google 账号登录。
-- 要启动模型，在 colab-gpu-llm-service 中运行 `python -X utf8 scripts/colab_kernel.py --all`：
-  它会自动把 colab_kernel_runners.json（含你的 API 密钥）写入 %LOCALAPPDATA%\\Colab-yoga，
-  免安装包放在任意位置都能直接读取，无需手动拷文件（放在 Colab-yoga.exe 旁的同名文件优先）。
-  本包不带这个文件。
-- 给 AI agent（Claude Code、Codex 等）用：把 skills\\colab-yoga\\ 整个文件夹复制到 agent 的
-  技能目录（如 ~/.claude/skills/ 或 ~/.agents/skills/）。技能讲清绑定、唤醒、查看、释放怎么做，
-  references\\api.md 是服务端接口说明。
-- 卸载：删除这个文件夹；想连设置一起清掉，再删 %LOCALAPPDATA%\\Colab-yoga。
+----------------------------------------------------------------------
 
-Source and docs / 源码与文档: https://github.com/incredible404-rgb/Colab-yoga
-License / 许可: Apache License 2.0 (LICENSE, NOTICE)
+Colab-yoga {version} · nsh trial (Windows x64, no installer)
+
+Run Colab-yoga.exe; everything it needs is in this folder. You can move the whole folder, but do
+not take Colab-yoga.exe out of it. The interface is in Chinese.
+
+1. Sign in with your Google account.
+2. Click 唤醒 G4 to rent a machine. Billing starts when you get it and ends when you release it.
+3. Pick a model on the left and click 加载 (load). When it is ready, 打开网页对话 opens the chat.
+4. When you are done, click 释放 (release). This stops every Colab machine on the account,
+   including notebooks open in your browser.
+
+To use the model from Claude Code, Codex or another agent, click 接入… on the dashboard. An
+agent that works from the command line only can use skills\\colab-yoga: copy the whole
+folder into its skills directory, such as ~/.claude/skills/.
+
+Update: release the machine, quit the old version from the system tray, and unpack the new zip over
+this folder. Your settings are kept.
+Uninstall: release the machine, quit from the system tray and delete this folder. To remove the settings too, delete
+%LOCALAPPDATA%\\Colab-yoga
+
+使用说明 / Guide: https://github.com/incredible404-rgb/Colab-yoga
+许可 / License: Apache License 2.0 (LICENSE, NOTICE)
 """
 
 README_MACOS = """\
-Colab-yoga {version} (macOS Apple Silicon arm64, no installer)
+Colab-yoga {version} · nsh 试水版（macOS Apple 芯片，免安装）
 
-Open Colab-yoga.app. Everything it needs is in this folder: Colab-yoga.app, runtime/ (Python),
-site-packages/, bridge/ and server/. Move or copy the whole folder anywhere; do not move
-Colab-yoga.app out of this folder on its own.
+打开 Colab-yoga.app 就能用，需要的东西都在这个文件夹里。整个文件夹可以搬走，但不要把
+Colab-yoga.app 单独拿出来。
 
-- If macOS Gatekeeper blocks a browser-downloaded zip ("unidentified developer"), run:
+如果系统拦着不让打开，在终端里对解压出来的文件夹执行一次：
+
     xattr -cr Colab-yoga
-  on this unpacked folder, then open Colab-yoga.app again.
-- Settings and state are kept in ~/Library/Application Support/Colab-yoga (not in this folder).
-- First time: the window opens on a sign-in page; sign in with your Google account there.
-- To start models, run `python3 -X utf8 scripts/colab_kernel.py --all` in
-  colab-gpu-llm-service: it writes colab_kernel_runners.json (with your API keys) to
-  ~/Library/Application Support/Colab-yoga automatically, so this folder works from anywhere
-  without copying files by hand (a file next to Colab-yoga.app overrides it). This package ships
-  without it.
-- For an AI agent (Claude Code, Codex, ...): copy skills/colab-yoga/ (the whole folder) into
-  the agent's skills directory, e.g. ~/.claude/skills/ or ~/.agents/skills/.
-- Delete the folder to uninstall; delete ~/Library/Application Support/Colab-yoga to forget settings.
 
-Colab-yoga {version}（macOS Apple Silicon arm64，免安装）
+1. 按窗口提示登录 Google 账号。
+2. 点「唤醒 G4」租一台机器。分到机器就开始计费，释放才停止。
+3. 在左栏选一个模型，点「加载」，好了以后点「打开网页对话」。
+4. 用完点「释放」。它会停掉这个账号下所有的 Colab 机器，包括浏览器里开的笔记本。
 
-双击打开 Colab-yoga.app 即可，所需的 Python 运行时、依赖、bridge 和 server 都在这个文件夹里。
-整个文件夹可以放到任何位置，但不要把 Colab-yoga.app 单独拖出这个文件夹。
+想让 Claude Code、Codex 等 agent 使用这个模型，点仪表盘上的「接入…」。只用命令行的 agent，
+可以把 skills/colab-yoga 整个文件夹复制到它的技能目录，比如 ~/.claude/skills/。
 
-- 若从浏览器下载后首次打开被 macOS Gatekeeper 拦截，在终端对解压出的文件夹执行一次：
+更新：释放机器，从菜单栏退出旧版，再用新包覆盖这个文件夹，设置会保留。
+卸载：先释放机器，从菜单栏退出，再删掉这个文件夹。想连设置一起清掉，再删
+~/Library/Application Support/Colab-yoga
+
+----------------------------------------------------------------------
+
+Colab-yoga {version} · nsh trial (macOS Apple silicon, no installer)
+
+Open Colab-yoga.app; everything it needs is in this folder. You can move the whole folder, but do
+not take Colab-yoga.app out of it. The interface is in Chinese.
+
+If macOS refuses to open it, run this once in a terminal on the unpacked folder:
+
     xattr -cr Colab-yoga
-  再双击打开 Colab-yoga.app 即可。
-- 设置和状态保存在 ~/Library/Application Support/Colab-yoga，不在这个文件夹里。
-- 第一次使用：窗口打开就是登录页，在那里用 Google 账号登录。
-- 要启动模型，在 colab-gpu-llm-service 中运行 `python3 -X utf8 scripts/colab_kernel.py --all`：
-  它会自动把 colab_kernel_runners.json（含你的 API 密钥）写入 ~/Library/Application Support/Colab-yoga，
-  免安装包放在任意位置都能直接读取，无需手动拷文件（放在 Colab-yoga.app 旁的同名文件优先）。
-  本包不带这个文件。
-- 给 AI agent（Claude Code、Codex 等）用：把 skills/colab-yoga/ 整个文件夹复制到 agent 的
-  技能目录（如 ~/.claude/skills/ 或 ~/.agents/skills/）。
-- 卸载：删除这个文件夹；想连设置一起清掉，再删 ~/Library/Application Support/Colab-yoga。
 
-Source and docs / 源码与文档: https://github.com/incredible404-rgb/Colab-yoga
-License / 许可: Apache License 2.0 (LICENSE, NOTICE)
+1. Sign in with your Google account.
+2. Click 唤醒 G4 to rent a machine. Billing starts when you get it and ends when you release it.
+3. Pick a model on the left and click 加载 (load). When it is ready, 打开网页对话 opens the chat.
+4. When you are done, click 释放 (release). This stops every Colab machine on the account,
+   including notebooks open in your browser.
+
+To use the model from Claude Code, Codex or another agent, click 接入… on the dashboard. An
+agent that works from the command line only can use skills/colab-yoga: copy the whole
+folder into its skills directory, such as ~/.claude/skills/.
+
+Update: release the machine, quit the old version from the menu bar, and unpack the new zip over
+this folder. Your settings are kept.
+Uninstall: release the machine, quit from the menu bar and delete this folder. To remove the settings too, delete
+~/Library/Application Support/Colab-yoga
+
+使用说明 / Guide: https://github.com/incredible404-rgb/Colab-yoga
+许可 / License: Apache License 2.0 (LICENSE, NOTICE)
 """
 
 

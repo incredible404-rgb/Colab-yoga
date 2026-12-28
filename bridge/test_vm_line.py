@@ -313,7 +313,7 @@ class DeployTokenTests(test_keep.Case):
         seen = []
         with mock.patch.object(cb, "cmd_wake", lambda gpu, **kw: (seen.append((gpu, kw)), True)[1]):
             self.assertEqual(cb.main(["wake", "--gpu", "G4", "--load", "atlas-32b"]), 0)
-            self.assertEqual(cb.main(["wake", "--gpu", "G4", "--grab", "--stdin-cancel", "--load", "atlas-32b"]), 0)
+            self.assertEqual(cb.main(["wake", "--gpu", "G4", "--grab", "--load", "atlas-32b"]), 0)
         self.assertEqual(seen[0][0], "G4")
         self.assertEqual(seen[0][1]["load"], "atlas-32b")
         self.assertNotIn("grab", seen[0][1])

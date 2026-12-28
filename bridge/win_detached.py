@@ -174,7 +174,7 @@ def _user_environment() -> dict[str, str]:
         k.CloseHandle(token)
 
 
-def _merged_environment(extra: dict[str, str]) -> dict[str, str]:
+def merged_environment(extra: dict[str, str]) -> dict[str, str]:
     """The user's environment with this process's own variables over it, names matched as Windows
     does, regardless of case."""
     env = {name.upper(): (name, value) for name, value in _user_environment().items()}
@@ -213,7 +213,7 @@ def _create_with_parent(k, parent: int, cmd: list[str], cwd: str, env: dict[str,
 def spawn(cmd: list[str], cwd: str, extra_env: dict[str, str] | None = None) -> bool:
     """Start cmd detached and outside this process's job. False when Windows allows neither way:
     a process left in the job would look started and end with it."""
-    env = _merged_environment(extra_env or {})
+    env = merged_environment(extra_env or {})
     try:
         subprocess.Popen(cmd, cwd=cwd, env=env, creationflags=DETACHED | CREATE_BREAKAWAY_FROM_JOB,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

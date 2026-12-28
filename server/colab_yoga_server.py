@@ -3,11 +3,12 @@
 Derived from EasyColab's app.py (wy51ai, Apache 2.0), reduced to what the Colab-yoga
 console needs: an HTTP API (see skills/colab-yoga/references/api.md), live telemetry, the colab_kernel
 runner boot, an idle watchdog that releases the runtime, and the detached MCP forwarder.
-Conversations never pass through here; web, Magpie and MCP reach llama-server directly.
+Over Tailscale a conversation reaches llama-server directly. Through the console's local address
+it passes here, under /llm/, unread and unlogged: one port and one token for everything.
 """
+import asyncio
 import ctypes
 import gzip
-import inspect
 import hashlib
 import json
 import os
@@ -29,14 +30,17 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.5.1"
 SERVER_PORT = 7860
+TOKEN_HEADER = "x-colab-yoga-token"
+SERVER_MARK = "X-Colab-Yoga"  # on every answer: tells it from one of the proxy in between
 RUNNERS_FILE = "/content/colab_kernel_runners.json"
 APP_LOG = "/var/colab/app.log"
 URL_MARKER = "COLAB_YOGA_URL="
+RUNTIME_ADDRESS = "https://runtime.colab"  # stands for this runtime in that line: colab_yoga_bridge.py, _address
 
 BOOT_TIME = time.time()
 LAST_ACTIVE_TIME = time.time()
@@ -1305,6 +1309,7 @@ def get_mcp_bridge_status() -> Dict[str, Any]:
 # Model boot: the colab_kernel runner script (download, template patch, llama-server :8081)
 # ==============================================================================
 TASK_STATE: Dict[str, Any] = {
+    "model_id": "",
     "is_downloading": False,
     "is_loading_vram": False,
     "progress": 0.0,
@@ -1538,23 +1543,29 @@ def _read_runners() -> Dict[str, Any]:
 
 
 def _loaded(name: str, probe: Probe) -> Tuple[bool, str]:
-    msg = f"{name} 已装载至显存并开启 Tailscale Service ({probe.mode_label})！"
+    msg = f"{name} 已装载至显存，模型服务已就绪 ({probe.mode_label})。"
     TASK_STATE.update(progress=1.0, message=msg)
     return True, msg
 
 
-def _run_kernel_llm_boot(target_id: str, hf_token: str = "") -> Tuple[bool, str]:
+def _run_kernel_llm_boot(target_id: str, hf_token: str = "", *, runners: Optional[dict] = None) -> Tuple[bool, str]:
     """Run the one-click boot script exported by colab_kernel.py: parallel download, chat
     template patch, llama-server :8081, the Tailscale Service and the local MCP forwarder.
 
     Done as soon as the script says so and :8081 serves; it may go on finishing after that."""
-    if not os.path.exists(RUNNERS_FILE):
-        return False, f"未找到 {RUNNERS_FILE}，请重新唤醒实例以同步脚本。"
-    runners = _read_runners()
-    if target_id not in runners:
+    if runners is None:
+        try:
+            runners = _read_runners()
+        except FileNotFoundError:
+            return False, f"未找到 {RUNNERS_FILE}，请同步模型清单。"
+        except (OSError, ValueError):
+            return False, "无法读取云端模型清单，请重新同步后再加载。"
+    if not isinstance(runners, dict) or target_id not in runners:
         return False, f"colab_kernel_runners.json 中未包含 {target_id}"
 
     info = runners[target_id]
+    if not isinstance(info, dict) or not all(isinstance(info.get(k), str) and info[k].strip() for k in ("root_dir", "code")):
+        return False, "模型清单缺少目录或启动脚本，请重新导出后再加载。"
     name = model_display_name(target_id)
     was_cancelled = False, f"{name} 装载已取消。"
     probe = _probe_kernel_llama_8081()
@@ -1648,30 +1659,48 @@ class LoadStart(Enum):
     """What came of asking for a load."""
 
     STARTED = "started"
+    SAME = "same"  # a retry of the same load
+    CHANGED = "changed"  # a different model list than the one the caller used
     BUSY = "busy"  # another load runs, and goes on
     STOPPING = "stopping"  # an unload is not through, or the load it cancelled has not ended
 
 
 def _end_load() -> None:
     with _RUNNER_LOCK:
-        TASK_STATE.update(is_downloading=False, is_loading_vram=False)
+        TASK_STATE.update(model_id="", is_downloading=False, is_loading_vram=False)
         _RUNNER["cancelled"] = False  # a cancel is for the load that runs, never for the next one
         _LOAD_LOCK.release()
 
 
-def begin_model_load(target_id: str, hf_token: str) -> LoadStart:
+def begin_model_load(target_id: str, hf_token: str, expected_sha: str = "") -> LoadStart:
     """Start loading in a thread, once an unload under way is through."""
     if not _CONTROL_LOCK.acquire(timeout=CONTROL_WAIT_S):
         return LoadStart.STOPPING
     try:
+        runners = None
+        if expected_sha:
+            # Use exactly the bytes we checked. Another PC may update this file before
+            # the worker starts, including with a different script under the same slug.
+            try:
+                with open(RUNNERS_FILE, "rb") as f:
+                    data = f.read()
+                if hashlib.sha256(data).hexdigest()[:16] != expected_sha:
+                    return LoadStart.CHANGED
+                runners = json.loads(data)
+                if not isinstance(runners, dict) or target_id not in runners:
+                    return LoadStart.CHANGED
+            except (OSError, ValueError):
+                return LoadStart.CHANGED
         with _RUNNER_LOCK:  # a load ends under it: the one that holds the lock is the one asked about
             if not _LOAD_LOCK.acquire(blocking=False):
-                return LoadStart.STOPPING if _RUNNER["cancelled"] else LoadStart.BUSY
-        TASK_STATE.update(is_downloading=True, is_loading_vram=True, progress=0.0, message="准备装载模型...")
+                if _RUNNER["cancelled"]:
+                    return LoadStart.STOPPING
+                return LoadStart.SAME if TASK_STATE["model_id"] == target_id else LoadStart.BUSY
+            TASK_STATE.update(model_id=target_id, is_downloading=True, is_loading_vram=True, progress=0.0, message="准备装载模型...")
 
         def worker():
             try:
-                ok, msg = _run_kernel_llm_boot(target_id, hf_token)
+                ok, msg = _run_kernel_llm_boot(target_id, hf_token, runners=runners)
                 TASK_STATE["message"] = msg
                 print(("✅ " if ok else "❌ ") + msg, flush=True)
             finally:
@@ -1820,6 +1849,7 @@ def _watchdog_tick(tick: int) -> bool:
 # ==============================================================================
 class LoadModelRequest(BaseModel):
     model_id: str = ""
+    runners_sha: str = ""
     context_length: Optional[int] = None
     hf_token: str = ""
 
@@ -1847,6 +1877,7 @@ def get_status() -> Dict[str, Any]:
     _PROBE_CELL.refresh_soon(_apply_kernel_8081_probe)  # a :8081 that hangs must not hang the status
     hw = get_hardware_snapshot()
     uptime = _runtime_uptime_seconds()
+    task = TASK_STATE.copy()
     return {
         "server_version": SERVER_VERSION,
         "runners_sha": runners_sha(),
@@ -1863,10 +1894,11 @@ def get_status() -> Dict[str, Any]:
         "idle_timeout_minutes": IDLE_TIMEOUT_MINUTES,
         "idle_remaining_seconds": idle_remaining_seconds(),
         "loaded_model_ids": list(LOADED_MODEL_IDS),
-        "is_downloading": TASK_STATE["is_downloading"],
-        "is_loading_vram": TASK_STATE["is_loading_vram"],
-        "task_progress": TASK_STATE["progress"],
-        "task_message": TASK_STATE["message"],
+        **({"loading_model_id": task["model_id"]} if task["model_id"] else {}),
+        "is_downloading": task["is_downloading"],
+        "is_loading_vram": task["is_loading_vram"],
+        "task_progress": task["progress"],
+        "task_message": task["message"],
         "console_lines": get_console_lines(),
         "context_length": CONTEXT_LENGTH,
         "llm_server": get_llm_8081_status(),
@@ -1874,18 +1906,94 @@ def get_status() -> Dict[str, Any]:
     }
 
 
+# ==============================================================================
+# The way to the model for a PC without Tailscale: /llm/<path> is <path> of llama-server
+# ==============================================================================
+# Said about the connection, not the request (RFC 9110, 7.6.1), or about who asks: the token is this
+# server's, and llama-server refuses a page's Origin it was not started with.
+_NOT_PASSED_ON = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
+                  "transfer-encoding", "upgrade", "host", "authorization", "x-api-key", "api-key", "cookie", "set-cookie",
+                  TOKEN_HEADER, "x-colab-runtime-proxy-token", "origin", "referer",
+                  "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user"}
+# Colab's port proxy hands on a stream 4 KiB at a time. An event stream comment of that size after
+# each event pushes it out at once; every client skips comments, and the console takes them out.
+STREAM_PUSH = b":" + b" " * 4096 + b"\n\n"
+_LLM_CLIENT = None
+
+
+def _llm_client():
+    global _LLM_CLIENT
+    if _LLM_CLIENT is None:
+        import httpx  # loaded by the first request, not by the start
+
+        # A long prompt is read for minutes before the first token: only connecting has a limit.
+        _LLM_CLIENT = httpx.AsyncClient(base_url="http://127.0.0.1:8081", trust_env=False,
+                                        timeout=httpx.Timeout(None, connect=5.0),
+                                        limits=httpx.Limits(max_connections=None))
+    return _LLM_CLIENT
+
+
+async def _pass_to_llm(request: Request) -> Response:
+    import httpx
+
+    async def client_left():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    client = _llm_client()
+    # Whole first: after it, the only news from the client is that it left.
+    body = await request.body()
+    headers = [(k, v) for k, v in request.headers.items() if k.lower() not in _NOT_PASSED_ON]
+    query = request.scope["query_string"]
+    url = client.base_url.copy_with(raw_path=request.scope["raw_path"].removeprefix(b"/llm") + (b"?" + query if query else b""))
+    # Reading a long prompt, or writing an answer that is not streamed, says nothing for minutes. Who
+    # leaves meanwhile must not leave the model working for nobody.
+    send = asyncio.create_task(client.send(client.build_request(request.method, url, headers=headers, content=body or None), stream=True))
+    left = asyncio.create_task(client_left())
+    await asyncio.wait({send, left}, return_when=asyncio.FIRST_COMPLETED)
+    if not send.done():
+        send.cancel()
+        return Response(status_code=499)  # nobody reads it
+    left.cancel()
+    try:
+        answer = send.result()
+    except httpx.TransportError:
+        return JSONResponse({"error": {"code": 503, "type": "unavailable_error", "message": "No model is loaded."}},
+                            status_code=503)
+    events = answer.headers.get("content-type", "").startswith("text/event-stream")
+
+    async def chunks():
+        try:
+            async for chunk in answer.aiter_raw():
+                yield chunk
+                if events and chunk.endswith(b"\n\n"):
+                    yield STREAM_PUSH
+        finally:  # also when the client left: llama-server then stops generating
+            await answer.aclose()
+
+    out = StreamingResponse(chunks(), status_code=answer.status_code)
+    out.raw_headers = [(k.lower(), v) for k, v in answer.headers.raw
+                       if k.lower().decode("latin-1") not in _NOT_PASSED_ON
+                       and not (events and k.lower() == b"content-length")]
+    return out
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Colab-yoga server", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
     async def require_token(request, call_next):
-        # The public tunnel also connects from loopback. Only the minimal keeper health
+        # Colab's proxy lets in who holds a pass for this runtime. Only the minimal keeper health
         # response is public; full status includes runner logs and task messages.
         if not (request.method == "GET" and request.url.path == "/health"):
-            if not _token_ok(request.headers.get("authorization", "")):
+            # Colab's port proxy drops Authorization, so the console says it in a header of ours too.
+            if not (_token_ok(request.headers.get("authorization", ""))
+                    or _token_ok("Bearer " + request.headers.get(TOKEN_HEADER, ""))):
                 return JSONResponse({"detail": "unauthorized"}, status_code=401,
-                                    headers={"WWW-Authenticate": "Bearer"})
-        return await call_next(request)
+                                    headers={"WWW-Authenticate": "Bearer", SERVER_MARK: SERVER_VERSION})
+        answer = await call_next(request)
+        answer.headers[SERVER_MARK] = SERVER_VERSION
+        return answer
 
     @app.get("/health")
     async def api_health():  # on the event loop: it answers however many calls wait in the threads
@@ -1908,17 +2016,26 @@ def create_app() -> FastAPI:
         return Response(gzip.compress(plain.body, 5), media_type="application/json",
                         headers={"Vary": "Accept-Encoding", "Content-Encoding": "gzip"})
 
+    @app.api_route("/llm/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
+    async def llm(request: Request):
+        return await _pass_to_llm(request)
+
     @app.post("/api/load_model")
     def api_load_model(req: LoadModelRequest):
         global CONTEXT_LENGTH
-        touch_activity()
-        if req.context_length is not None:
-            CONTEXT_LENGTH = _clamp_context_length(req.context_length)
-        # A load already in progress keeps running; its progress shows in the status.
         if not req.model_id.strip():
             return JSONResponse({"ok": False, "message": "model_id is required"}, status_code=400)
-        if begin_model_load(req.model_id.strip(), req.hf_token) is LoadStart.STOPPING:
+        result = begin_model_load(req.model_id.strip(), req.hf_token, req.runners_sha)
+        if result is LoadStart.CHANGED:
+            return JSONResponse({"ok": False, "message": "云端模型清单已变化，未开始加载。请同步清单后重试。"}, status_code=409)
+        if result is LoadStart.BUSY:
+            return JSONResponse({"ok": False, "message": "正在加载另一个模型，请等它完成后再切换。"}, status_code=409)
+        if result is LoadStart.STOPPING:
             return JSONResponse({"ok": False, "message": "上一个模型还没有停下来，没有开始加载，请稍后再试。"}, status_code=409)
+        if result is LoadStart.STARTED:
+            touch_activity()
+            if req.context_length is not None:
+                CONTEXT_LENGTH = _clamp_context_length(req.context_length)
         return get_status()
 
     @app.post("/api/unload_model")
@@ -1949,41 +2066,18 @@ def create_app() -> FastAPI:
 
 
 # ==============================================================================
-# Public tunnel + entry point
+# Entry point
 # ==============================================================================
-def _publish_tunnel() -> None:
-    """Open a public HTTPS URL for 127.0.0.1:7860 and log it as COLAB_YOGA_URL=<url>.
-
-    Uses gradio's share tunnel (frp client, https://*.gradio.live) through
-    gradio.networking.setup_tunnel, without building any gradio UI. The previous app.py
-    already used gradio.live from Colab, so reachability is proven; gradio is a single pip
-    package that fetches the small frpc binary itself, and the link needs no account.
-    cloudflared quick tunnels would add a binary download from GitHub and promise no
-    uptime. gradio writes its TLS certificate to ./.gradio, so the cwd must be writable
-    (vm_boot.py starts the server in /content). Retries until it works: the console
-    cannot reach this server without it."""
-    from gradio import networking
-
-    wanted = {
-        "local_host": "127.0.0.1",
-        "local_port": SERVER_PORT,
-        "share_token": secrets.token_urlsafe(32),
-        "share_server_address": None,
-        "share_server_tls_certificate": None,
-    }
-    accepted = inspect.signature(networking.setup_tunnel).parameters  # differs across gradio versions
-    kwargs = {k: v for k, v in wanted.items() if k in accepted}
-    attempt = 0
+def _say_ready() -> None:
+    """Log COLAB_YOGA_URL=<RUNTIME_ADDRESS> once the port answers. The PC reaches it through the port
+    proxy Colab has for every runtime, so there is no tunnel to open; the bridge knows the address."""
     while True:
-        attempt += 1
         try:
-            url = str(networking.setup_tunnel(**kwargs)).strip()
-            break
-        except Exception as e:
-            print(f"COLAB_YOGA_TUNNEL_ERROR 第 {attempt} 次: {e}", flush=True)
-            time.sleep(min(15, 2 ** (attempt - 1)))
-    url = "https://" + re.sub(r"^https?://", "", url)
-    print(f"{URL_MARKER}{url}", flush=True)
+            with _local_opener().open(f"http://127.0.0.1:{SERVER_PORT}/health", timeout=2):
+                break
+        except OSError:
+            time.sleep(0.05)
+    print(f"{URL_MARKER}{RUNTIME_ADDRESS}", flush=True)
 
 
 def main() -> None:
@@ -1994,7 +2088,7 @@ def main() -> None:
     print(f"Colab-yoga server {SERVER_VERSION} 启动中 (port {SERVER_PORT})，控制接口需要 Bearer 令牌", flush=True)
     # llama-server and the MCP forwarder are deliberately left to run on their own.
     threading.Thread(target=_idle_watchdog_loop, daemon=True).start()
-    threading.Thread(target=_publish_tunnel, daemon=True).start()
+    threading.Thread(target=_say_ready, daemon=True).start()
     load_what_the_wake_asked_for()
     import uvicorn
     uvicorn.run(create_app(), host="0.0.0.0", port=SERVER_PORT, log_level="warning")

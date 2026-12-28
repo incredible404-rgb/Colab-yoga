@@ -1121,29 +1121,24 @@ def measure(args) -> list[dict]:
                           note=f"12 × {summaries['keeper_guard']['cpu']:.1f}ms CPU ({summaries['keeper_guard']['wall']:.1f}ms wall each)"),
         ])
 
-        # ── 5. Console 1-hour bridge subprocesses & CPU rollup (console/app.go:381-395) ──
-        # Ticker = 2.5s -> 1440 ticks/h.
-        # Shown + connected: account every 16 ticks (40s) = 90/h.
-        # Shown + idle / Tray + active / Tray + idle: account every 32 ticks (80s) = 45/h.
-        auth_active_cpu_s = summaries["auth_status"]["cpu"] / 1000.0
-        auth_idle_cpu_s = summaries["auth_status_idle"]["cpu"] / 1000.0
-        guard_cpu_s_h = 12 * summaries["keeper_guard"]["cpu"] / 1000.0
-        keeper_cpu_s_h = sorted(k_hour_cpus)[len(k_hour_cpus) // 2]
-
-        results.extend([
-            common.result("console.window_active.bridge_procs_h", [90], "procs/h",
-                          note="console/app.go:387 tick%16==0 (40s) -> 90 auth_status/h (+12 keeper_guard = 102 total bridge procs/h)"),
-            common.result("console.window_active.bridge_cpu_s_h", [90 * auth_active_cpu_s], "s/h",
-                          note=f"90 × {summaries['auth_status']['cpu']:.1f}ms CPU (console bridge children only; +{guard_cpu_s_h:.2f}s keeper_guard +{keeper_cpu_s_h:.2f}s keeper = {90 * auth_active_cpu_s + guard_cpu_s_h + keeper_cpu_s_h:.2f}s/h total)"),
-            common.result("console.tray_active.bridge_procs_h", [45], "procs/h",
-                          note="console/app.go:383 tick%32==0 (80s) -> 45 auth_status/h (+12 keeper_guard = 57 total bridge procs/h)"),
-            common.result("console.tray_active.bridge_cpu_s_h", [45 * auth_active_cpu_s], "s/h",
-                          note=f"45 × {summaries['auth_status']['cpu']:.1f}ms CPU (console bridge children only; +{guard_cpu_s_h:.2f}s keeper_guard +{keeper_cpu_s_h:.2f}s keeper = {45 * auth_active_cpu_s + guard_cpu_s_h + keeper_cpu_s_h:.2f}s/h total)"),
-            common.result("console.idle.bridge_procs_h", [45], "procs/h",
-                          note="window open or tray only when not connected: tick%32==0 (80s) -> 45 auth_status/h, 0 keeper_guard"),
-            common.result("console.idle.bridge_cpu_s_h", [45 * auth_idle_cpu_s], "s/h",
-                          note=f"45 × {summaries['auth_status_idle']['cpu']:.1f}ms CPU (no active GPU)"),
-        ])
+        # Steady-state projections from console/account.go accountInterval. The
+        # keeper and its guard are measured separately above. A fresh ledger
+        # takes precedence over the open-window and tray fallback intervals.
+        for state, seconds, source in (
+            ("with_ledger", 600, "auth_status"),
+            ("window_active", 40, "auth_status"),
+            ("tray_active", 80, "auth_status"),
+            ("idle", 80, "auth_status_idle"),
+            ("tray_idle", 300, "auth_status_idle"),
+        ):
+            count = 3600 // seconds
+            cpu = summaries[source]["cpu"]
+            note = f"accountInterval {seconds}s, account reads only"
+            if state in ("window_active", "tray_active"):
+                note += ", no fresh keeper ledger"
+            results.append(common.result(f"console.{state}.bridge_procs_h", [count], "procs/h", note=note))
+            results.append(common.result(f"console.{state}.bridge_cpu_s_h", [count * cpu / 1000], "s/h",
+                                         note=f"{count} × {cpu:.1f} ms CPU, excludes keeper and guard"))
     finally:
         mock.close()
 

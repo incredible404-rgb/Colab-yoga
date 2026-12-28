@@ -1,4 +1,6 @@
 """Offline regressions for temporary Google credential refresh failures."""
+import atexit
+import shutil
 import contextlib
 import io
 import json
@@ -19,6 +21,7 @@ import colab_yoga_bridge as cb
 
 # Nothing here may write to the real %LOCALAPPDATA%\Colab-yoga: a test that cares patches its own.
 _SANDBOX = tempfile.mkdtemp(prefix="colab-yoga-test-")
+atexit.register(shutil.rmtree, _SANDBOX, ignore_errors=True)
 cb._colab_yoga_config_dir = lambda: _SANDBOX
 
 
