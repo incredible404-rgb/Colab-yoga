@@ -242,7 +242,7 @@ def cmd_auth_code(code: str):
         # to the email remembered for it, before that cache is removed below.
         old_email = _get_account_email() or _cached_account_email()
         account.finish_login(code, pathlib.Path(PENDING_LOGIN_PATH))
-        with contextlib.suppress(FileNotFoundError):
+        with contextlib.suppress(OSError):
             os.remove(ACCOUNT_PROFILE_CACHE_PATH)
         _ACCOUNT_ID = None
         if not _same_account(old_email, _get_account_email()):  # another account, or one of the two could not be told
@@ -525,9 +525,13 @@ def _refusals() -> dict:
     return {p.NOT_NOW: "Colab 暂时不给分配", p.NO_CAPACITY: "Colab 暂时没有空闲机器", p.TOO_FAST: "请求太频繁，放慢一些", p.OFFLINE: "网络不通"}
 
 
+def _stuck(err) -> str:
+    return "。同时分到的一台没能退回，还在计费，请点「释放」" if err.stuck else ""
+
+
 def _rent_once(gpu: str, name: str, ignore: tuple):
     try:
-        return account.rent(gpu, name, counts=lambda m: True, ignore=ignore)
+        return account.rent(gpu, name, **account.BRIEFLY, counts=lambda m: True, ignore=ignore)
     except account.AccountError as err:
         p = account.Problem
         said = {**_refusals(), p.NOT_ENTITLED: f"这个账号现在用不了 {gpu}：算力单元用完了，或套餐不含它",
@@ -535,7 +539,7 @@ def _rent_once(gpu: str, name: str, ignore: tuple):
                 p.ELSEWHERE: "账号下刚从别处开出一台，没有再租第二台；直接点「重新部署」就能用它"}.get(err.problem)
         if err.unsure:
             said = "没收到 Colab 的回音，也查不到有没有开出机器：联网后请看账单，有实例在计费就点「释放」"
-        raise RuntimeError(said + f"（{err.detail}）" if said else f"Colab 返回了错误（{err.detail}）") from err
+        raise RuntimeError((said + f"（{err.detail}）" if said else f"Colab 返回了错误（{err.detail}）") + _stuck(err)) from err
 
 
 def _grab(gpu: str, name: str, cancel: threading.Event, ignore: tuple):
@@ -559,7 +563,7 @@ def _grab(gpu: str, name: str, cancel: threading.Event, ignore: tuple):
             raise
         if err.unsure:
             said += "。最后一次申请没收到回音，现在也查不到有没有开出机器：联网后请看账单，有实例在计费就点「释放」"
-        raise GrabStopped(said) from err
+        raise GrabStopped(said + _stuck(err)) from err
 
 
 # ─── A grab of its own ───────────────────────────────────────────────────────
@@ -742,7 +746,7 @@ class _Unheard:
 
 def _allocate_fresh_session(session_name: str, gpu_type: str, grab: threading.Event = None, ignore: tuple = ()) -> SessionState:
     """A new instance, recorded under session_name. With grab, asks until there is one or the
-    event is set. ignore: endpoints just given back, which the account may still list."""
+    event is set. ignore: the machines known before, one of which may just have been given back."""
     gpu = _resolve_gpu_accel(gpu_type)
     gpu_desc = "G4 (RTX PRO 6000 · 96GB)" if gpu == "G4" else gpu
     print(f"WAKE_LOG: 🚀 正在向 Google Colab 申请分配 {gpu_desc} 实例...", flush=True)
@@ -1062,7 +1066,6 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
     server_py_path = os.path.abspath(server_py_path)
 
     fresh_session = None  # set only when this call allocated the instance
-    replaced = ()  # the machine of another type this call gave back
     got_url = False
     try:
         session_name = "easycolab"
@@ -1113,7 +1116,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                     print("WAKE_ERROR: 还不能确认原实例已释放，未申请新机器。请检查账号下的实例后重试。", flush=True)
                     return False
                 state.prune_session(target_session.name)
-                replaced, target_session = (target_session.endpoint,), None
+                target_session = None
             else:
                 account.follow(target_session, ep_map[target_session.endpoint].runtime_proxy_info)
                 state.store.add(target_session)
@@ -1127,7 +1130,7 @@ def _wake(gpu_type: str = "G4", server_py_path: str = None, app_py_path: str = N
                     return False
 
         if not target_session:
-            target_session = _allocate_fresh_session(session_name, gpu_type, grab, replaced)
+            target_session = _allocate_fresh_session(session_name, gpu_type, grab, tuple(ep_map))
             fresh_session = target_session
             if grab is not None and grab.is_set():
                 raise GrabStopped("已停止抢机器")  # stopped as Colab said yes: it goes back below
@@ -2744,6 +2747,8 @@ def cmd_gateway() -> dict:
     for about an hour: what Colab's web page and VS Code extension reach a runtime's ports with.
     The answer holds the pass. It is for the console, not for a log."""
     try:
+        if not _has_valid_token():
+            return {"ok": False, "error": "还没有登录 Google 账号。"}
         sessions, assignments, synced = _safe_sync_sessions(with_status=True)
         if not synced:
             return {"ok": False, "error": "现在查不到 Colab 实例。"}

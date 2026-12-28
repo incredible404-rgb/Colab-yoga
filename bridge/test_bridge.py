@@ -247,7 +247,7 @@ class WakeReuseTests(unittest.TestCase):
         self._wake()
         self.assertEqual(self.calls["unassign"][0], "vm1")  # the old model's instance, on purpose
         self.assertEqual(self.calls["allocate"], 1)
-        self.assertEqual(self.ignored, ("vm1",))  # the account may list it a little longer
+        self.assertEqual(self.ignored, ("vm1",))  # known before: no reason to give the new one back
 
     def test_failed_wake_releases_only_what_it_allocated(self) -> None:
         # upload fails right after a fresh allocation: that instance goes back, the error is

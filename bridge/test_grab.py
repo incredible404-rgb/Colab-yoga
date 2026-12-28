@@ -90,7 +90,7 @@ class GrabTests(unittest.TestCase):
             sync_sessions=lambda: (dict(self.sessions), list(self.assignments)),
             client=types.SimpleNamespace(assign=assign, unassign=unassign, _get_assignment=look),
             prune_session=lambda name: None,
-            store=types.SimpleNamespace(add=self.added.append, list=lambda: list(self.sessions.values())),
+            store=types.SimpleNamespace(add=self.added.append, list=lambda: dict(self.sessions)),
             history=None,
         )
 
@@ -293,11 +293,40 @@ class GrabTests(unittest.TestCase):
         self.assertLess(self.clock.now, cb.GRAB_LIMIT_S + 2 * self.took)
         self.assertEqual(out.count("同意条款"), 1)
 
-    def test_a_plain_wake_does_not_ask_again(self) -> None:
+    def plain(self) -> str:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.ok = cb.cmd_wake("G4", server_py_path="colab_yoga_server.py")
+        return out.getvalue()
+
+    def test_a_plain_wake_tries_for_a_minute_and_says_why_not(self) -> None:
         self.answers = [refused(503)]
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertFalse(cb.cmd_wake("G4", server_py_path="colab_yoga_server.py"))
+        out = self.plain()
+        self.assertEqual([a["at"] for a in self.asked], [0, 30, 60])
+        self.assertIn("暂时没有空闲机器", out)
+        self.asked.clear()
+        self.answers = [refused(503), self.machine()]
+        self.assertIn("成功分配 G4", self.plain())
+        self.asked.clear()
+        self.answers = [refused(400)]
+        self.assertIn("用不了 G4", self.plain())
         self.assertEqual(len(self.asked), 1)
+
+    def test_an_answer_nobody_can_read_may_have_been_a_yes(self) -> None:
+        def odd():
+            self.lost_yes()()
+            raise ValueError("an accelerator nobody knows")
+        self.answers = [odd]
+        self.assertIn("成功分配 G4", self.wake())
+
+    def test_a_machine_that_could_not_be_given_back_is_said(self) -> None:
+        def both():
+            self.assignments = [self.listed("web"), self.listed("mine")]
+            self.unassign_fails = 9
+            return self.machine("mine")
+        self.answers = [both]
+        out = self.wake()
+        self.assertIn("没能退回，还在计费", out)
+        self.assertEqual(self.unassigned, [])
 
 
 class ApartTests(unittest.TestCase):

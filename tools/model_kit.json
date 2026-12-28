@@ -1,6 +1,6 @@
 {
   "repository": "incredible404-rgb/colab-gpu-llm-service",
-  "commit": "cfe7b6fbbdb2ddcff94b953736212cb0fcd48646",
+  "commit": "6120f1f4a81880fa135aa5fa188cea486b81c067",
   "files": {
     "LICENSE": "9f263802025113437bb1198b3075fd4f101bf8f9ee90b1f49e56cf6aeb730c35",
     "scripts/add_model.py": "ea6ea25d1b7d939c67a4e429935843b26592452580c62397e8836bf182e440e2",
@@ -15,7 +15,7 @@
     "scripts/webui_console.py": "fbc2b48929f952d0050cb2cdc90881e3df0ecec265e2f65d50080abcb8eed6be"
   },
   "bridge": {
-    "scripts/colab_account.py": "8abc4812b6dba6aac629e9a989b6ec2a5309906487b27fdacd1e6941f9f2abeb",
+    "scripts/colab_account.py": "e7f6f00cbbda8152c7c98881404105fe3520f6ada28a3e20e218dde684456faa",
     "scripts/lazy_import.py": "bcd0c35d62e43277d877b54574c8e4929c309ffadd38387a18f0a2e76dad21dc"
   }
 }
