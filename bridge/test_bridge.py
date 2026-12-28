@@ -880,10 +880,10 @@ class LocalMcpTests(unittest.TestCase):
             if threading.current_thread() is not threading.main_thread():
                 real_sleep(sec)
                 return
+            if self.settle_checks:  # before the clock moves: a check reads the time it was started at
+                self._join_checks()
             self.now += sec
             self.on_sleep(self.now)
-            if self.settle_checks:
-                self._join_checks()
 
         def sync(with_status=False):
             assigns = [types.SimpleNamespace(endpoint="vm1", runtime_proxy_info=types.SimpleNamespace(
