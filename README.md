@@ -18,7 +18,7 @@ Colab-yoga 是一个个人做的小工具，用来管理在 Google Colab 上租�
 
 GPU 是向 Google 租的，要用付费的 Colab 算力，可以来自 Colab Pro、Pro+、带 Colab 算力的 Google AI 订阅，也可以[单独购买](https://colab.research.google.com/signup)。
 
-Colab 用「算力单位」（CU）计费，100 CU 约 10 美元。默认的 G4（96 GB 显存）每小时约 10 CU，也就是约 1 美元。这是 2026 年 12 月的价格，以 Colab 页面为准。
+Colab 用「算力单位」（CU）计费，100 CU 约 10 美元。默认的 G4（96 GB 显存）每小时约 12 CU，也就是约 1.2 美元。这是 2026 年 12 月的价格，以 Colab 页面为准。
 
 **从分到机器那一刻开始计费，到释放为止，中间有没有在对话都一样算钱。** 所以 Colab-yoga 默认在闲置 30 分钟后自动释放机器，这个时间可以改。
 

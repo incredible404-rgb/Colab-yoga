@@ -20,7 +20,7 @@ The interface is in Chinese only for now. This page gives the labels you need.
 
 You rent the GPU from Google, with paid Colab compute units. They come with Colab Pro, Pro+ and the Google AI plans that include Colab, or you can [buy them separately](https://colab.research.google.com/signup).
 
-100 compute units (CU) cost about 10 US dollars. The default GPU, a G4 with 96 GB of memory, uses about 10 CU an hour, so roughly one dollar. These are prices from December 2026; Colab's page has the current ones.
+100 compute units (CU) cost about 10 US dollars. The default GPU, a G4 with 96 GB of memory, uses about 12 CU an hour, so roughly 1.2 dollars. These are prices from December 2026; Colab's page has the current ones.
 
 **Billing starts when you get the machine and ends when it is released, whether or not you are chatting.** That is why Colab-yoga releases the machine after 30 idle minutes by default. You can change that.
 
