@@ -677,7 +677,8 @@ func TestWakeButtonIsOnePiece(t *testing.T) {
 		}
 		return top, bottom
 	}
-	top, bottom := face(int(label.X) - 6)
+	// Just before the label: further left, macOS still blends the last of the rounded corner.
+	top, bottom := face(int(label.X) - 3)
 	if at, ab := face(int(arrow.X) + 4); top < 0 || bottom-top < 28 || at != top || ab != bottom {
 		t.Errorf("the halves differ: the face spans y %d-%d under the label and %d-%d under the arrow", top, bottom, at, ab)
 	}

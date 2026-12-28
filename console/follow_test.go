@@ -221,6 +221,14 @@ func TestPageSwitchPaintsOneExit(t *testing.T) {
 		}
 		return tt.Stats().Made - start.Made
 	}
+	// The first visit brings new glyphs, and on macOS the atlas makes room for them: that frame is
+	// painted twice, whatever the page does.
+	for _, page := range []string{"连接", "仪表盘"} {
+		if err := tt.Click(page); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(2 * time.Second)
+	}
 	one := switchPage()
 	if err := tt.Click("仪表盘"); err != nil {
 		t.Fatal(err)
