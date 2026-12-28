@@ -408,7 +408,7 @@ func (a *App) modelHeadline() headline {
 const buyPage = "https://colab.research.google.com/signup"
 
 // gpuRates are CU an hour, for the types this was seen of; the bill of a running one is Colab's.
-var gpuRates = map[string]float64{"G4": 10, "T4": 2.2}
+var gpuRates = map[string]float64{"G4": 12, "T4": 2.2}
 
 func (a *App) outOfUnits() bool { return a.acct.Known && a.acct.LoggedIn && a.acct.Balance < 1 }
 
