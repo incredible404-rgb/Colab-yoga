@@ -113,7 +113,11 @@ fits, the boot script, the registry and finding the `base` are that project's. A
 The instance receives a snapshot of the list at deployment. Both `push_runners` and
 `GET /api/status` identify an export by `runners_sha` (the first 16 hex digits of SHA-256).
 A background upload runs once per changed list, so two consoles do not keep overwriting
-one another. A load waits for any upload and stops on failure or a changed source.
+one another. A load waits for any upload and stops on failure or a changed source. Why it
+stopped stays on the model card, with what became of the model from before, until something loads or
+it is dismissed; a release that is not known to have gone through stays on every page (`trouble.go`).
+How long each model took is kept in `settings.json` as `loadTimes`, apart for a first load on a
+machine, which downloads, and a later one.
 Since 1.5.1, the server checks the requested hash and gives the loader those same bytes,
 parsed once. A mismatch or a competing model returns 409 before the current model is stopped.
 The private status reports `loading_model_id` so a second console can follow that load.

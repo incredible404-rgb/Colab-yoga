@@ -91,6 +91,7 @@ func (a *App) applyAccountResult(m map[string]any) bool {
 	dropped := a.dropForeignLedger()
 	a.account.failures = 0
 	if old.Active > 0 && acct.Active == 0 {
+		a.releaseErr = ""
 		a.access = Access{}
 		a.accessEpoch++
 	}
@@ -196,6 +197,7 @@ func (a *App) acceptLedger(ledger Ledger) bool {
 		}
 	}
 	if active > 0 && a.acct.Active == 0 {
+		a.releaseErr = ""
 		a.access = Access{}
 		a.accessEpoch++
 		a.refreshMagpiePlugin()

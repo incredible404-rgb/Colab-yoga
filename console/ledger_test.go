@@ -129,7 +129,6 @@ func TestBillShowsWhatTheLedgerDeducted(t *testing.T) {
 		thousands(a.ledger.Balance) + " CU", "上次结算 2 分钟前",
 		fmt.Sprintf("%.2f CU/h", rate), "账本实测",
 		fmt.Sprintf("%.2f CU", spent), "账本实扣",
-		"以 Colab 官方账本的实际扣减为准",
 	} {
 		if !hasTextPart(tt, want) {
 			t.Errorf("bill lacks %q; texts %q", want, tt.Texts())

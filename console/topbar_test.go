@@ -467,8 +467,9 @@ func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 	if !hasTextPart(tt, "没有正在运行的模型") {
 		t.Errorf("a way in that needs attention must say what; texts %q", tt.Texts())
 	}
-	if !hasTextPart(tt, "已运行 01:19:50") || hasTextPart(tt, "这里管算力和模型") {
-		t.Errorf("the subtitle should say the uptime and no more; texts %q", tt.Texts())
+	// Each says its piece once: the uptime is the bill card's, and a title that explains itself has no line under it.
+	if !hasTextPart(tt, "01:19:50") || hasTextPart(tt, "已运行") || hasTextPart(tt, "随时可以换") || hasTextPart(tt, "Gemma-4-31B-it-ARA-Heretic-Q8_0") {
+		t.Errorf("said twice; texts %q", tt.Texts())
 	}
 }
 
@@ -484,7 +485,7 @@ func TestBillStaysInSightWhenTheCardsStack(t *testing.T) {
 			}
 			r, ok := tt.Find(line)
 			if !ok || r.Y < 0 || r.Y+r.H > 180 || !strings.Contains(line, want) ||
-				(want == "" || want == "计费待确认") && strings.Contains(line, "CU/h") {
+				want == "计费待确认" && strings.Contains(line, "CU/h") {
 				t.Fatalf("header %q at %+v, wanted %q", line, r, want)
 			}
 			return
@@ -501,7 +502,10 @@ func TestBillStaysInSightWhenTheCardsStack(t *testing.T) {
 	a.account.failures = 0
 	tt.Frame()
 	tt.Resize(1440, 900)
-	check("") // both cards are visible now
+	tt.Advance(time.Second)
+	if hasTextPart(tt, "已运行") || !hasTextPart(tt, "01:19:50") {
+		t.Fatalf("both cards are visible now: the bill card says it alone; texts %q", tt.Texts())
+	}
 	tt.Resize(1024, 640)
 	a.status.Uptime = 0 // the first progress report can arrive before the runtime clock
 	tt.Frame()

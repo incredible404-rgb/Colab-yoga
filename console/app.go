@@ -99,101 +99,104 @@ type App struct {
 	modelOrder            []string        // custom display order of model IDs within their group
 
 	// live
-	page              string // "dashboard" | "connection" | "look"
-	hiddenOpen        bool   // the rail's hidden-series disclosure is expanded
-	rail              *railLists
-	flyingGroup       string // group key elevated while gliding over sibling cards
-	flyingModel       string // model ID elevated while gliding over sibling rows
-	flyPhase          int    // 0 rest, 1 elevated+top, 2 landing+top (keeps ZIndex until settled)
-	flyGen            uint64 // guards delayed touchdown against rapid successive clicks
-	navWidth          *ui.Signal[float32]
-	connected         bool
-	failures          int
-	firstFailure      time.Time
-	status            *Status
-	statusJob         *statusRequest
-	statusAt          time.Time // when status arrived: the countdown and uptime run on from it
-	acct              Account
-	acctAt            time.Time
-	account           accountPoll
-	ledger            Ledger
-	history           usageHistory
-	historyFile       historyReader
-	access            Access
-	accessEpoch       uint64
-	keeper            Keeper
-	keep              keepBook   // how long each machine is kept
-	keepBusy          bool       // a choice is being written down
-	keepWant          *keepOrder // the one to write next
-	reminder          reminder   // the keeper's latest word on the machine held, until answered
-	remindSeen        int        // the last reminder passed on
-	serverHere        string     // the version of the server this console deploys
-	untilText         *ui.Signal[string]
-	capText           *ui.Signal[string]
-	arrivals          arrivalForm // when compute units arrived, as being typed
-	askQuit           *ui.Signal[bool]
-	leaveAfterRelease bool             // chosen on the way out
-	askQuitAll        *ui.Signal[bool] // the same question, where releasing takes more than it seems
-	gotAt             time.Time        // when a wake last said that a machine is assigned
-	left              bool             // the console was told to quit (tests read it)
-	logs              []string
-	serverLog         []string
-	logsOpen          bool
-	logsAlert         bool
-	waking            bool
-	wakeGPU           string
-	mcpStarting       bool      // a manual start of the local MCP is in flight
-	mcpStartErr       string    // why the last manual start failed; cleared by the next start or a success
-	wakeAt            time.Time // when the wake in flight began
-	grabSeen          string    // the last grab shown to its end
-	past              bool      // what is told now is from a while ago
-	askQuitGrab       *ui.Signal[bool]
-	grab              *grabRun  // the wake in flight still asks for a machine; nil once it has one
-	grabs             int       // machines grabbed so far, for the view to mark each
-	redeploying       bool      // the wake in flight reuses a runtime that was already assigned
-	wakeStage         int       // index into wakeStages
-	wakeLine          string    // the bridge's latest line, as the card shows it
-	wakeErr           string    // why the last wake failed: shown until the next wake, a connection, or dismissed
-	switchAt          time.Time // when this console asked for the model being loaded
-	lastModel         string    // the model loaded last time: what the load button offers first
-	wakeLoadLast      bool
-	stateWarned       bool
-	pickOpen          *ui.Signal[bool] // the load button's library is open
-	pickID            string           // the model chosen in it
-	discovering       bool
-	switching         string // model id being loaded
-	asking            bool   // the instance has not taken that load yet: a poll says nothing about it
-	releasing         bool
-	userClearedURL    bool
-	idleWarned        bool
-	lastDiscover      time.Time
-	lastKeeperSpawn   time.Time
-	askRelease        *ui.Signal[bool]
-	askSwitch         *ui.Signal[bool]
-	askUnload         *ui.Signal[bool]
-	switchTarget      string
-	binding           bool               // waiting for the Google authorization code
-	skipSignIn        bool               // the sign-in page was passed by for now: the console shows with no account bound
-	authCode          *ui.Signal[string] // pasted code; cleared right after use, never logged
-	touchErr          string             // why the last keep-alive failed: shown until one works or the countdown starts over
-	touchLeft         float64            // what the countdown had left then
-	unloadErr         string             // why the last unload failed: shown until that model is gone, or dismissed
-	tsErr             string             // why the address for other devices could not be written down
-	unloadErrID       string             // the model it was for
-	tokenStale        bool               // a control call was refused; the next discover refreshes the token
-	authBusy          bool
-	askLogout         *ui.Signal[bool]
-	toast             string   // waits here for a window to show it
-	toasts            int      // counts them, so that the view hears of each
-	toastUndo         func()   // with it, the toast carries an Undo button
-	clip              string   // last text copied (tests read it)
-	opened            []string // URLs and folders handed to the shell (tests read it)
+	page               string // "dashboard" | "connection" | "look"
+	hiddenOpen         bool   // the rail's hidden-series disclosure is expanded
+	rail               *railLists
+	flyingGroup        string // group key elevated while gliding over sibling cards
+	flyingModel        string // model ID elevated while gliding over sibling rows
+	flyPhase           int    // 0 rest, 1 elevated+top, 2 landing+top (keeps ZIndex until settled)
+	flyGen             uint64 // guards delayed touchdown against rapid successive clicks
+	navWidth           *ui.Signal[float32]
+	connected          bool
+	failures           int
+	firstFailure       time.Time
+	status             *Status
+	statusJob          *statusRequest
+	statusAt           time.Time // when status arrived: the countdown and uptime run on from it
+	acct               Account
+	acctAt             time.Time
+	account            accountPoll
+	ledger             Ledger
+	history            usageHistory
+	historyFile        historyReader
+	access             Access
+	accessEpoch        uint64
+	keeper             Keeper
+	keep               keepBook   // how long each machine is kept
+	keepBusy           bool       // a choice is being written down
+	keepWant           *keepOrder // the one to write next
+	reminder           reminder   // the keeper's latest word on the machine held, until answered
+	remindSeen         int        // the last reminder passed on
+	serverHere         string     // the version of the server this console deploys
+	untilText          *ui.Signal[string]
+	capText            *ui.Signal[string]
+	arrivals           arrivalForm // when compute units arrived, as being typed
+	askQuit            *ui.Signal[bool]
+	leaveAfterRelease  bool             // chosen on the way out
+	askQuitAll         *ui.Signal[bool] // the same question, where releasing takes more than it seems
+	gotAt              time.Time        // when a wake last said that a machine is assigned
+	left               bool             // the console was told to quit (tests read it)
+	logs               []string
+	serverLog          []string
+	logsOpen           bool
+	logsAlert          bool
+	waking             bool
+	wakeGPU            string
+	mcpStarting        bool      // a manual start of the local MCP is in flight
+	mcpStartErr        string    // why the last manual start failed; cleared by the next start or a success
+	wakeAt             time.Time // when the wake in flight began
+	grabSeen           string    // the last grab shown to its end
+	past               bool      // what is told now is from a while ago
+	askQuitGrab        *ui.Signal[bool]
+	grab               *grabRun  // the wake in flight still asks for a machine; nil once it has one
+	grabs              int       // machines grabbed so far, for the view to mark each
+	redeploying        bool      // the wake in flight reuses a runtime that was already assigned
+	wakeStage          int       // index into wakeStages
+	wakeLine           string    // the bridge's latest line, as the card shows it
+	wakeErr            string    // why the last wake failed: shown until the next wake, a connection, or dismissed
+	switchAt           time.Time // when this console asked for the model being loaded
+	lastModel          string    // the model loaded last time: what the load button offers first
+	wakeLoadLast       bool
+	stateWarned        bool
+	pickOpen           *ui.Signal[bool] // the load button's library is open
+	pickID             string           // the model chosen in it
+	discovering        bool
+	switching          string // model id being loaded
+	asking             bool   // the instance has not taken that load yet: a poll says nothing about it
+	releasing          bool
+	userClearedURL     bool
+	idleWarned         bool
+	lastDiscover       time.Time
+	lastKeeperSpawn    time.Time
+	askRelease         *ui.Signal[bool]
+	askSwitch          *ui.Signal[bool]
+	askUnload          *ui.Signal[bool]
+	switchTarget       string
+	binding            bool               // waiting for the Google authorization code
+	skipSignIn         bool               // the sign-in page was passed by for now: the console shows with no account bound
+	authCode           *ui.Signal[string] // pasted code; cleared right after use, never logged
+	fault              loadFault
+	loadTimes          map[string]loadTook
+	releaseErr         string  // why the last release is not known to have gone through
+	touchErr           string  // why the last keep-alive failed: shown until one works or the countdown starts over
+	touchLeft          float64 // what the countdown had left then
+	unloadErr          string  // why the last unload failed: shown until that model is gone, or dismissed
+	tsErr              string  // why the address for other devices could not be written down
+	unloadErrID        string  // the model it was for
+	tokenStale         bool    // a control call was refused; the next discover refreshes the token
+	authBusy           bool
+	askLogout          *ui.Signal[bool]
+	toast              string   // waits here for a window to show it
+	toasts             int      // counts them, so that the view hears of each
+	toastUndo          func()   // with it, the toast carries an Undo button
+	clip               string   // last text copied (tests read it)
+	opened             []string // URLs and folders handed to the shell (tests read it)
 	inflight           sync.Map
 	magpieRefreshed    bool
 	magpieRefreshAlias string
-	now               func() time.Time
-	disableBackground bool        // tests
-	serial            sync.Locker // tests with background work: held by each apply, as the main thread is
+	now                func() time.Time
+	disableBackground  bool        // tests
+	serial             sync.Locker // tests with background work: held by each apply, as the main thread is
 
 	version   string    // this build's version ("" under go run and in tests that set none)
 	updateTag string    // a release newer than this build, "" when there is none
@@ -237,6 +240,7 @@ func newApp(p Paths) *App {
 	a.hfToken = str(m, "hfToken", "")
 	a.lastModel = str(m, "selectedModelID", "")
 	a.grabSeen = str(m, "grabSeen", "")
+	a.loadTimes = readLoadTimes(m["loadTimes"])
 	a.wakeLoadLast, _ = m["wakeLoadLast"].(bool)
 	a.folded = readGroupSet(m, "collapsedGroups")
 	a.hidden = readGroupSet(m, "hiddenGroups")
@@ -497,7 +501,7 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			return discovering != a.discovering || !a.connected && a.page == "connection"
 		}
 		prev, switching, wakeErr := a.status, a.switching, a.wakeErr
-		touchErr, unloadErr := a.touchErr, a.unloadErr
+		touchErr, unloadErr, fault := a.touchErr, a.unloadErr, a.fault
 		alert, warned := a.logsAlert, a.idleWarned
 		was := a.connected
 		a.applyStatus(st)
@@ -506,7 +510,7 @@ func (a *App) pollStatus(url string, job *statusRequest) {
 			return true
 		}
 		// Even identical reports re-anchor the clocks.
-		return switching != a.switching || wakeErr != a.wakeErr || touchErr != a.touchErr || unloadErr != a.unloadErr ||
+		return switching != a.switching || wakeErr != a.wakeErr || touchErr != a.touchErr || unloadErr != a.unloadErr || fault != a.fault ||
 			alert != a.logsAlert || !warned && a.idleWarned ||
 			a.reportNeedsFrame(prev)
 	})
@@ -552,12 +556,15 @@ func (a *App) applyStatus(st *Status) {
 		a.switching, a.switchAt = "", time.Time{}
 	}
 	if a.switching != "" && !a.asking && !st.loading() {
-		id := a.switching
+		id, asked := a.switching, a.switchAt
 		a.switching, a.switchAt = "", time.Time{}
 		if st.LLM != nil && st.LLM.Online && st.LLM.ModelID == id {
+			if !asked.IsZero() {
+				a.noteLoadTime(id, a.now().Sub(asked))
+			}
 			a.finished(a.modelName(id)+" 已就绪", "可以开始对话了。GPU 在计费，不用时记得释放。")
 		} else {
-			a.notify(a.modelName(id)+" 加载失败", st.TaskMessage)
+			a.failLoad(id, st.TaskMessage)
 		}
 	}
 	a.warnIdle()
@@ -577,6 +584,9 @@ func (a *App) settleFailures(st *Status) {
 	}
 	if st.LLM == nil || !st.LLM.Online || st.LLM.ModelID != a.unloadErrID {
 		a.unloadErr = ""
+	}
+	if a.fault.why != "" && (st.loading() || st.LLM != nil && st.LLM.Online && st.LLM.ModelID != "" && st.LLM.ModelID != a.fault.fromID) {
+		a.fault = loadFault{}
 	}
 }
 
@@ -1093,11 +1103,16 @@ func (a *App) switchTo(id string) {
 		return
 	}
 	doing := "正在加载 "
-	if _, _, online := a.servedModel(); online {
+	a.fault = loadFault{}
+	if from, name, online := a.servedModel(); online {
 		doing = "正在切换到 "
+		if m := a.modelByID(from); m != nil {
+			name = m.Name
+		}
+		a.fault.fromID, a.fault.before = from, name
 	}
 	a.switching, a.switchAt, a.asking = id, a.now(), true
-	a.flash(doing + a.modelName(id) + "，下载并装载要几分钟")
+	a.flash(doing + a.modelName(id) + "，" + a.loadTime(id))
 	ctx := a.ctxK * 1024
 	hf, sha := a.hfToken, a.catalogSHA
 	var push *catalogPush
@@ -1127,7 +1142,7 @@ func (a *App) switchTo(id string) {
 				if push.err != nil {
 					why = shortErr(push.err)
 				}
-				a.notify("模型清单没有同步，未开始加载", why)
+				a.failLoad(id, "模型清单没有同步，未开始加载："+why)
 				return true
 			})
 			if !ready {
@@ -1148,7 +1163,7 @@ func (a *App) switchTo(id string) {
 			}
 			if err != nil {
 				a.switching, a.switchAt = "", time.Time{}
-				a.notify(a.modelName(id)+" 加载失败", shortErr(err))
+				a.failLoad(id, shortErr(err))
 				a.noteAuth(err)
 				return
 			}
@@ -1192,7 +1207,7 @@ func (a *App) release() {
 		a.stopGrab()
 		return
 	}
-	a.releasing = true
+	a.releasing, a.releaseErr = true, ""
 	a.updateTray()
 	if a.waking {
 		a.logf("等待本次唤醒结束后释放，避免遗漏正在分配的实例。")
@@ -1219,16 +1234,16 @@ func (a *App) finishRelease(m map[string]any, err error) {
 	leave := a.leaveAfterRelease
 	a.leaveAfterRelease = false
 	if err != nil {
-		a.notify("释放失败", shortErr(err))
+		a.failRelease("释放没成功", shortErr(err)+"。GPU 可能还在计费")
 		return
 	}
 	if message := str(m, "error", ""); message != "" {
-		a.notify("释放失败", message)
+		a.failRelease("释放没成功", strings.TrimRight(message, "。.")+"。GPU 可能还在计费")
 		return
 	}
 	active := num(m, "active_assignments", -1)
 	if active < 0 || m["ok"] == false {
-		a.notify("释放未确认", "未收到剩余实例数，保留当前状态。")
+		a.failRelease("释放未确认", "没收到剩余实例数，GPU 可能还在计费")
 		return
 	}
 	a.acct.Active = int(active)
@@ -1239,7 +1254,7 @@ func (a *App) finishRelease(m map[string]any, err error) {
 		a.acct.Balance, a.acctAt = b, a.now()
 	}
 	if a.acct.Active > 0 {
-		a.notify("释放未完成", fmt.Sprintf("仍有 %d 台实例，当前扣费 %.2f CU/h。", a.acct.Active, a.acct.Burn))
+		a.failRelease("释放未完成", fmt.Sprintf("仍有 %d 台实例，每小时扣 %.2f CU", a.acct.Active, a.acct.Burn))
 		return
 	}
 	a.retireRuntime()
@@ -1255,6 +1270,7 @@ func (a *App) retireRuntime() {
 	a.acctAt = a.now()
 	a.acct.Burn, a.acct.Endpoint, a.acct.Accel, a.acct.OtherEndpoints = 0, "", "", nil
 	a.gotAt, a.reminder = time.Time{}, reminder{}
+	a.fault, a.releaseErr = loadFault{}, ""
 	a.askQuit.Set(false)
 	a.askQuitAll.Set(false)
 }
@@ -1273,6 +1289,7 @@ func (a *App) startWake(grab *grabRun) {
 	}
 	a.waking, a.grab = true, grab
 	a.wakeAt, a.wakeStage, a.wakeLine, a.wakeErr = a.now(), 0, "", ""
+	a.fault, a.releaseErr = loadFault{}, ""
 	a.redeploying = a.acct.Active > 0
 	gpu := a.gpu
 	if a.redeploying && slices.Contains(gpuChoices, a.acct.Accel) {

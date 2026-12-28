@@ -98,7 +98,7 @@ func (a *App) usageBar() {
 	}
 	busy, loaded := boundary(false), boundary(true)
 	ui.Effect(func() { busy.Get(); loaded.Get(); track.Repaint() })
-	colors := [3]func() s.Color{steady(track, pal.Info), steady(track, pal.Warning), steady(track, pal.BorderStrong)}
+	colors := [3]func() s.Color{steady(track, pal.Text2), steady(track, pal.Muted), steady(track, pal.Raised)}
 	track.Draw(func(pt *ui.Painter, r ui.Rect) {
 		pt.Clip(r, r.H/2, func() {
 			left := r.X

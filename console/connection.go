@@ -22,6 +22,7 @@ var idleChoices = []int{15, 30, 60}
 // chat, release) are in the top bar and the account at the foot of the left rail.
 func (a *App) connectionPage() {
 	a.pageHeader("连接", is("申请哪种机器、留多久，以及可选的接法。"))
+	a.releaseBar()
 	a.runtimeCard()
 	a.keepCard()
 	// Without a machine there is no server either, and nothing to say of it.

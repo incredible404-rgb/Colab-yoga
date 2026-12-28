@@ -360,7 +360,7 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 			ui.ScrollView().Style(s.Width(s.Fill), s.Gap(2), s.MaxHeight(func() float32 { return size.Get().Height - 130 })).Children(func() {
 				ui.For(a.follow(a.models), modelID, a.pickRow)
 			})
-			words("再点一次顶栏的按钮开始加载；下载并装载要几分钟。", 12, pal.Text3, s.Pretty(true), s.Margin(6, 10, 4, 10))
+			words(a.follow(func() string { return "再点一次顶栏的按钮开始加载；" + a.loadTime(a.pickID) + "。" }), 12, pal.Text3, s.Pretty(true), s.Margin(6, 10, 4, 10))
 		})
 	})
 }
@@ -740,12 +740,12 @@ func (a *App) groupCard(slot groupSlot) {
 	dragging := ui.NewSignal(false)
 	dropOver := ui.NewSignal(false)
 	box := ui.Column().Style(s.Radius(radiusGroup), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
-		s.BorderWidth(1), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
+		s.BorderWidth(1), s.BorderColor(pal.Border.Alpha(0)), s.Hover(s.BorderColor(pal.BorderStrong)),
+		s.When(a.follow(func() bool { return running() && (slot.Solo || a.groupFolded(key)) }), s.Background(pal.Raised)), // else its row is
 		s.When(hasFlyingRow, s.ZIndex(10)),
 		s.When(onTop, s.ZIndex(30)),
 		s.When(lifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyCardShadow),
 		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
-		s.When(a.follow(running), s.BorderColor(pal.BorderStrong)),
 		s.When(dragging.Get, s.Opacity(0.5)),
 		s.When(dropOver.Get, s.BorderColor(pal.Accent), s.Background(pal.Raised.Alpha(0.35))), reorderMotion).
 		OnDragOver(func(d dragGroup, over bool) { dropOver.Set(over && d.Key != key) }).
@@ -849,6 +849,7 @@ func (a *App) groupCard(slot groupSlot) {
 					rowBox := ui.Column().Style(s.Padding(7, 8, 7, 8), s.Radius(radiusControl),
 						s.BorderWidth(1), s.BorderColor(pal.Border.Alpha(0)),
 						s.Background(pal.Card),
+						s.When(a.follow(func() bool { return a.running(m) }), s.Background(pal.Raised)),
 						s.When(mOnTop, s.ZIndex(30)),
 						s.When(mLifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyRowShadow),
 						s.When(mDragging.Get, s.Opacity(0.5)),
@@ -1104,7 +1105,7 @@ func (a *App) modelLoad(m Model) {
 	}
 	ask := ui.NewSignal(false)
 	b := a.button(a.follow(verb), button{off: a.loadOff, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(label))
-	a.confirmHere(b, ask, question{title: func() string { return label() + "？" }, cost: a.switchCost,
+	a.confirmHere(b, ask, question{title: func() string { return label() + "？" }, cost: func() string { return a.switchCost(m.ID) },
 		yes: func() string { return "确认" + verb() }, do: func() { a.switchTo(m.ID) }})
 }
 
@@ -1247,21 +1248,21 @@ func (a *App) dialogs() {
 		if online {
 			title, yes = "切换到 ", "切换"
 		}
-		ui.AlertDialog(a.askSwitch, a.follow(func() string { return title + a.modelName(a.switchTarget) + "？" }), a.follow(a.switchCost),
+		ui.AlertDialog(a.askSwitch, a.follow(func() string { return title + a.modelName(a.switchTarget) + "？" }), a.follow(func() string { return a.switchCost(a.switchTarget) }),
 			ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: yes, OnClick: a.on(func() { a.switchTo(a.switchTarget) })})
 	})
 }
 
 // switchCost says what loading another model costs: what stops, and how long it takes.
-func (a *App) switchCost() string {
+func (a *App) switchCost(to string) string {
 	id, cur, _ := a.servedModel()
 	if m := a.modelByID(id); m != nil {
 		cur = m.Name
 	}
 	if cur == "" {
-		return "下载并装载要几分钟。"
+		return a.loadTime(to) + "。"
 	}
-	return "云端正在运行 " + cur + "，切换会先停掉它，正在进行的对话会中断。新模型下载并装载要几分钟。"
+	return "云端正在运行 " + cur + "，切换会先停掉它，正在进行的对话会中断。新模型" + a.loadTime(to) + "。"
 }
 
 // question is what confirmHere asks: what is about to happen, what it costs, and the
@@ -1508,7 +1509,7 @@ func (a *App) busyButton(label func() string, attrs ...s.Attr) ui.Element {
 	})
 }
 
-// card is the page's unit: a title, a quiet subtitle, an optional badge. It rises
+// card is the page's unit: a title, a quiet subtitle where the title needs one, an optional badge. It rises
 // in order (nth) when its page shows, and its border brightens under the pointer.
 func card(nth int, name, sub string, badge func(), body func()) ui.Element {
 	box := ui.Column().Style(s.Padding(25, 27), s.Gap(18), s.Radius(radiusCard), s.Background(pal.Card), s.BorderWidth(1),
@@ -1518,7 +1519,9 @@ func card(nth int, name, sub string, badge func(), body func()) ui.Element {
 		ui.Row().Style(s.Gap(12), s.Align(s.Start)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(4)).Children(func() {
 				title(name, 22, s.Balance(true))
-				words(sub, 13, pal.Text3, s.Pretty(true))
+				if sub != "" {
+					words(sub, 13, pal.Text3, s.Pretty(true))
+				}
 			})
 			if badge != nil {
 				badge()

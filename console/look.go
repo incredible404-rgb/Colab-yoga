@@ -68,6 +68,7 @@ var accents = []option{{blueOnDark, "蓝"}, {"#8B7CF6", "紫"}, {"#E36BAE", "粉
 func (a *App) lookPage() {
 	in := here()
 	a.pageHeader("外观", is("改了马上生效，只存在这台电脑。"))
+	a.releaseBar()
 	card(1, "样式", "从一套开始，再改下面的颜色和字体。", func() {
 		var reset ui.Element
 		reset = a.button("恢复默认", button{look: is(ghost), off: func() string {

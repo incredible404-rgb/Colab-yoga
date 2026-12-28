@@ -23,6 +23,7 @@ func (a *App) dashboard() {
 			return a.dashboardSubtitle(w > 0 && w < 2*basis+gap)
 		})
 	})
+	a.releaseBar()
 	a.reminderBar()
 	// Two cards side by side, wrapping under each other when the window is narrow. The
 	// model card comes first: a wake and a model load show their progress in it, and in a
@@ -40,23 +41,23 @@ func (a *App) reporting() bool { return a.connected && a.status != nil }
 
 func (a *App) uptimeKnown() bool { return a.reporting() && a.status.Uptime > 0 }
 
+// assignedAt is when this machine was assigned, by the clock.
+func (a *App) assignedAt() string {
+	now := a.now()
+	return now.Add(-time.Duration(a.uptimeAt(now) * float64(time.Second))).Format("15:04")
+}
+
 func (a *App) canEstimateSpend() bool {
 	return a.uptimeKnown() && !a.billingUnconfirmed() && !a.unpriced()
 }
 
 func (a *App) dashboardSubtitle(stacked bool) string {
+	if !stacked || !a.connected && a.acct.Active == 0 {
+		return "" // beside the model card, the bill card says it
+	}
 	line := ""
 	if a.uptimeKnown() {
-		now := a.now()
-		up := a.uptimeAt(now)
-		since := now.Add(-time.Duration(up * float64(time.Second))).Format("15:04")
-		if !stacked {
-			return fmt.Sprintf("这台 GPU %s 分配给你，已运行 %s。", since, hms(up))
-		}
-		line = fmt.Sprintf("%s 分配 · 已运行 %s · ", since, hms(up))
-	}
-	if !stacked || !a.connected && a.acct.Active == 0 {
-		return ""
+		line = fmt.Sprintf("%s 分配 · 已运行 %s · ", a.assignedAt(), hms(a.uptimeAt(a.now())))
 	}
 	if a.billingUnconfirmed() {
 		return line + "计费待确认"
@@ -152,7 +153,7 @@ func agoText(d time.Duration) string {
 }
 
 func (a *App) billCard() ui.Element {
-	return card(2, "算力账单", "余额与扣费以 Colab 官方账本的实际扣减为准", func() {
+	return card(2, "算力账单", "", func() {
 		a.pill(func() (string, s.Color) {
 			if a.billingUnconfirmed() {
 				if !a.acct.LoggedIn && a.acct.Known && a.acct.Active == 0 {
@@ -173,7 +174,7 @@ func (a *App) billCard() ui.Element {
 				if !a.uptimeKnown() {
 					return reading{value: "—", col: pal.Text3}
 				}
-				return reading{value: hms(a.uptimeAt(a.now())), col: pal.Text, tip: "从这台 GPU 分配给你（开始计费）算起"}
+				return reading{value: hms(a.uptimeAt(a.now())), col: pal.Text, tip: a.assignedAt() + " 分配给你，从那时开始计费"}
 			})
 			a.metric("本次已花", 20, a.timed(a.spentReading))
 		})
@@ -344,6 +345,8 @@ func (a *App) modelState() (string, s.Color) {
 		return "运行中", pal.Success
 	case a.wakeFailed():
 		return "唤醒失败", pal.Danger
+	case a.loadFailed():
+		return "加载失败", pal.Danger
 	case a.connected:
 		return "未加载", pal.Muted
 	}
@@ -374,8 +377,11 @@ func (a *App) modelHeadline() headline {
 		h.text, h.col, h.hint = "正在装载模型", pal.Text, ""
 		if target := a.loadingID(); target != "" {
 			h.text = "正在装载 " + a.modelName(target)
-			if target == a.switching && !a.switchAt.IsZero() {
-				h.timer = mmss(a.now().Sub(a.switchAt).Seconds())
+			if target == a.switching {
+				h.hint = a.loadWait(target)
+				if !a.switchAt.IsZero() {
+					h.timer = mmss(a.now().Sub(a.switchAt).Seconds())
+				}
 			}
 		}
 	case online && m != nil:
@@ -384,6 +390,8 @@ func (a *App) modelHeadline() headline {
 		h.text, h.col, h.hint, h.model = alias, pal.Text, "", true
 	case a.wakeFailed():
 		h.text, h.col, h.hint = "唤醒失败", pal.Text, ""
+	case a.loadFailed():
+		h.text, h.col, h.hint = a.modelName(a.fault.id)+" 没加载成", pal.Text, ""
 	case a.connected && len(a.catalog) == 0:
 		h.text, h.hint = "实例已就绪，还没有模型", "添加一个就能加载，移除过的也可以放回来。"
 	case a.connected:
@@ -420,7 +428,7 @@ func (a *App) beforeWake() string {
 }
 
 func (a *App) modelCard() ui.Element {
-	return card(1, "当前模型", "一台机器同时跑一个，随时可以换", func() { a.pill(a.modelState) }, func() {
+	return card(1, "当前模型", "", func() { a.pill(a.modelState) }, func() {
 		// One headline that morphs letter by letter as the state changes (Magic Move).
 		h := ui.NewMemo(a.timed(a.modelHeadline))
 		ui.Row().Style(s.Gap(12), s.Align(s.End)).Children(func() {
@@ -432,9 +440,15 @@ func (a *App) modelCard() ui.Element {
 					change = morph
 				}
 				text := func() string { return h.Get().text }
+				tip := a.follow(func() string {
+					if _, alias, _ := a.servedModel(); model && alias != "" && alias != text() {
+						return text() + "\n服务端里叫 " + alias
+					}
+					return text()
+				})
 				ui.Text(text).Style(titleFace(func() float32 { return h.Get().size }),
 					s.TextColor(func() s.Color { return h.Get().col }), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60), colorMotion).
-					Tooltip(text).ContentTransition(change)
+					Tooltip(tip).ContentTransition(change)
 			})
 			ui.Show(func() bool { return h.Get().timer != "" }, func() {
 				words(func() string { return h.Get().timer }, 13, pal.Text3, digits(), s.NoWrap(true))
@@ -456,6 +470,7 @@ func (a *App) modelCard() ui.Element {
 		}), func() {
 			ui.Row().Style(liveMotion).Children(func() { a.button("添加模型", button{do: a.openManage}) })
 		})
+		a.loadFaultRows()
 		a.jobRows()
 		a.servedRows()
 	})
@@ -531,10 +546,6 @@ func (a *App) servedRows() {
 		}
 		return id, alias, online
 	}
-	alias := a.follow(func() string { _, alias, _ := serving(); return alias })
-	ui.Show(func() bool { return alias() != "" }, func() {
-		words(alias, 12, pal.Text3, s.Font(fontMono), s.SingleLine(true), liveMotion).Tooltip(alias).ContentTransition(morph)
-	})
 	ui.For(a.follow(func() []modelFacts {
 		id, _, _ := serving()
 		m := a.modelByID(id)
@@ -613,8 +624,8 @@ func (a *App) servedRows() {
 			a.meter("机器磁盘", func(st *Status) (used, total float64) { return st.DiskUsed, st.DiskTotal })
 		})
 	})
-	// With no server and no model answering there is nothing to count: no row of dashes.
-	ui.Show(a.follow(func() bool { return a.reporting() || a.access.Llama.OK }), func() {
+	// With no model answering there is nothing to count: no row of dashes.
+	ui.Show(a.follow(func() bool { _, _, online := serving(); return online }), func() {
 		ui.Row().Style(s.Wrap(true), s.GapX(32), s.GapY(12), liveMotion).Children(func() {
 			llm := func() *LLMServer {
 				if a.reporting() && a.status.LLM != nil && a.status.LLM.Online {
@@ -662,7 +673,7 @@ func (a *App) servedRows() {
 					return "模型库是空的"
 				}})
 			})
-			unload := a.button("卸载", button{look: is(danger), off: func() string {
+			unload := a.button("卸载", button{off: func() string {
 				if !a.connected {
 					return "后端没连上"
 				}
@@ -805,7 +816,7 @@ func (a *App) mcpManual() *manualStart {
 }
 
 func (a *App) accessCard() {
-	card(4, "接入", "换了机器和模型，地址都不变。绿灯表示刚从这台电脑试过，能用。", func() {
+	card(4, "接入", "", func() {
 		a.button("更多设置", button{look: is(ghost), do: func() { a.page = "connection" }})
 	}, func() {
 		ways := ui.NewMemoFunc(a.follow(a.waysIn), func(x, y []wayIn) bool { return slices.EqualFunc(x, y, wayIn.same) })
@@ -989,7 +1000,12 @@ func (a *App) wayRow(first wayIn, w func() wayIn) {
 					return pal.Danger
 				}
 				return pal.Muted
-			}, 8)
+			}, 8).Tooltip(func() string {
+				if w().state == "ok" {
+					return "刚从这台电脑试过，能用。换了机器和模型，地址也不变"
+				}
+				return w().note
+			})
 			words(first.title, 14, pal.Text, s.FontWeight(650), s.NoWrap(true), s.MinWidth(124)) // the addresses line up
 			value := func() string { return w().value }
 			words(value, 12, pal.Text3, s.Font(fontMono), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(value)
