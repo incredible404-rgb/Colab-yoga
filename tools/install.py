@@ -679,31 +679,26 @@ assert xml.sax.saxutils.escape("<x>") == "&lt;x&gt;"
 assert callable(glob.glob) and uuid.uuid4() is not None
 
 # 2. OAuth2, google-auth, google-auth-oauthlib, and cryptography RSA backend (offline).
-client_cfg = cb._load_client_config()
-assert isinstance(client_cfg, dict) and client_cfg
-assert cb.Request() is not None
-creds = cb.Credentials(
+import pathlib
+account = cb.account
+creds = account.Credentials(
     token="smoke-tok",
     refresh_token="smoke-ref",
     token_uri="https://oauth2.googleapis.com/token",
     client_id="smoke-id",
     client_secret="smoke-sec",
-    scopes=cb._cli_auth.PUBLIC_SCOPES,
 )
 assert json.loads(creds.to_json())["refresh_token"] == "smoke-ref"
-flow = cb.InstalledAppFlow.from_client_config(client_cfg, cb._cli_auth.PUBLIC_SCOPES)
-flow.redirect_uri = cb._cli_auth.REMOTE_REDIRECT_URI
-auth_url, _ = flow.authorization_url(prompt="select_account consent", token_usage="remote")
-assert auth_url.startswith("https://")
+assert account.load("google.auth.transport.requests").Request() is not None
+assert account.begin_login(pathlib.Path.home() / "login.json").startswith("https://accounts.google.com/")
 from google.auth.crypt import rsa as _google_rsa
 assert hasattr(_google_rsa, "RSASigner") and hasattr(_google_rsa, "RSAVerifier")
 
 # 3. colab_cli client, Pydantic models, session store (isolated HOME) and ContentsClient.
-from google.auth.transport.requests import AuthorizedSession
-from colab_cli.client import Client, Prod
-assert Client(Prod, AuthorizedSession(creds)) is not None
-assert cb.resolve_assign_shape(cb.Accelerator.A100, high_mem=True) == cb.Shape.HIGH_RAM
-asgn = cb.Assignment(
+account.TOKENS.read = lambda: json.dumps({"token": "t", "refresh_token": "r", "client_id": "c", "client_secret": "s",
+                                          "expiry": "2099-01-01T00:00:00Z"})
+assert account.connect().client.colab_domain.startswith("https://colab.")
+asgn = account.Assignment(
     endpoint="ep-smoke",
     runtimeProxyInfo={"token": "tok", "tokenExpiresInSeconds": 60, "url": "https://example.invalid"},
 )
@@ -857,8 +852,14 @@ def check_console(paths: InstallPaths, run_tests_flag: bool = True, capture: boo
 
 def _run_py_test(label: str, cmd: list[str]) -> tuple[str, bool, float, str]:
     t0 = time.perf_counter()
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **_quiet_kwargs())
-    return label, r.returncode == 0, time.perf_counter() - t0, (r.stdout or "") + (r.stderr or "")
+    r = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.DEVNULL, **_quiet_kwargs(),
+        # A test that forgets to replace the sign-in fails, instead of using that of whoever runs it.
+        env={**os.environ, "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring"},
+    )
+    dt = time.perf_counter() - t0
+    return label, r.returncode == 0, dt, (r.stdout + r.stderr)
 
 
 def _ordered_bridge_tests(repo: Path) -> list[Path]:

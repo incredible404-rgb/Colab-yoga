@@ -69,6 +69,12 @@ An agent can also manage the machine: check the balance, switch models, change t
 - To use it from a phone or another computer, set up [Tailscale](docs/guide.en.md#from-a-phone-or-another-computer).
 - Colab takes machines back on its own, usually after about 12 hours, or up to about 24 on Pro+. Do not leave the only copy of anything important there.
 - Google decides which GPUs you can get and whether one is free.
+- **Keep a positive compute unit balance.** Under [Colab's rules](https://research.google.com/colaboratory/faq.html), free users may not bypass the notebook interface the way this does, and a paid account whose balance is used up falls back to the rules for free users. Using several accounts to get around limits is not allowed either. Google can restrict or close an account at any time; whether and how to use this is your decision.
+- 一直抢 ("keep grabbing") sends one request at a time, at least 3 seconds after the last refusal, and slows down when Colab says it asks too often. Google does not say that asking repeatedly like this is allowed. If that worries you, do not use it.
+
+## Prefer the command line?
+
+The same can be done in a terminal with [colab-llm](https://github.com/incredible404-rgb/colab-gpu-llm-service), a command line tool without a window. It does not need Colab-yoga. Both share one Google sign-in and recognise each other's machines.
 
 ## More
 

@@ -40,7 +40,7 @@ import keep_policy
 _SANDBOX = tempfile.mkdtemp(prefix="colab-yoga-test-")
 atexit.register(shutil.rmtree, _SANDBOX, ignore_errors=True)
 cb._colab_yoga_config_dir = lambda: _SANDBOX
-from test_auth_failures import MemoryTokenStore, isolate_token_store
+from test_auth_failures import isolate_token_store
 
 # No test may touch the real keyring entry or ~/.config/colab-cli/token.json.
 isolate_token_store()
@@ -84,8 +84,9 @@ class WakeReuseTests(unittest.TestCase):
             self.calls["upload"] += 1
             raise _Stop()
 
-        def allocate(name, gpu):
+        def allocate(name, gpu, grab=None, ignore=()):
             self.calls["allocate"] += 1
+            self.ignored = ignore
             return types.SimpleNamespace(name=name, endpoint="new", accelerator="G4", url="u", token="t")
 
         fake_state = types.SimpleNamespace(
@@ -96,6 +97,8 @@ class WakeReuseTests(unittest.TestCase):
             history=None,
         )
         patch(cb, "state", fake_state)
+        patch(cb.account, "connect", lambda: fake_state)
+        patch(cb.account, "SessionState", lambda **kw: self._sess(kw["name"], kw["endpoint"], kw["accelerator"]))
         patch(cb, "_has_valid_token", lambda: True)
         patch(cb, "_wait_for_runtime_ready", lambda s, timeout_s=0: self.ready)
         patch(cb, "_allocate_fresh_session", allocate)
@@ -244,6 +247,7 @@ class WakeReuseTests(unittest.TestCase):
         self._wake()
         self.assertEqual(self.calls["unassign"][0], "vm1")  # the old model's instance, on purpose
         self.assertEqual(self.calls["allocate"], 1)
+        self.assertEqual(self.ignored, ("vm1",))  # known before: no reason to give the new one back
 
     def test_failed_wake_releases_only_what_it_allocated(self) -> None:
         # upload fails right after a fresh allocation: that instance goes back, the error is
@@ -641,33 +645,12 @@ class AuthStatusTests(unittest.TestCase):
 
 class AccountEmailCredsReuseTests(unittest.TestCase):
     def test_email_comes_from_the_creds_just_checked_without_reloading_the_token(self) -> None:
-        tmp = Path(tempfile.mkdtemp())
-        profile = tmp / "account_profile.json"
+        profile = Path(tempfile.mkdtemp()) / "account_profile.json"
         creds = types.SimpleNamespace(valid=True, expired=False, refresh_token="r" * 30, token="t")
         profile.write_bytes(json.dumps({"fp": ("r" * 30)[-20:], "email": "cached@example.com"}).encode())
-        saved = (cb.TOKEN_STORE, cb.ACCOUNT_PROFILE_CACHE_PATH, cb._CHECKED_CREDS, cb.Credentials)
-        boom = types.SimpleNamespace(from_authorized_user_info=lambda *a: (_ for _ in ()).throw(AssertionError("reloaded")))
-        try:
-            cb.TOKEN_STORE, cb.ACCOUNT_PROFILE_CACHE_PATH = MemoryTokenStore("{}"), str(profile)
-            cb._CHECKED_CREDS, cb.Credentials = creds, boom
+        with mock.patch.object(cb, "ACCOUNT_PROFILE_CACHE_PATH", str(profile)), mock.patch.object(cb.account, "connect"), \
+                mock.patch.object(cb.account, "checked", lambda: creds):
             self.assertEqual(cb._get_account_email(), "cached@example.com")
-        finally:
-            cb.TOKEN_STORE, cb.ACCOUNT_PROFILE_CACHE_PATH, cb._CHECKED_CREDS, cb.Credentials = saved
-
-    def test_has_valid_token_remembers_what_it_validated(self) -> None:
-        token = MemoryTokenStore("{}")
-        creds = types.SimpleNamespace(valid=True, expired=False, refresh_token="r")
-        fake_creds_cls = types.SimpleNamespace(from_authorized_user_info=lambda *a: creds)
-        saved = (cb.TOKEN_STORE, cb.Credentials, cb._CHECKED_CREDS)
-        try:
-            cb.TOKEN_STORE, cb.Credentials = token, fake_creds_cls
-            self.assertTrue(cb._has_valid_token())
-            self.assertIs(cb._CHECKED_CREDS, creds)
-            token.delete()
-            self.assertFalse(cb._has_valid_token())
-            self.assertIsNone(cb._CHECKED_CREDS)
-        finally:
-            cb.TOKEN_STORE, cb.Credentials, cb._CHECKED_CREDS = saved
 
 
 class LazyImportTests(unittest.TestCase):
@@ -1340,24 +1323,11 @@ class AuthCodeSessionStoreTests(unittest.TestCase):
 
         self.emails = []  # what _get_account_email answers: before the bind, then after it
         self.cleared = 0
-        creds = types.SimpleNamespace(to_json=lambda: "{}")
-
-        class FakeFlow:
-            credentials = creds
-
-            def fetch_token(self, code):
-                pass
-
-        flow_cls = types.SimpleNamespace(from_client_config=lambda *a, **k: FakeFlow())
-
         def clear():
             self.cleared += 1
 
-        patch(cb, "_load_client_config", lambda: {})
-        patch(cb, "InstalledAppFlow", flow_cls)
-        self.token = MemoryTokenStore()
-        patch(cb, "TOKEN_STORE", self.token)
-        patch(cb, "PKCE_VERIFIER_PATH", str(self.tmp / "pkce.txt"))
+        self.bound = []
+        patch(cb.account, "finish_login", lambda code, pending: self.bound.append(code))
         patch(cb, "ACCOUNT_PROFILE_CACHE_PATH", str(self.tmp / "profile.json"))
         patch(cb, "_get_account_email", lambda: self.emails.pop(0))
         patch(cb, "_clear_local_session_store", clear)
@@ -1376,11 +1346,13 @@ class AuthCodeSessionStoreTests(unittest.TestCase):
                 raise RuntimeError("offline")
             return list(self.assigned)
 
-        patch(cb, "state", types.SimpleNamespace(
+        state = types.SimpleNamespace(
             _client="c", _sessions="s",
             client=types.SimpleNamespace(list_assignments=list_assignments),
             store=types.SimpleNamespace(list=lambda: dict(self.store), remove=lambda n: self.store.pop(n, None)),
-        ))
+        )
+        patch(cb, "state", state)
+        patch(cb.account, "connect", lambda: state)
 
     def tearDown(self) -> None:
         for (obj, name), val in self._saved.items():
@@ -1390,12 +1362,11 @@ class AuthCodeSessionStoreTests(unittest.TestCase):
         self.emails = [old, new]
         with contextlib.redirect_stdout(io.StringIO()):
             cb.cmd_auth_code("the-code")
-        self.assertEqual(self.token.raw, "{}")  # the new token is saved either way
+        self.assertEqual(self.bound.pop(), "the-code")
 
     def test_same_account_keeps_the_named_sessions(self) -> None:
         self._bind("me@example.com", "Me@Example.com")
         self.assertEqual(self.cleared, 0)
-        self.assertIsNone(cb.state._client)  # but the client is rebuilt from the new token
 
     def test_a_different_account_drops_only_sessions_it_does_not_hold(self) -> None:
         self._bind("me@example.com", "other@example.com")

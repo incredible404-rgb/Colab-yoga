@@ -3,6 +3,9 @@
 first start: what registers a model and writes its boot script. All of it runs on the bundled
 Python. tools/model_kit.json pins the commit and every file's SHA-256.
 
+Two more of its files are part of the bridge itself, and so are kept in bridge/ here: how to talk to the Google
+account and to google-colab-cli is written once, there. Change them there; --pin brings them over.
+
   python tools/model_kit.py --pin <clone> [<commit>]   # move the pin to a commit of a clone
 """
 from __future__ import annotations
@@ -22,6 +25,8 @@ FILES = (
     "scripts/colab_sync.py", "scripts/gguf_remote.py", "scripts/local_mcp.mjs", "scripts/local_mcp.py",
     "scripts/secrets_config.py", "scripts/stdio_utf8.py", "scripts/webui_console.py",
 )
+BRIDGE_FILES = ("scripts/colab_account.py", "scripts/lazy_import.py")
+BRIDGE = Path(__file__).resolve().parents[1] / "bridge"
 STAMP = "KIT"  # holds the commit, for the bridge to see that the list was made by another
 
 
@@ -37,7 +42,12 @@ def pin(clone: Path, commit: str = "HEAD") -> None:
     commit = subprocess.run(["git", "-C", str(clone), "rev-parse", commit], check=True, capture_output=True,
                             text=True).stdout.strip()
     files = {name: _sha(_from_clone(clone, commit, name)) for name in FILES}
-    LOCK.write_text(json.dumps({"repository": REPOSITORY, "commit": commit, "files": files}, indent=2) + "\n",
+    shared = {}
+    for name in BRIDGE_FILES:
+        data = _from_clone(clone, commit, name)
+        (BRIDGE / Path(name).name).write_bytes(data)
+        shared[name] = _sha(data)
+    LOCK.write_text(json.dumps({"repository": REPOSITORY, "commit": commit, "files": files, "bridge": shared}, indent=2) + "\n",
                     encoding="utf-8", newline="\n")
     print(f"model kit: pinned {commit}")
 

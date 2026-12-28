@@ -21,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import colab_account as account  # noqa: E402
 import colab_yoga_bridge as cb  # noqa: E402
 import test_keep  # noqa: E402
 
@@ -336,14 +337,18 @@ class SilentColabTests(test_keep.Case):
             def request(self, *args, timeout=None, **kw):
                 limits.append(timeout)
                 raise OSError("enough")
-        with mock.patch.object(cb, "AuthorizedSession", Session), mock.patch.object(cb, "_CHECKED_CREDS", None), mock.patch.dict(cb.os.environ):
-            cb._signed_in(None)
-            for limit in (None, cb.GRAB_REQUEST_S):  # a plain wake, then what --grab sets for itself
+        google = account.load("google.auth.transport.requests")
+        self.addCleanup(account.forget_connection)
+        with mock.patch.object(google, "AuthorizedSession", Session), mock.patch.object(account, "_credentials", lambda: "good"), \
+                mock.patch.dict(cb.os.environ):
+            account.forget_connection()
+            client = account.connect().client
+            for limit in (None, account.WAIT_REQUEST_S):  # a plain wake, then what --grab sets for itself
                 if limit:
                     cb.os.environ["COLAB_CLI_REQUEST_TIMEOUT"] = str(limit)
                 with self.assertRaises(OSError):
-                    cb.state._client.list_assignments()
-        self.assertEqual(limits, [cb.HTTP_TIMEOUT_S, cb.GRAB_REQUEST_S])
+                    client.list_assignments()
+        self.assertEqual(limits, [account.HTTP_TIMEOUT_S, account.WAIT_REQUEST_S])
         self.assertGreaterEqual(min(limits), 45, "Colab holds a request it cannot fill for about 30 s")
 
     def test_the_keeper_outlives_a_colab_that_takes_the_connection_and_says_nothing(self) -> None:
@@ -362,11 +367,15 @@ class SilentColabTests(test_keep.Case):
             return listed()[:2]
         cb.state.sync_sessions = sync
         cb.state.store.list = lambda: []
-        for name, value in {"_safe_sync_sessions": REAL_SYNC, "ledger_poll": test_keep.REAL_LEDGER_POLL, "HTTP_TIMEOUT_S": 0.05,
-                            "_CHECKED_CREDS": None, "_ACCOUNT_ID": "", "Prod": lambda: types.SimpleNamespace(domain=where, api=where)}.items():
+        for name, value in {"_safe_sync_sessions": REAL_SYNC, "ledger_poll": test_keep.REAL_LEDGER_POLL, "_ACCOUNT_ID": ""}.items():
             self.enterContext(mock.patch.object(cb, name, value))
-        cb._signed_in(types.SimpleNamespace(before_request=lambda *a, **k: None))
-        cb.state.client = cb.state._client
+        official = account.load("colab_cli.client")
+        for name, value in {"HTTP_TIMEOUT_S": 0.05, "Prod": lambda: official.Prod(domain=where, api=where),
+                            "_credentials": lambda: types.SimpleNamespace(before_request=lambda *a, **k: None)}.items():
+            self.enterContext(mock.patch.object(account, name, value))
+        self.addCleanup(account.forget_connection)
+        account.forget_connection()
+        cb.state.client = account.connect().client
         keeper = threading.Thread(target=cb.cmd_keeper, daemon=True)
         keeper.start()
         keeper.join(15)
