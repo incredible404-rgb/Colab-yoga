@@ -916,7 +916,7 @@ func TestAWakeSaysWhatItCostsBeforeItIsClicked(t *testing.T) {
 	stateIdle(a)
 	a.gpu = "G4"
 	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "G4 每小时约 10 CU，余额大约够用 280 小时") || !hasTextPart(tt, "闲置 30 分钟自动释放") {
+	if !hasTextPart(tt, "G4 每小时约 12 CU，余额大约够用 233 小时") || !hasTextPart(tt, "闲置 30 分钟自动释放") {
 		t.Errorf("texts %q", tt.Texts())
 	}
 	a.gpu = "H100"
@@ -942,7 +942,7 @@ func TestTheBillRunsFromTheMachineOn(t *testing.T) {
 	a.gotMachine(`{"endpoint":"gpu-g4-x","accel":"G4"}`)
 	tt.Frame()
 	tt.Advance(time.Second)
-	for _, want := range []string{"计费中", "≈ 10 CU/h", "已经开始计费", "机器已分到"} {
+	for _, want := range []string{"计费中", "≈ 12 CU/h", "已经开始计费", "机器已分到"} {
 		if !hasTextPart(tt, want) {
 			t.Errorf("no %q; texts %q", want, tt.Texts())
 		}

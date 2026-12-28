@@ -2,6 +2,10 @@
 
 每个版本的安装包在 [Releases](https://github.com/incredible404-rgb/Colab-yoga/releases)。
 
+## 未发布
+
+- 登录页和唤醒前的提示里，G4 的费用改为每小时约 12 CU，也就是约 1.2 美元。原来写的 10 CU 已经过时。
+
 ## 1.0.0（2026-12-28）
 
 这一版之后，下载、登录、唤醒就能用上模型，不用再先配 Tailscale、导出模型清单。

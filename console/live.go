@@ -235,7 +235,7 @@ func (a *App) signInPage() {
 func (a *App) signInStart() {
 	title("登录 Google 账号", 34)
 	words("用来申请 Colab 的 GPU 和查余额。只需要做一次，之后会一直保持登录。", 14, pal.Text2)
-	words("跑大模型要用付费的 Colab 算力，单位是 CU，100 CU 约 10 美元。G4 每小时约 10 CU，也就是约 1 美元。还没有的话，登录后再买也行。", 13, pal.Text3, s.Pretty(true))
+	words(fmt.Sprintf("跑大模型要用付费的 Colab 算力，单位是 CU，100 CU 约 10 美元。G4 每小时约 %.0f CU，也就是约 %.1f 美元。还没有的话，登录后再买也行。", gpuRates["G4"], gpuRates["G4"]/10), 13, pal.Text3, s.Pretty(true))
 	a.button(a.follow(func() string {
 		if a.authBusy {
 			return "正在打开授权页…"
