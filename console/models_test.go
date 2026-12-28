@@ -804,7 +804,7 @@ func TestTheListsPlaceSaysWhereItIs(t *testing.T) {
 			t.Errorf("want %q (retry %v); texts %q", want, retry, tt.Texts())
 		}
 	}
-	says("还没有模型。点「管理」添加一个。", false)
+	says("还没有模型。贴一个 Hugging Face 链接就能添加。", false)
 	if hasTextPart(tt, "Gemma-4-31B (ARA Heretic Q8_0)") {
 		t.Error("no model names may be invented when there is no runners file")
 	}

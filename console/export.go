@@ -15,6 +15,9 @@ func (a *App) noModels() {
 		ui.Show(a.follow(func() bool { return a.listErr != "" && !a.listMaking }), func() {
 			a.button("重试", button{do: func() { a.once("models", a.makeList) }}, s.Padding(4, 12), s.FontSize(12))
 		})
+		ui.Show(a.follow(func() bool { return a.listErr == "" && !a.listMaking }), func() {
+			a.button("添加模型", button{do: a.openManage}, s.Padding(4, 12), s.FontSize(12))
+		})
 	})
 }
 
@@ -25,5 +28,5 @@ func (a *App) noModelsText() string {
 	case a.listErr != "":
 		return a.listErr
 	}
-	return "还没有模型。点「管理」添加一个。"
+	return "还没有模型。贴一个 Hugging Face 链接就能添加。"
 }

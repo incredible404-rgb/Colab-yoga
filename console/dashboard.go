@@ -385,7 +385,7 @@ func (a *App) modelHeadline() headline {
 	case a.wakeFailed():
 		h.text, h.col, h.hint = "唤醒失败", pal.Text, ""
 	case a.connected && len(a.catalog) == 0:
-		h.text, h.hint = "实例已就绪，还没有模型", "清单是空的。点左栏的「管理」添加，或把移除过的放回来。"
+		h.text, h.hint = "实例已就绪，还没有模型", "添加一个就能加载，移除过的也可以放回来。"
 	case a.connected:
 		h.text, h.hint = "实例已就绪，还没有模型", "点顶栏的「加载模型」，默认选中上次用的那个，再点一次就开始。"
 	case a.account.failures > 0 && a.billingUnconfirmed():
@@ -449,6 +449,12 @@ func (a *App) modelCard() ui.Element {
 				a.button(a.follow(func() string { return "唤醒 " + a.gpu }), button{off: a.wakeOff, do: a.wake})
 				a.grabButton(func() string { return "一直抢 " + a.gpu })
 			})
+		})
+		ui.Show(a.follow(func() bool {
+			_, _, online := a.servedModel()
+			return a.connected && !online && !a.loadingModel() && len(a.catalog) == 0 && a.listErr == "" && !a.listMaking
+		}), func() {
+			ui.Row().Style(liveMotion).Children(func() { a.button("添加模型", button{do: a.openManage}) })
 		})
 		a.jobRows()
 		a.servedRows()
@@ -792,8 +798,6 @@ type manualStart struct {
 func (a *App) mcpManual() *manualStart {
 	m := &manualStart{label: "启动", busy: a.mcpStarting}
 	switch {
-	case a.mcpStarting:
-		m.label = "启动中"
 	case a.mcpStartErr != "":
 		m.label = "重试"
 	}

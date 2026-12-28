@@ -146,7 +146,7 @@ func (a *App) creditsBlock() {
 				words(a.timed(func() string { _, text := a.creditText(); return text }), 12, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
 			})
 			all := a.button("每一批", button{look: is(ghost), do: func() { open.Set(!open.Peek()) }}, s.Padding(4, 12), s.FontSize(12), s.NoShrink(true))
-			ui.Popover(all, open, func(ui.Element) { a.creditsPanel() })
+			popover(all, open, func(ui.Element) { a.creditsPanel() })
 		})
 	})
 }

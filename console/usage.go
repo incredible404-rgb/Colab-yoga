@@ -73,7 +73,7 @@ func (a *App) usageBlock() {
 				ui.Show(a.follow(hasPast), func() {
 					open := ui.NewSignal(false)
 					past := a.button("往次", button{look: is(ghost), do: func() { open.Set(!open.Peek()) }}, s.Padding(4, 12), s.FontSize(12), s.NoShrink(true))
-					ui.Popover(past, open, func(panel ui.Element) {
+					popover(past, open, func(panel ui.Element) {
 						panel.Style(s.Padding(0))
 						a.historyPanel()
 					}, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8, EdgeMargin: 12})

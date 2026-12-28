@@ -384,12 +384,7 @@ func (a *App) manageDialog() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.TextInput(add.link).Placeholder("huggingface.co/作者/模型").OnSubmit(a.on(a.inspectLink)).
 				Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(0)).Label("模型链接").Focus()
-			a.button(a.follow(func() string {
-				if add.busy == "inspect" {
-					return "检查中"
-				}
-				return "检查"
-			}), button{look: func() look {
+			a.button("检查", button{look: func() look {
 				if len(add.variants) > 0 && add.checked == strings.TrimSpace(add.link.Get()) {
 					return outline
 				}
@@ -404,11 +399,15 @@ func (a *App) manageDialog() {
 				return ""
 			}, do: a.inspectLink})
 		})
-		ui.Show(a.follow(func() bool { return add.busy != "" }), func() {
+		doing := ""
+		ui.Show(a.lasting(func() bool { return add.busy != "" }), func() {
 			ui.Column().Style(s.Gap(8), rowMotion).Children(func() {
 				band(1, s.Height(2), s.Width(s.Fill))
 				words(a.follow(func() string {
-					switch add.busy {
+					if add.busy != "" {
+						doing = add.busy // the line outlasts a short job
+					}
+					switch doing {
 					case "add":
 						return "正在登记并更新模型清单…"
 					case "remove":
@@ -521,7 +520,15 @@ func (a *App) working() string {
 func (a *App) libraryList() {
 	ui.ScrollView().Style(s.MaxHeight(300), s.Padding(4, 14, 4, 12), s.Radius(radiusControl), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
-			words("清单是空的。", 13, pal.Text3, s.Margin(8, 0))
+			ui.Column().Style(s.Gap(4), s.Margin(10, 0)).Children(func() {
+				words("还没有模型", 14, pal.Text, s.FontWeight(600))
+				words(a.follow(func() string {
+					if len(a.add.removed) > 0 {
+						return "在上面贴一个链接来添加，或把下面移除过的放回来。"
+					}
+					return "在上面贴一个 Hugging Face 链接，点「检查」就能添加。"
+				}), 12, pal.Text3, s.Pretty(true))
+			})
 		})
 		ui.For(a.follow(a.groups), groupKey, func(g modelGroup) {
 			key := g.Key

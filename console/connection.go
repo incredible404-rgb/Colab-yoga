@@ -96,8 +96,8 @@ func (a *App) runtimeCard() {
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 			a.button(a.follow(func() string {
 				switch {
-				case a.waking && a.grab == nil:
-					return "唤醒部署中…"
+				case a.waking && a.grab == nil && !a.redeploying:
+					// as it was: the bar and the card say how it goes, and nothing here moves
 				case a.acct.Active > 0:
 					return "重新部署后端"
 				}
@@ -120,11 +120,12 @@ func (a *App) runtimeCard() {
 
 func (a *App) serverCard() {
 	card(3, "Colab 上的后端", "跑在那台机器上的程序，管加载模型和到点释放。平时不用管，断了会自己连回来。", nil, func() {
+		discovering := a.lasting(func() bool { return a.discovering })
 		state := func() (s.Color, string) {
 			switch {
 			case a.connected:
 				return pal.Success, "已连接"
-			case a.discovering:
+			case discovering():
 				return pal.Warning, "正在连接…"
 			case a.serverURL == "" || a.gone():
 				return pal.Muted, "没有实例"
@@ -132,7 +133,7 @@ func (a *App) serverCard() {
 			return pal.Danger, "连不上，正在自动重试"
 		}
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			a.statusDot(func() s.Color { col, _ := state(); return col }, 7, func() bool { return a.discovering })
+			a.statusDot(func() s.Color { col, _ := state(); return col }, 7, discovering)
 			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2, s.Grow(1)).ContentTransition(crossfade)
 			a.button("重新连接", button{off: func() string {
 				switch {
@@ -183,9 +184,10 @@ func (a *App) bridgeCard() {
 			})
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
+			working := a.lasting(func() bool { return a.mcpStarting })
 			state := func() (s.Color, string) {
 				switch {
-				case a.mcpStarting:
+				case working():
 					return pal.Warning, "正在处理…"
 				case a.mcpStartErr != "":
 					return pal.Danger, a.mcpStartErr

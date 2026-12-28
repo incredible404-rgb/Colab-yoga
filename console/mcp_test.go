@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReadMCPStartReadsTheBridgeAnswer(t *testing.T) {
@@ -47,6 +48,7 @@ func TestMCPCardStartsWithTheGPUOff(t *testing.T) {
 		t.Error("starting the local MCP must not wake a GPU")
 	}
 	tt.Frame()
+	tt.Advance(busyWait + 50*time.Millisecond)
 	if !hasTextPart(tt, "正在处理…") {
 		t.Errorf("the card does not show the start in progress; texts %q", tt.Texts())
 	}
@@ -66,7 +68,7 @@ func TestMCPStartCannotBeDoubled(t *testing.T) {
 	if !a.mcpStarting {
 		t.Error("a second start while one runs must not end the first")
 	}
-	if m := a.mcpManual(); !m.busy || m.label != "启动中" {
+	if m := a.mcpManual(); !m.busy || m.label != "启动" {
 		t.Errorf("the card's button while starting: %+v", m)
 	}
 }

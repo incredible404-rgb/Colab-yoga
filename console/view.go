@@ -338,7 +338,7 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 			a.switchTo(a.pickID)
 		},
 	}, attrs...)
-	ui.Popover(b, a.pickOpen, func(ui.Element) {
+	popover(b, a.pickOpen, func(ui.Element) {
 		ui.Column().Style(s.Width(400), s.Padding(8), s.Gap(2)).Children(func() {
 			ui.For(a.follow(a.models), modelID, a.pickRow)
 			words("再点一次顶栏的按钮开始加载；下载并装载要几分钟。", 12, pal.Text3, s.Pretty(true), s.Margin(6, 10, 4, 10))
@@ -1157,6 +1157,9 @@ func (a *App) logBody() ui.Element {
 			ui.For(server, logLineKey, line)
 			words("本机", 12, pal.Text3, s.Margin(8, 0, 0, 0))
 			ui.For(a.follow(func() []logLine { return logLines(a.logs) }), logLineKey, line)
+			ui.Show(a.follow(func() bool { return len(a.logs)+len(a.serverLog) == 0 }), func() {
+				words("现在是空的。唤醒、加载和报错都会记在这里。", 12, pal.Text3, s.Pretty(true))
+			})
 		})
 	})
 }
@@ -1232,7 +1235,7 @@ type question struct {
 // confirmHere asks about one action in a small panel under the button that started it:
 // what it costs and the two answers. A click elsewhere or Escape is a no.
 func (a *App) confirmHere(anchor ui.Element, open *ui.Signal[bool], q question) {
-	ui.Popover(anchor, open, func(ui.Element) {
+	popover(anchor, open, func(ui.Element) {
 		ui.Column().Style(s.Width(300), s.Padding(14), s.Gap(10)).Children(func() {
 			words(a.follow(q.title), 14, pal.Text, s.FontWeight(650), s.Balance(true))
 			words(a.follow(q.cost), 13, pal.Text2, s.Pretty(true))

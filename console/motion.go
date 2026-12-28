@@ -61,6 +61,17 @@ var (
 		s.Enter(s.Opacity(0), s.Scale(0.2)),
 		s.Exit(s.Opacity(0), s.Scale(0.2)),
 	)
+	// A panel grows out of what opened it: MyGo scales it from the middle of the edge that faces
+	// its anchor, on whichever side it went. It does not fade in, for the reason at arrive.
+	panelMotion = s.Of(
+		ui.Animate(&ui.Transition{
+			Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond}},
+			ExitDuration: 120 * time.Millisecond,
+			ExitEase:     ui.EaseOut,
+		}),
+		s.Enter(s.Scale(0.88)),
+		s.Exit(s.Opacity(0), s.Scale(0.95)),
+	)
 	// Rows that come and go grow in and fold away (Collapse), and those below glide to their
 	// new place. Their own Size is left out: with MyGo 1.0.0-beta.14 a Size transition
 	// inside a wrapping row, whose children are measured at several widths in one frame,
@@ -202,6 +213,50 @@ func tone(el ui.Element, col func() s.Color) func() s.Color {
 		el.Repaint()
 	})
 	return c.Peek
+}
+
+// popover is ui.Popover with panelMotion: every panel of the console opens and closes alike.
+func popover(anchor ui.Element, open *ui.Signal[bool], fn func(panel ui.Element), place ...ui.Placement) {
+	ui.Popover(anchor, open, func(panel ui.Element) {
+		panel.Style(panelMotion)
+		fn(panel)
+	}, place...)
+}
+
+const (
+	busyWait = 300 * time.Millisecond // a job over sooner shows no sign of itself
+	busyHold = 500 * time.Millisecond // a sign once shown stays this long
+)
+
+// lasting is busy as the view shows it: a job that is over at once would only flash its line or
+// its band of light. What a job blocks is blocked from its start, by busy itself.
+func (a *App) lasting(busy func() bool) func() bool {
+	c, shown, held, now := ui.Current(), ui.NewSignal(false), false, busy()
+	cancel := func() {}
+	show := func() {
+		shown.Set(true)
+		held = true
+		c.After(busyHold, func() {
+			held = false
+			shown.Set(now)
+		})
+	}
+	change := func(on bool) {
+		now = on
+		cancel()
+		switch {
+		case held: // its time is not up: the end of it looks again
+		case !on:
+			shown.Set(false)
+		case !shown.Peek():
+			cancel = c.After(busyWait, show)
+		}
+	}
+	ui.Watch(a.follow(busy), func(on, _ bool) { change(on) })
+	if now {
+		change(true)
+	}
+	return shown.Get
 }
 
 // steady is a color that does not change, where tone gives one that does.

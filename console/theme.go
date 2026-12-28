@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -373,6 +374,7 @@ func (l appearance) theme(mode string) *ui.Theme {
 	t.Inverse, t.InverseText = p.Ink, p.InkText
 	t.Scrollbar = p.BorderStrong
 	t.Radius = radiusControl
+	t.TooltipDelay, t.TooltipWarm = 500*time.Millisecond, 400*time.Millisecond // the next one along shows at once
 	t.FontSize = 14
 	t.Font = l.sans()
 	return t

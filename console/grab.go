@@ -323,12 +323,7 @@ func (a *App) grabButton(name func() string, attrs ...s.Attr) {
 
 // stopGrabButton ends it. It stands in the top bar where the wake button was.
 func (a *App) stopGrabButton(attrs ...s.Attr) {
-	a.button(a.follow(func() string {
-		if a.grab != nil && a.grab.stopping {
-			return "正在停止…"
-		}
-		return "停止抢"
-	}), button{look: is(warn), do: a.stopGrab, off: func() string {
+	a.button("停止抢", button{look: is(warn), do: a.stopGrab, off: func() string {
 		if a.grab != nil && a.grab.stopping {
 			return a.grab.grabLine(a.now())
 		}

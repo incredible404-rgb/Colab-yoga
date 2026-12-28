@@ -246,7 +246,7 @@ func (a *App) signInStart() {
 			return "正在生成授权链接"
 		}
 		return ""
-	}, do: a.startBinding}, s.Margin(6, 0, 0, 0))
+	}, do: a.startBinding}, s.Margin(6, 0, 0, 0), s.MinWidth(170)) // room for either text
 	words("会在浏览器打开 Google 授权页。用的是 Google 官方 Colab 命令行工具的身份，页面上显示它的名字是正常的。", 12, pal.Text3)
 	// Signing in can be passed by: the log and the server address are worth reaching
 	// most when the authorization itself is what fails.

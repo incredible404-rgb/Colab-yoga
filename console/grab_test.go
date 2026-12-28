@@ -133,10 +133,10 @@ func TestStoppingAGrabTellsItsProcessAndIsNoFailure(t *testing.T) {
 	if got := told(); got != "this-one" {
 		t.Errorf("its process got %q", got)
 	}
-	if !tt.HasText("正在停止…") || !hasTextPart(tt, "最多 45 秒") {
+	if !hasTextPart(tt, "正在停止抢机器…") || !hasTextPart(tt, "最多 45 秒") {
 		t.Errorf("the window must say it waits for the request in flight; texts %q", tt.Texts())
 	}
-	if err := tt.Click("正在停止…"); err != nil || told() != "" {
+	if err := tt.Click("停止抢"); err != nil || told() != "" {
 		t.Errorf("a second click must not tell it again: %v", err)
 	}
 }

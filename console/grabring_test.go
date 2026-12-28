@@ -73,7 +73,10 @@ func TestWithNoModelListTheCardPointsToTheLibrary(t *testing.T) {
 	stateNoModel(a)
 	a.catalog = nil
 	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "点左栏的「管理」") || hasTextPart(tt, "默认选中上次用的那个") {
+	if !hasTextPart(tt, "添加一个就能加载") || hasTextPart(tt, "默认选中上次用的那个") {
 		t.Errorf("the card must not point to a button that cannot be used; texts %q", tt.Texts())
+	}
+	if err := tt.Click("添加模型"); err != nil || !a.add.open.Peek() {
+		t.Errorf("the way to the library: %v", err)
 	}
 }

@@ -261,6 +261,7 @@ func findCLI(name string) string {
 type agentShelf struct {
 	open     *ui.Signal[bool]
 	looked   bool
+	seen     bool // looked at least once: a new look keeps the last result till it takes long
 	mcpIssue string
 	found    []string // ids of the links whose agent is installed
 	linked   []string // of those, the ones set up
@@ -286,6 +287,7 @@ func (a *App) lookForAgents() {
 		found, linked, blocked := lookForLinks(links, homeDir())
 		a.apply(func() {
 			a.agents.mcpIssue = issue
+			a.agents.seen = true
 			a.agents.looked, a.agents.found, a.agents.linked, a.agents.blocked = true, found, linked, blocked
 		})
 	})
@@ -589,13 +591,16 @@ func (a *App) agentsDialog() {
 				})
 			})
 			section("让 agent 管这台机器", "无需先开 GPU。添加 MCP 后重新打开客户端，让它查余额或列出模型即可验证。", func() {
+				looking := a.lasting(func() bool { return !a.agents.looked })
 				ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
 					words(a.follow(func() string {
 						switch {
 						case a.localErr != "":
 							return a.localErr
-						case !a.agents.looked:
+						case looking():
 							return "正在检测本机 MCP 和已安装的客户端…"
+						case !a.agents.seen:
+							return ""
 						case a.agents.mcpIssue != "":
 							return a.agents.mcpIssue
 						}
