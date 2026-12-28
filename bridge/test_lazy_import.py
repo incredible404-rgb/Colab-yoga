@@ -43,15 +43,8 @@ class LazyImportTests(unittest.TestCase):
             "cb.state.store\nfrom colab_cli import auth, common, utils\nimport typer, rich.markdown\n"
             "try:\n    raise common.typer.Exit(3)\nexcept typer.Exit as e:\n    assert e.exit_code == 3\n"
             "assert type(utils.render_display_data({'text/markdown': 'x'})) is rich.markdown.Markdown\n"
-            "assert 'accounts.google' in str(auth.InstalledAppFlow.from_client_config(cb._load_client_config(), ['openid']).authorization_url())\n"
+            "assert 'accounts.google' in str(cb.account._flow().authorization_url())\n"
             "print('ok')"))
-
-    def test_an_error_is_told_apart_before_and_after_its_module_is_loaded(self) -> None:
-        self.assertEqual("ok", self.run_code(
-            "assert cb._grab_refusal(ValueError()) is None and 'colab_cli.client' not in sys.modules\n"
-            "import types\nfrom colab_cli.client import ColabRequestError, TooManyAssignmentsError\n"
-            "err = ColabRequestError('no', None, types.SimpleNamespace(status_code=503))\n"
-            "assert cb._grab_refusal(err)[1] is None and cb._grab_refusal(TooManyAssignmentsError())\nprint('ok')"))
 
 
 if __name__ == "__main__":

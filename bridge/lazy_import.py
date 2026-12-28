@@ -1,9 +1,11 @@
 """Loading third-party code when it is used, and only what is used.
 
-The bridge is a fresh process for every command, one every 40 to 80 s while the console runs, and
-importing colab-cli and all it wants took far longer than the work. `Lazy` puts a name off until its
-first use. `load` also keeps colab-cli and google-auth from importing what serves other commands than
-the bridge's (terminal output, signing in, service accounts): those names become Lazy too.
+Every command is a fresh process, and Colab-yoga starts one every 40 to 80 s while its window is open; importing
+colab-cli and all it wants took far longer than the work. `Lazy` puts a name off until its first use. `load` also
+keeps colab-cli and google-auth from importing what serves other commands than ours (terminal output, signing in,
+service accounts): those names become Lazy too.
+
+Colab-yoga carries this file and colab_account.py unchanged, as bridge/ files: change them in colab-gpu-llm-service.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ import sys
 import threading
 import types
 
-# Imported at the top of modules the bridge needs, for functions it does not call.
+# Imported at the top of modules we need, for functions we do not call.
 SPARED = (
     "google.auth.jwt", "google.oauth2.service_account",  # signing with a service account's key
     "google_auth_oauthlib.flow",  # colab-cli's own sign-in; auth_url and auth_code load it

@@ -67,6 +67,12 @@ agent 还可以帮你管理这台机器，比如查余额、换模型、改闲�
 - 手机或别的电脑要用，得另外设置 [Tailscale](docs/guide.md#从手机或别的电脑访问)。
 - Colab 自己也会收回机器，一般在 12 小时左右，Pro+ 最长约 24 小时。要紧的东西别只留在云端。
 - 能租到哪些型号、有没有空位，由 Google 决定。
+- **账号要一直有算力余额。** [Colab 的规则](https://research.google.com/colaboratory/faq.html)里，免费用户不能绕开笔记本界面这样使用；付费余额用完后，会退回免费用户的规则。它还禁止用多个账号绕开限制。Google 可以随时限制或停用账号，用不用、怎么用由你判断。
+- 「一直抢」一次只发一个申请，被拒后隔至少 3 秒再问，Colab 说太频繁就放慢。Google 没有写明允许这样反复申请，介意就不要用它。
+
+## 喜欢用命令行？
+
+同样的事可以在终端里做：装 [colab-llm](https://github.com/incredible404-rgb/colab-gpu-llm-service)，它是一个命令行工具，没有窗口，也不需要先装 Colab-yoga。两边共用同一份 Google 登录，也认得对方开的机器。
 
 ## 更多
 

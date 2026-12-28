@@ -7,7 +7,9 @@ description: Manage Colab-yoga on Windows or macOS. Install and connect agents, 
 
 Colab-yoga is a tray / menu-bar console (`Colab-yoga.exe` on Windows, `Colab-yoga.app` on macOS) plus a command-line bridge that manage one Colab GPU runtime: what it costs, which model runs on `:8081` (`llama-server` or `Strata`), whether each way in works, and releasing it when idle. While it runs, the model is at one address on this PC, `http://127.0.0.1:3427`.
 
-The package includes the model tools it needs from **colab-gpu-llm-service**. Use Colab-yoga to start a fresh machine, add a GGUF from a link, or load an exported model. Use the separate project for custom runner code or a notebook managed by that project.
+The package includes the model tools it needs from **colab-gpu-llm-service**. Use Colab-yoga to start a fresh machine, add a GGUF from a link, or load an exported model. The same work without a window is that project's command line tool, `colab-llm`: use it when the user wants the terminal, and use Colab-yoga for a machine Colab-yoga started.
+
+The account needs a positive compute unit balance: Colab does not allow this kind of use to free users, and a used-up balance falls back to their rules. Never use several accounts to get around a limit, and never write a loop of your own that asks for machines.
 
 `<app>` below is the folder holding `Colab-yoga.exe` / `Colab-yoga.app`, `runtime/` and `bridge/` (the release zip also holds this skill under `skills/colab-yoga/`): `%LOCALAPPDATA%\Programs\Colab-yoga` (Windows) or `~/Library/Application Support/Programs/Colab-yoga` (macOS) for an install, or wherever the release zip was unpacked. Settings and state live in `%LOCALAPPDATA%\Colab-yoga\` (Windows) or `~/Library/Application Support/Colab-yoga/` (macOS).
 

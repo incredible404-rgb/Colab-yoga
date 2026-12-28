@@ -105,7 +105,7 @@ def _stage_sandbox(sandbox_root: Path) -> tuple[Path, Path]:
     subprocess.run(
         [str(py), "-s", "-X", "utf8", "-c",
          f"import sys; sys.path.insert(0, {str(bridge_dir)!r}); import colab_yoga_bridge as cb; "
-         "cb.state._load(); cb.ColabRuntime._load(); cb.ContentsClient._load(); cb.InstalledAppFlow._load()"],
+         "cb.state._load(); cb.ColabRuntime._load(); cb.ContentsClient._load(); cb.account.load('google_auth_oauthlib.flow')"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env=_base_env(sandbox_root / "_warmup_state"), creationflags=NO_WINDOW, check=True,
     )
@@ -450,7 +450,7 @@ cb.requests.sessions.Session.request = _local_sess_req
 class _MemKeyring(KeyringBackend):
     priority = 10
     def __init__(self, tok):
-        self.data = {(cb.TokenStore.service, cb.TokenStore.username): tok}
+        self.data = {('google-colab-cli', 'oauth_token'): tok}
     def get_password(self, service, username):
         return self.data.get((service, username))
     def set_password(self, service, username, password):
