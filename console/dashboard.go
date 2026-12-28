@@ -579,7 +579,7 @@ func (a *App) servedRows() {
 				}
 				return a.status.TaskProgress
 			}, is(pal.Accent), "装载进度")
-			words(message, 12, pal.Text3, s.FontFeatures("tnum"), s.SingleLine(true)).Tooltip(message).ContentTransition(numeric)
+			words(message, 12, pal.Text3, s.FontFeatures("tnum"), s.SingleLine(true)).Tooltip(message).ContentTransition(crossfade)
 		})
 	})
 	ui.Show(a.follow(func() bool { return a.reporting() && a.status.VRAMTotal > 0 }), func() {
@@ -631,14 +631,14 @@ func (a *App) servedRows() {
 				}
 				return r
 			})
-			a.metric("最近一次推理", 16, func() reading {
+			a.fact("最近一次推理", 16, func() reading {
 				if l := llm(); l != nil {
 					return reading{value: ago(l.LastActiveAge), col: pal.Text}
 				}
 				return reading{value: "—", col: pal.Text}
 			})
 			ui.Show(a.follow(a.mcpShown), func() {
-				a.metric("模型用这台电脑", 16, func() reading {
+				a.fact("模型用这台电脑", 16, func() reading {
 					text, col := a.mcpSummary(pal)
 					return reading{value: text, col: col}
 				})
@@ -754,7 +754,7 @@ func (a *App) meter(label string, read func(*Status) (used, total float64)) {
 			}
 		}
 		return reading{value: "—", col: pal.Text3}
-	}, false)
+	})
 }
 
 // fullness is the color of a resource of which share is used: plain until it runs short. A

@@ -379,7 +379,7 @@ func (a *App) manageDialog() {
 		panel.Style(s.Width(560), s.Padding(22), s.Gap(16))
 		ui.Column().Style(s.Gap(6)).Children(func() {
 			title("管理模型", 22)
-			words("贴一个 Hugging Face 模型的链接来添加。这一步只登记，加载时才下载到 G4。", 13, pal.Text2, s.Pretty(true))
+			words("贴一个 Hugging Face 模型的链接来添加。", 13, pal.Text2, s.Pretty(true))
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.TextInput(add.link).Placeholder("huggingface.co/作者/模型").OnSubmit(a.on(a.inspectLink)).
@@ -400,13 +400,18 @@ func (a *App) manageDialog() {
 			}, do: a.inspectLink})
 		})
 		doing := ""
-		ui.Show(a.lasting(func() bool { return add.busy != "" }), func() {
-			ui.Column().Style(s.Gap(8), rowMotion).Children(func() {
-				band(1, s.Height(2), s.Width(s.Fill))
-				words(a.follow(func() string {
-					if add.busy != "" {
-						doing = add.busy // the line outlasts a short job
-					}
+		working := a.lasting(func() bool { return add.busy != "" })
+		// What it does, why it failed and otherwise a hint share one place, with room for two
+		// lines, so that nothing below moves under the pointer.
+		ui.Column().Style(s.Gap(7), s.Margin(-8, 0, 0, 0), s.MinHeight(45)).Children(func() {
+			ui.Box().Style(s.Height(2), s.Width(s.Fill)).Children(func() {
+				ui.Show(working, func() { band(1, s.Height(2), s.Width(s.Fill)) })
+			})
+			words(a.follow(func() string {
+				if add.busy != "" {
+					doing = add.busy // the line outlasts a short job
+				}
+				if working() {
 					switch doing {
 					case "add":
 						return "正在登记并更新模型清单…"
@@ -416,10 +421,19 @@ func (a *App) manageDialog() {
 						return "正在放回…"
 					}
 					return "正在读取每个版本的大小和显存需求…"
-				}), 12, pal.Text3)
-			})
+				}
+				if add.err != "" {
+					return add.err
+				}
+				return "这一步只登记，加载时才下载到 G4。"
+			}), 13, a.follow(func() s.Color {
+				if add.err != "" && !working() {
+					return pal.Warning
+				}
+				return pal.Text3
+			}), s.Pretty(true), s.FixedLineHeight(18)).ContentTransition(crossfade)
 		})
-		ui.Show(a.follow(func() bool { return add.err != "" }), a.addTrouble)
+		ui.Show(a.follow(func() bool { return add.noHelper || len(add.offers) > 0 }), a.addTrouble)
 		ui.Show(a.follow(func() bool { return len(add.variants) > 0 }), a.variantList)
 		looking := a.follow(func() bool { return len(add.variants) > 0 || len(add.offers) > 0 })
 		ui.Show(a.follow(func() bool { return len(add.variants) == 0 && len(add.offers) == 0 }), a.libraryList)
@@ -442,11 +456,10 @@ func (a *App) manageDialog() {
 	})
 }
 
-// addTrouble says why it did not work and, where there is one, the way on.
+// addTrouble is the way on from what did not work, where there is one.
 func (a *App) addTrouble() {
 	add := a.add
 	ui.Column().Style(s.Gap(8), s.Align(s.Start), rowMotion).Children(func() {
-		words(a.follow(func() string { return add.err }), 13, pal.Warning, s.Pretty(true))
 		ui.Show(a.follow(func() bool { return add.noHelper }), func() {
 			a.button("打开项目页", button{do: func() { a.openURL(llmServicePage) }}, s.Padding(4, 12), s.FontSize(12))
 		})

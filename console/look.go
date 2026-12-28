@@ -200,8 +200,8 @@ func (a *App) styleTile(x styleOf) {
 // swatches are colors to pick from, on the dark side and on the light one, and a field for any other.
 func (a *App) swatches(dark, light []option, now func() string, pick func(string)) {
 	in := here()
-	typed := ui.NewSignal(ui.Untrack(now))
-	ui.Watch(now, func(v, _ string) { typed.Set(v) })
+	typed, wrong := ui.NewSignal(ui.Untrack(now)), ui.NewSignal(false)
+	ui.Watch(now, func(v, _ string) { typed.Set(v); wrong.Set(false) })
 	var use ui.Element
 	take := func() {
 		v := strings.TrimSpace(typed.Peek())
@@ -209,9 +209,10 @@ func (a *App) swatches(dark, light []option, now func() string, pick func(string
 			v = "#" + v
 		}
 		if !hexColor.MatchString(v) {
-			a.flash("颜色写成 #4C7DFF 这样的六位")
+			wrong.Set(true)
 			return
 		}
+		wrong.Set(false)
 		a.from(use)
 		pick(strings.ToUpper(v))
 	}
@@ -235,6 +236,12 @@ func (a *App) swatches(dark, light []option, now func() string, pick func(string
 		ui.TextInput(typed).OnSubmit(a.on(take)).Style(field, s.Width(104)).Label("自定义颜色")
 		use = a.button("用这个", button{look: is(ghost), do: take}, smallButton)
 	})
+	words(func() string {
+		if wrong.Get() {
+			return "这个颜色认不出来，写成 #4C7DFF 这样的六位。"
+		}
+		return "" // its line is kept, so that what is below stays
+	}, 12, pal.Danger, s.FixedLineHeight(17), s.MinHeight(17))
 }
 
 // ─── By an agent ─────────────────────────────────────────────────────────────

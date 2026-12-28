@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -35,8 +36,23 @@ func (a *App) showToast(c *ui.Context) {
 
 func (a *App) console() {
 	a.topBar()
-	ui.Row().Style(s.Grow(1), s.Align(s.Stretch)).Children(func() {
-		ui.Split(a.navWidth, a.nav, a.pages).Style(s.Grow(1))
+	size := ui.Current().Size()
+	// tucked is how far the rail is out of the way: where the log would leave the page too narrow
+	// for its cards, the rail slides out as the log slides in, and comes back as it goes.
+	tucked := ui.AnimateTo(a.follow(func() float32 {
+		if a.logsOpen && size.Get().Width-a.navWidth.Get()-logWidth < pageRoom {
+			return 1
+		}
+		return 0
+	}), springEnter)
+	gone := ui.NewMemo(func() bool { return tucked.Get() > 0.998 })
+	ui.Row().Style(s.Grow(1), s.Align(s.Stretch), s.Overflow(s.ClipX)).Children(func() {
+		ui.Split(a.navWidth, a.nav, a.pages).Collapsed(gone.Get).Style(s.Grow(1), s.Dynamic(func() s.Attr {
+			if gone.Get() {
+				return s.MarginLeft(0)
+			}
+			return s.MarginLeft(-a.navWidth.Get() * max(tucked.Get(), 0))
+		}))
 		// The drawer's width rides a spring and the split beside it takes the rest, so the
 		// page narrows in step as the log slides in from the right edge.
 		drawer := ui.AnimateTo(a.follow(func() float32 {
@@ -339,8 +355,11 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 		},
 	}, attrs...)
 	popover(b, a.pickOpen, func(ui.Element) {
+		size := ui.Current().Size()
 		ui.Column().Style(s.Width(400), s.Padding(8), s.Gap(2)).Children(func() {
-			ui.For(a.follow(a.models), modelID, a.pickRow)
+			ui.ScrollView().Style(s.Width(s.Fill), s.Gap(2), s.MaxHeight(func() float32 { return size.Get().Height - 130 })).Children(func() {
+				ui.For(a.follow(a.models), modelID, a.pickRow)
+			})
 			words("再点一次顶栏的按钮开始加载；下载并装载要几分钟。", 12, pal.Text3, s.Pretty(true), s.Margin(6, 10, 4, 10))
 		})
 	})
@@ -1130,8 +1149,13 @@ func (a *App) pageHeader(name string, sub func() string) {
 
 // ─── Log drawer ───────────────────────────────────────────────────────────────
 
+const (
+	logWidth = 400
+	pageRoom = 560 // what the page needs beside the log
+)
+
 func (a *App) logPanel(shown *ui.Animated) {
-	const w = 400
+	const w = logWidth
 	ui.Box().Style(s.Width(func() float32 { return w * max(shown.Get(), 0) }), s.Overflow(s.ClipX), s.NoShrink(true),
 		s.Background(pal.Panel), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 		a.logBody().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Width(w),
@@ -1140,7 +1164,6 @@ func (a *App) logPanel(shown *ui.Animated) {
 }
 
 func (a *App) logBody() ui.Element {
-	line := func(l logLine) { words(l.text, 12, pal.Text2, s.Font(fontMono)) }
 	return ui.Column().Style(s.Padding(16), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			title("运行日志", 18, s.Grow(1))
@@ -1150,15 +1173,32 @@ func (a *App) logBody() ui.Element {
 			a.button("清空", button{look: is(ghost), do: a.clearLogs})
 			a.button("收起", button{look: is(ghost), do: func() { a.logsOpen = false }})
 		})
-		ui.ScrollView().Style(s.Grow(1), s.Padding(12), s.Radius(radiusGroup), s.Background(pal.Card), s.BorderWidth(1),
-			s.BorderColor(pal.Border), s.Gap(3), themeMotion).Children(func() {
-			server := a.follow(func() []logLine { return logLines(a.serverLog[max(0, len(a.serverLog)-120):]) })
-			ui.Show(a.follow(func() bool { return len(a.serverLog) > 0 }), func() { words("后端", 12, pal.Text3) })
-			ui.For(server, logLineKey, line)
-			words("本机", 12, pal.Text3, s.Margin(8, 0, 0, 0))
-			ui.For(a.follow(func() []logLine { return logLines(a.logs) }), logLineKey, line)
-			ui.Show(a.follow(func() bool { return len(a.logs)+len(a.serverLog) == 0 }), func() {
-				words("现在是空的。唤醒、加载和报错都会记在这里。", 12, pal.Text3, s.Pretty(true))
+		// Each has its own end to follow: in one list the latest of the first would be out of view.
+		ui.Show(a.follow(func() bool { return len(a.serverLog) > 0 }), func() {
+			a.logPart("后端", func() []string { return a.serverLog[max(0, len(a.serverLog)-120):] })
+		})
+		a.logPart("本机", func() []string { return a.logs })
+	})
+}
+
+// logPart is one of the two logs. It opens at its latest line and stays there as lines come,
+// until the reader scrolls up; then it holds still and offers the way back.
+func (a *App) logPart(name string, lines func() []string) {
+	at := ui.NewScrollState()
+	ui.Column().Style(s.Gap(6), s.Grow(1), s.Shrink(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+		words(name, 12, pal.Text3)
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().TrackScroll(at).FollowEnd().Style(s.Size(s.Fill), s.Padding(12), s.Radius(radiusGroup), s.Background(pal.Card), s.Gap(3), themeMotion).Children(func() {
+				ui.For(a.follow(func() []logLine { return logLines(lines()) }), logLineKey, func(l logLine) {
+					words(l.text, 12, pal.Text2, s.Font(fontMono))
+				})
+				ui.Show(a.follow(func() bool { return len(lines()) == 0 }), func() {
+					words("现在是空的。唤醒、加载和报错都会记在这里。", 12, pal.Text3, s.Pretty(true))
+				})
+			})
+			ui.Show(func() bool { return at.MaxY()-at.Y() > 24 }, func() {
+				a.button("回到最新", button{look: is(ink), do: func() { at.ScrollTo(0, math.MaxFloat32, springApple) }},
+					s.Padding(4, 12), s.FontSize(12), s.Position(s.Absolute), s.Right(14), s.Bottom(12)).Label("回到最新：" + name)
 			})
 		})
 	})
@@ -1499,16 +1539,22 @@ type reading struct {
 // metric is a labeled value whose digits roll to each new one, as an odometer: up for what
 // grows, down for what runs out.
 func (a *App) metric(label string, size float32, read func() reading) ui.Element {
-	return a.figure(label, size, read, true)
+	return a.figure(label, size, read, numeric)
+}
+
+// fact is a labeled value in words, or one whose unit changes with it ("59 分钟前", "1 小时前"):
+// digits that do not line up have no way to roll, so the new one takes the old one's place.
+func (a *App) fact(label string, size float32, read func() reading) ui.Element {
+	return a.figure(label, size, read, crossfade)
 }
 
 // clock is a metric that changes every second. Its digits do not roll: movement that never
 // ends says nothing, and kept the window drawing for as long as a server was connected.
 func (a *App) clock(label string, size float32, read func() reading) ui.Element {
-	return a.figure(label, size, a.timed(read), false)
+	return a.figure(label, size, a.timed(read))
 }
 
-func (a *App) figure(label string, size float32, read func() reading, roll bool) ui.Element {
+func (a *App) figure(label string, size float32, read func() reading, change ...ui.ContentTransition) ui.Element {
 	r := ui.NewMemo(a.follow(read))
 	return ui.Column().Style(s.Gap(3)).Tooltip(func() string { return r.Get().tip }).Children(func() {
 		// Lines of a set height: beside each other, one in Chinese and one in Latin letters
@@ -1516,8 +1562,8 @@ func (a *App) figure(label string, size float32, read func() reading, roll bool)
 		words(label, 12, pal.Text3, s.NoWrap(true), s.FixedLineHeight(17))
 		value := words(func() string { return r.Get().value }, size, func() s.Color { return r.Get().col }, digits(),
 			s.NoWrap(true), s.FixedLineHeight(size*1.4), s.FontWeight(500), colorMotion)
-		if roll {
-			value.ContentTransition(numeric)
+		if len(change) > 0 {
+			value.ContentTransition(change[0])
 		}
 		ui.Show(func() bool { return r.Get().sub != "" }, func() {
 			words(func() string { return r.Get().sub }, 12, pal.Text3)

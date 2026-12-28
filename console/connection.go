@@ -68,13 +68,13 @@ func (a *App) runtimeCard() {
 	card(1, "云端实例", "机房由 Google 按空闲分配，不能指定", nil, func() {
 		ui.Row().Style(s.Wrap(true), s.GapX(32), s.GapY(12), s.Align(s.Start)).Children(func() {
 			a.metric("运行中的实例", 20, func() reading { return reading{value: fmt.Sprintf("%d 台", a.acct.Active), col: pal.Text} })
-			a.metric("机房", 20, func() reading {
+			a.fact("机房", 20, func() reading {
 				if code, region := regionOf(a.acct.Endpoint); code != "" && a.acct.Active > 0 {
 					return reading{value: strings.TrimSpace(region + " " + code), col: pal.Text}
 				}
 				return reading{value: "—", col: pal.Text}
 			})
-			a.metric("GPU", 20, func() reading {
+			a.fact("GPU", 20, func() reading {
 				if a.acct.Accel == "" || a.acct.Active == 0 {
 					return reading{value: "—", col: pal.Text}
 				}
@@ -155,12 +155,10 @@ func (a *App) devicesCard() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.TextInput(a.tsURL).Placeholder("http://qwen.<你的网络>.ts.net:443").OnSubmit(a.on(a.saveAccessURLs)).
 				Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(120)).Label("Tailscale 地址")
-			a.button("保存", button{do: func() {
-				a.saveAccessURLs()
-				a.flash("已保存 Tailscale 地址")
-			}})
+			a.button("保存", button{do: a.saveAccessURLs})
 			a.button("怎么配置", button{look: is(ghost), do: func() { a.openURL(tailscaleGuide) }})
 		})
+		a.failure(func() bool { return a.tsErr != "" }, func() string { return "没有保存，重启后会丢：" + a.tsErr }, "再试一次", a.saveAccessURLs)
 	})
 }
 

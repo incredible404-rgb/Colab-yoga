@@ -178,6 +178,7 @@ type App struct {
 	touchErr          string             // why the last keep-alive failed: shown until one works or the countdown starts over
 	touchLeft         float64            // what the countdown had left then
 	unloadErr         string             // why the last unload failed: shown until that model is gone, or dismissed
+	tsErr             string             // why the address for other devices could not be written down
 	unloadErrID       string             // the model it was for
 	tokenStale        bool               // a control call was refused; the next discover refreshes the token
 	authBusy          bool
@@ -554,7 +555,7 @@ func (a *App) applyStatus(st *Status) {
 		id := a.switching
 		a.switching, a.switchAt = "", time.Time{}
 		if st.LLM != nil && st.LLM.Online && st.LLM.ModelID == id {
-			a.flash(a.modelName(id) + " 已就绪")
+			a.finished(a.modelName(id)+" 已就绪", "可以开始对话了。GPU 在计费，不用时记得释放。")
 		} else {
 			a.notify(a.modelName(id)+" 加载失败", st.TaskMessage)
 		}
@@ -611,6 +612,19 @@ func (a *App) notify(title, body string) {
 		n := mygo.NewNotification(mygo.NotificationOptions{Title: title, Body: body})
 		_ = n.Show()
 	}()
+}
+
+// finished says that something which took minutes is done. In front of the window a toast is
+// enough; whoever went on to something else hears it from the system.
+func (a *App) finished(title, body string) {
+	a.flash(title)
+	if a.past || a.win != nil && a.win.IsFocused() {
+		return
+	}
+	a.notice = title + "：" + body
+	if a.live {
+		go func() { _ = mygo.NewNotification(mygo.NotificationOptions{Title: title, Body: body}).Show() }()
+	}
 }
 
 // name is this build by its version and the interface it has, as the tray shows it.
@@ -1311,6 +1325,9 @@ func (a *App) followWake(id string, args []string) {
 					firstStatus = a.requestStatus()
 					a.wakeStage, a.wakeLine = len(wakeStages)-1, "后端已就绪"
 					a.logf("后端已就绪")
+					if grab == nil { // a machine that was grabbed has had its word
+						a.finished(a.wakeGPU+" 已就绪", "机器已经开始计费，现在可以加载模型。")
+					}
 				case strings.HasPrefix(line, "WAKE_ERROR:"):
 					reported = true
 					why := strings.TrimSpace(strings.TrimPrefix(line, "WAKE_ERROR:"))
@@ -1986,7 +2003,13 @@ func (a *App) moveModel(groupKey, id string, delta int) {
 func (a *App) saveAccessURLs() {
 	ts := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(a.tsURL.Peek()), "/"), "/v1")
 	a.tsURL.Set(ts)
-	_ = a.set.Set(map[string]any{"accessTailscaleURL": ts})
+	if err := a.set.Set(map[string]any{"accessTailscaleURL": ts}); err != nil {
+		a.tsErr = shortErr(err)
+		a.logf("Tailscale 地址没有保存：%v", err)
+	} else {
+		a.tsErr = ""
+		a.flash("已保存 Tailscale 地址")
+	}
 	a.invalidateModelAccess()
 }
 
