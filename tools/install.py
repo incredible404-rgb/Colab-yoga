@@ -848,6 +848,8 @@ def _run_py_test(label: str, cmd: list[str]) -> tuple[str, bool, float, str]:
     r = subprocess.run(
         cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
         stdin=subprocess.DEVNULL, **_quiet_kwargs(),
+        # A test that forgets to replace the sign-in fails, instead of using that of whoever runs it.
+        env={**os.environ, "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring"},
     )
     dt = time.perf_counter() - t0
     return label, r.returncode == 0, dt, (r.stdout + r.stderr)

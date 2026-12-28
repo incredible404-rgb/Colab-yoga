@@ -1,6 +1,6 @@
 {
   "repository": "incredible404-rgb/colab-gpu-llm-service",
-  "commit": "6120f1f4a81880fa135aa5fa188cea486b81c067",
+  "commit": "f27af80de1c3c3fec61d349d78971eaa285cd16d",
   "files": {
     "LICENSE": "9f263802025113437bb1198b3075fd4f101bf8f9ee90b1f49e56cf6aeb730c35",
     "scripts/add_model.py": "ea6ea25d1b7d939c67a4e429935843b26592452580c62397e8836bf182e440e2",
