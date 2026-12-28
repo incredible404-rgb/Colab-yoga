@@ -57,6 +57,23 @@ use the first existing `colab_kernel_runners.json` in this order, checking the e
 `COLAB_YOGA_RUNNERS` file first, then `COLAB_YOGA_DIR`, the program folder, the user config
 folder and the default installation folder. The first-run exporter normally writes to the config folder.
 
+### Writing the view
+
+The view runs once per window (MyGo 1.0) and its elements follow signals. State stays in plain fields
+of `App`. In a binding, read it through `a.follow(...)`, or `a.timed(...)` when it also depends on the
+clock. From the background, read it in `a.onMain(...)` and change it in `a.apply(...)`, or
+`a.applyIf(...)` when it may turn out unchanged. From a handler, change it in `a.on(...)`. A binding
+without `a.follow` never updates, and an `apply` that changes nothing makes the whole window work for
+nothing. `TestAWindowFollowsTheState` looks for both by comparing a window kept open through each state
+with one opened anew: add new states there.
+
+Motion lives in `console/motion.go`. Movement rides springs, so a second click midway turns with the
+velocity it has; colors and opacity ease on short curves; with less motion asked for, things jump to
+their place. Cards rise without fading in, because a large area whose opacity animates flickers on the
+GPU. What changes every second changes in place, and digits roll only for balance, spending and use. One
+turn of the grab ring is one request. Pulses and shimmers run only during a wake, a release, a load or
+inference; a window with nothing to show draws no frames (`TestIdleWindowIsStill`).
+
 ### The console window
 
 The rail and page follow the same selection. On a page change the previous page slides up and
