@@ -90,13 +90,16 @@ func (a *App) applyAccountResult(m map[string]any) bool {
 	}
 	dropped := a.dropForeignLedger()
 	a.account.failures = 0
-	if old.Active > 0 && acct.Active == 0 {
+	settled := a.releaseErr != "" && acct.LoggedIn && acct.Active == 0 // asked after the release: nothing is left
+	if settled {
 		a.releaseErr = ""
+	}
+	if old.Active > 0 && acct.Active == 0 {
 		a.access = Access{}
 		a.accessEpoch++
 	}
 	a.refreshMagpiePlugin()
-	if url == a.serverURL && !dropped && wasUnconfirmed == a.billingUnconfirmed() &&
+	if url == a.serverURL && !dropped && !settled && wasUnconfirmed == a.billingUnconfirmed() &&
 		balance == a.balance() && live == a.ledgerLive(now) && caption == a.balanceStamp(now) && reflect.DeepEqual(old, acct) {
 		return false
 	}

@@ -126,6 +126,16 @@ func TestFailedReleaseStaysOnEveryPage(t *testing.T) {
 	if a.releaseErr != "" {
 		t.Error("the account has no machine any more")
 	}
+
+	// The last reading may have been zero already; the next one settles it all the same.
+	none := map[string]any{"ok": true, "logged_in": true, "active_assignments": 0.0, "sessions": []any{}, "email": a.acct.Email}
+	a.finishRelease(nil, errors.New("连接超时"))
+	if a.releaseErr == "" {
+		t.Fatal("not told")
+	}
+	if !a.applyAccountResult(none) || a.releaseErr != "" {
+		t.Errorf("still there, or not redrawn: %q", a.releaseErr)
+	}
 }
 
 // TestLoadSaysHowLongItTook: the first load on a machine downloads, the next one does not, and the
