@@ -92,6 +92,22 @@ func TestHoldingAMachineAndGoingBack(t *testing.T) {
 	}
 }
 
+func TestIdleCountdownWaitsForTheServerToConfirmThePolicy(t *testing.T) {
+	a := fakeApp(t)
+	a.keep.Machines[a.machine()] = keepChoice{Mode: keepIdle, Minutes: 60}
+	text, f := a.keepLine()
+	if !strings.Contains(text, "待同步") || f >= 0 || !strings.Contains(a.trayState().text, "待同步") {
+		t.Errorf("the old half-hour clock was shown for the new hour: %q %s", text, a.trayState().text)
+	}
+	if s := a.agentStatus(); s.Machine.IdleLeft != 0 || s.settled() {
+		t.Errorf("agent was told the old countdown applied: %+v", s.Machine)
+	}
+	a.status.IdleTimeoutMin, a.status.IdleRemaining = 60, 3500
+	if text, f = a.keepLine(); strings.Contains(text, "待同步") || f <= 0 || !a.agentStatus().settled() || a.agentStatus().Machine.IdleLeft <= 3400 {
+		t.Errorf("the new policy never took effect: %s", text)
+	}
+}
+
 func TestTheLastOfTwoQuickChoicesStands(t *testing.T) {
 	a := fakeApp(t)
 	me := a.machine()
@@ -205,6 +221,18 @@ func TestLeavingAsksWhileItBills(t *testing.T) {
 	}
 }
 
+func TestLeavingDuringAllocationExplainsThePendingCharge(t *testing.T) {
+	a := fakeApp(t)
+	stateWaking(a)
+	tt := show(t, a, 1100, 800)
+	a.quit()
+	tt.Frame()
+	tt.Advance(time.Second)
+	if a.left || !hasTextPart(tt, "分到机器后") {
+		t.Error("a detached wake could start billing after a silent exit")
+	}
+}
+
 func TestRedeployingNeverAsksForAnotherGPU(t *testing.T) {
 	a := fakeApp(t)
 	a.gpu = "A100" // chosen for the next machine
@@ -226,13 +254,13 @@ func TestAnOlderServerIsOfferedAnUpdate(t *testing.T) {
 	a.page = "connection"
 	a.status.ServerVersion, a.serverHere = "1.3.0", "1.3.0"
 	tt := show(t, a, 1100, 900)
-	if tt.HasText("更新云端服务") {
+	if tt.HasText("更新后端") {
 		t.Error("nothing to update")
 	}
 	a.status.ServerVersion = "1.2.0"
 	tt.Frame()
 	tt.Advance(time.Second)
-	if !tt.HasText("更新云端服务") || !tt.HasText("云端服务是 1.2.0") {
+	if !tt.HasText("更新后端") || !tt.HasText("后端是 1.2.0") {
 		t.Error("the older server must be named")
 	}
 	if v := serverVersionHere(Paths{AppDir: ".."}); v == "" {
@@ -306,5 +334,67 @@ func TestKeepPictures(t *testing.T) {
 		snap("reminder")
 		a.askQuit.Set(true)
 		snap("quit")
+	}
+}
+
+// Enter releases a machine that would go by itself anyway. It does not stop one kept on purpose, nor
+// what else the account runs.
+func TestLeavingReleasesByDefaultOnlyWhatIsPlainlyOurs(t *testing.T) {
+	const ours, all = "GPU 还在计费，确定退出？", "还有 Colab 实例在运行，确定退出？"
+	for _, tc := range []struct {
+		name string
+		set  func(*App)
+		want string
+	}{
+		{"one machine, idle time", func(a *App) {}, ours},
+		{"another beside it", func(a *App) { a.acct.Active = 2 }, all},
+		{"kept until released", func(a *App) { a.setKeep(keepChoice{Mode: keepHold}) }, all},
+		{"not one of ours", func(a *App) { a.connected = false }, all},
+	} {
+		a := fakeApp(t)
+		tc.set(a)
+		tt := show(t, a, 1100, 800)
+		a.quit()
+		tt.Frame()
+		tt.Advance(time.Second)
+		if !tt.HasText(tc.want) {
+			t.Errorf("%s: %q", tc.name, tt.Texts())
+		}
+	}
+}
+
+func TestAFreeNotebookDoesNotBill(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	a.acct.Active, a.acct.Burn, a.acct.Accel = 1, 0, "T4"
+	tt := show(t, a, 1440, 900)
+	if !tt.HasText("未计费") || tt.HasText("计费中") {
+		t.Errorf("%q", tt.Texts())
+	}
+}
+
+// Of the idle times the one in use is the one that is lit, not a grayed one.
+func TestTheIdleTimeInUseIsLit(t *testing.T) {
+	a := fakeApp(t)
+	a.page = "connection"
+	a.setKeep(keepChoice{Mode: keepIdle, Minutes: 30})
+	tt := show(t, a, 1440, 1200)
+	lit := func(name string) bool {
+		tt.Frame()
+		tt.Advance(time.Second)
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("no %q", name)
+		}
+		return tt.Image().RGBAAt(int(r.X)+8, int(r.Y+r.H/2)).R == darkPalette.Hover.R
+	}
+	if !lit("闲置 30 分钟") || lit("闲置 60 分钟") {
+		t.Error("30 minutes are in use")
+	}
+	if err := tt.Click("闲置 60 分钟"); err != nil {
+		t.Fatal(err)
+	}
+	if lit("闲置 30 分钟") || !lit("闲置 60 分钟") {
+		t.Error("60 minutes were chosen")
 	}
 }

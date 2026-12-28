@@ -146,7 +146,7 @@ func (a *App) creditsBlock() {
 				words(a.timed(func() string { _, text := a.creditText(); return text }), 12, pal.Text3, s.FontFeatures("tnum"), s.Pretty(true))
 			})
 			all := a.button("每一批", button{look: is(ghost), do: func() { open.Set(!open.Peek()) }}, s.Padding(4, 12), s.FontSize(12), s.NoShrink(true))
-			ui.Popover(all, open, func(ui.Element) { a.creditsPanel() })
+			popover(all, open, func(ui.Element) { a.creditsPanel() })
 		})
 	})
 }
@@ -162,7 +162,7 @@ func (a *App) creditsPanel() {
 							words(l.when()+"到期", 13, pal.Text)
 							words(a.follow(func() string { return l.wait(a.now()) }), 12, pal.Text3)
 						})
-						words(thousands(l.Left)+" CU", 13, pal.Text, digits, s.NoWrap(true))
+						words(thousands(l.Left)+" CU", 13, pal.Text, digits(), s.NoWrap(true))
 					})
 				})
 				words("Colab 只给总余额，不列批次。这里按每次到账起 90 天、先到期的先扣来推算。", 12, pal.Text3, s.Pretty(true))

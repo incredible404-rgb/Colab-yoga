@@ -8,7 +8,6 @@ package main
 //   - %LOCALAPPDATA%\Colab-yoga\settings.json.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -22,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +39,7 @@ type Paths struct {
 	Keeper    string
 	Keep      string // how long each machine is kept (keep.go)
 	Reminders string // what the keeper has to say
+	Grab      string // the grab that runs or ran last; beside it its .log and .stop (grab.go)
 	Ledger    string // the official balance as the keeper samples it (colab_yoga_bridge.py ledger_observe)
 	History   string // past sessions, written only by the bridge
 	Token     string // the server's control token, written by the bridge (wake, discover_url)
@@ -128,6 +129,7 @@ func pathsForOS(goos, local, appDir string) Paths {
 		Keeper:    filepath.Join(cfg, "keeper.json"),
 		Keep:      filepath.Join(cfg, "keep.json"),
 		Reminders: filepath.Join(cfg, "reminders.json"),
+		Grab:      filepath.Join(cfg, "grab.json"),
 		Ledger:    filepath.Join(cfg, "ledger.json"),
 		History:   filepath.Join(cfg, "history.json"),
 		Token:     filepath.Join(cfg, "server_token.json"),
@@ -320,6 +322,7 @@ type Status struct {
 	IdleTimeoutMin float64       `json:"idle_timeout_minutes"`
 	IdleRemaining  float64       `json:"idle_remaining_seconds"`
 	LoadedIDs      []string      `json:"loaded_model_ids"`
+	LoadingID      string        `json:"loading_model_id,omitempty"`
 	IsDownloading  bool          `json:"is_downloading"`
 	IsLoading      bool          `json:"is_loading_vram"`
 	TaskProgress   float64       `json:"task_progress"`
@@ -486,45 +489,6 @@ func (b *Bridge) RunJSON(timeout time.Duration, args ...string) (map[string]any,
 	return nil, fmt.Errorf("bridge gave no JSON: %s", strings.TrimSpace(tail))
 }
 
-// Stream runs a long subcommand (wake) and hands each output line to onLine; past the limit
-// the process is killed. With started, the process reads from a pipe, which started gets.
-func (b *Bridge) Stream(onLine func(string), limit time.Duration, started func(io.WriteCloser), args ...string) error {
-	cmd := b.cmd(b.p.Python, args...)
-	var in io.WriteCloser
-	if started != nil {
-		var err error
-		if in, err = cmd.StdinPipe(); err != nil {
-			return err
-		}
-	}
-	pr, pw := io.Pipe()
-	cmd.Stdout, cmd.Stderr = pw, pw
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	if started != nil {
-		started(in)
-	}
-	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait(); pw.Close() }()
-	timer := time.AfterFunc(limit, func() { _ = cmd.Process.Kill() })
-	defer timer.Stop()
-	sc := bufio.NewScanner(pr)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		if l := strings.TrimSpace(sc.Text()); l != "" {
-			onLine(l)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return err
-	}
-	if err := <-waited; err != nil {
-		return fmt.Errorf("bridge exited: %w", err)
-	}
-	return nil
-}
-
 // SpawnKeeper starts the detached heartbeat; it outlives this process.
 func (b *Bridge) SpawnKeeper() error {
 	py := b.p.PythonW
@@ -688,6 +652,7 @@ func (l Ledger) MeasuredRate() (rate float64, steps int, ok bool) {
 // ─── Access probes (what the user actually chats through) ─────────────────────
 
 type LlamaProbe struct {
+	Base       string // the route actually checked, which may be the optional Tailscale address
 	OK         bool
 	Alias      string
 	NCtx       int
@@ -698,8 +663,11 @@ type LlamaProbe struct {
 
 type MagpieProbe struct {
 	ProviderID, ProviderName string
+	BaseURL                  string
+	Plugin                   bool // served by the native magpie-colab-yoga plugin
 	Off, Listed              bool
-	Installed                bool // a Magpie providers.json or the magpie command exists
+	ListOff, NoModels        bool
+	Installed                bool // a Magpie config dir or the magpie command exists
 	GatewayUp                *bool
 	Models                   []string // the provider's model list (never its key)
 }
@@ -731,6 +699,7 @@ func readMCPStart(m map[string]any, err error) mcpStart {
 type Access struct {
 	At      time.Time
 	Llama   LlamaProbe
+	Tail    LlamaProbe
 	Magpie  MagpieProbe
 	MCPUp   bool
 	MCPName string // the name the local MCP's /health reports, when it answers
@@ -799,8 +768,8 @@ func getJSON(u string, v any) error {
 }
 
 func probeLlama(base string) LlamaProbe {
-	var p LlamaProbe
 	base = strings.TrimRight(base, "/")
+	p := LlamaProbe{Base: base}
 	if base == "" {
 		p.Err = "未配置"
 		return p
@@ -814,7 +783,6 @@ func probeLlama(base string) LlamaProbe {
 		p.Err = "模型未加载"
 		return p
 	}
-	p.OK = true
 	// The model and the slots are independent round trips over the tailnet: ask both at
 	// once, so a probe costs one round trip after /health rather than two.
 	var models struct {
@@ -834,9 +802,15 @@ func probeLlama(base string) LlamaProbe {
 	go func() { defer wg.Done(); modelsErr = getJSON(base+"/v1/models", &models) }()
 	go func() { defer wg.Done(); slotsErr = getJSON(base+"/slots", &slots) }()
 	wg.Wait()
-	if modelsErr == nil && len(models.Data) > 0 {
-		p.Alias, p.NCtx = models.Data[0].ID, models.Data[0].Meta.NCtx
+	if modelsErr != nil {
+		p.Err = "/v1/models: " + shortErr(modelsErr)
+		return p
 	}
+	if len(models.Data) == 0 || strings.TrimSpace(models.Data[0].ID) == "" {
+		p.Err = "/v1/models 没有返回模型名"
+		return p
+	}
+	p.OK, p.Alias, p.NCtx = true, models.Data[0].ID, models.Data[0].Meta.NCtx
 	if slotsErr == nil {
 		p.SlotsTotal = len(slots)
 		for _, s := range slots {
@@ -849,6 +823,9 @@ func probeLlama(base string) LlamaProbe {
 }
 
 func shortErr(err error) string {
+	if u, ok := err.(*url.Error); ok {
+		err = u.Err // the address says nothing to the reader
+	}
 	if load, ok := err.(*loadFailure); ok {
 		return load.Error()
 	}
@@ -863,35 +840,43 @@ func shortErr(err error) string {
 	case errors.Is(err, errUnauthorized):
 		return "控制令牌无效，正在从云端重新取"
 	}
-	if len(s) > 60 {
-		s = s[:60]
+	if r := []rune(s); len(r) > 60 {
+		s = string(r[:60])
 	}
 	return s
 }
 
-// findMagpie reads the Magpie provider whose chat URL is the tailnet /v1. It never
-// reads or returns the provider's key.
-func findMagpie(tsURL string) MagpieProbe {
-	var out MagpieProbe
+func baseMatches(v, base string) bool {
+	return v != "" && base != "" && strings.HasPrefix(v+"/", strings.TrimRight(base, "/")+"/")
+}
+
+// findMagpies reads every Magpie provider whose chat URL is the local address or the tailnet's.
+// It never reads or returns a provider's key.
+func findMagpies(bases ...string) []MagpieProbe {
 	home, _ := os.UserHomeDir()
 	b, err := magpieProviders.read(filepath.Join(home, ".config", "magpie", "providers.json"))
-	out.Installed = err == nil
-	if err != nil || tsURL == "" {
-		return out
+	if err != nil {
+		return nil
 	}
 	var doc struct {
 		Providers []map[string]any `json:"providers"`
 	}
 	if json.Unmarshal(b, &doc) != nil {
-		return out
+		return nil
 	}
-	target := strings.TrimRight(tsURL, "/")
+	mine := func(v string) bool {
+		return slices.ContainsFunc(bases, func(base string) bool { return baseMatches(v, base) })
+	}
+	var found []MagpieProbe
 	for _, p := range doc.Providers {
 		for _, k := range []string{"chat", "url", "baseURL", "base"} {
-			if v, _ := p[k].(string); v != "" && strings.HasPrefix(strings.TrimRight(v, "/"), target) {
+			if v, _ := p[k].(string); mine(v) {
+				out := MagpieProbe{Installed: true, BaseURL: v}
 				out.ProviderID, _ = p["id"].(string)
 				out.ProviderName, _ = p["name"].(string)
 				out.Off, _ = p["off"].(bool)
+				out.ListOff, _ = p["listOff"].(bool)
+				out.NoModels, _ = p["noModels"].(bool)
 				if ms, ok := p["models"].([]any); ok {
 					for _, m := range ms {
 						if s, ok := m.(string); ok {
@@ -899,11 +884,91 @@ func findMagpie(tsURL string) MagpieProbe {
 						}
 					}
 				}
-				return out
+				found = append(found, out)
+				break
 			}
 		}
 	}
-	return out
+	return found
+}
+
+// findMagpiePlugin reads the native magpie-colab-yoga plugin state from Magpie's plugin files
+// (plugins.json, plugin-auth.json, plugin-providers.json) without touching providers.json.
+func findMagpiePlugin(home string) (MagpieProbe, bool) {
+	spec, off := magpiePluginSpec(home)
+	if spec == "" || !magpiePluginSignedIn(home) {
+		return MagpieProbe{}, false
+	}
+	out := MagpieProbe{
+		Installed:    true,
+		Plugin:       true,
+		ProviderID:   agentName,
+		ProviderName: "Colab-yoga",
+		Off:          off,
+	}
+	if b, err := magpiePluginProviders.read(filepath.Join(home, ".config", "magpie", "plugin-providers.json")); err == nil {
+		var list []struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Models []struct {
+				ID string `json:"id"`
+			} `json:"models"`
+		}
+		if json.Unmarshal(b, &list) == nil {
+			for _, p := range list {
+				if p.ID != agentName {
+					continue
+				}
+				if p.Name != "" {
+					out.ProviderName = p.Name
+				}
+				for _, m := range p.Models {
+					if m.ID != "" {
+						out.Models = append(out.Models, m.ID)
+					}
+				}
+				break
+			}
+		}
+	}
+	// Check whether the user explicitly switched the plugin provider off in providers.json.
+	if !out.Off {
+		if b, err := magpieProviders.read(filepath.Join(home, ".config", "magpie", "providers.json")); err == nil {
+			var doc struct {
+				Providers []struct {
+					ID  string `json:"id"`
+					Off bool   `json:"off"`
+				} `json:"providers"`
+			}
+			if json.Unmarshal(b, &doc) == nil {
+				for _, p := range doc.Providers {
+					if p.ID == agentName {
+						out.Off = p.Off
+						break
+					}
+				}
+			}
+		}
+	}
+	return out, true
+}
+
+// findMagpie reads the native Colab-yoga Magpie plugin if installed and signed in, otherwise falls
+// back read-only to the first custom Magpie provider whose chat URL is the local address or the
+// tailnet's. It never reads or returns a provider's key.
+func findMagpie(bases ...string) MagpieProbe {
+	home, _ := os.UserHomeDir()
+	if p, ok := findMagpiePlugin(home); ok {
+		return p
+	}
+	_, err := magpieProviders.read(filepath.Join(home, ".config", "magpie", "providers.json"))
+	if err != nil {
+		return MagpieProbe{}
+	}
+	if found := findMagpies(bases...); len(found) > 0 {
+		return found[0]
+	}
+	return MagpieProbe{Installed: true}
 }
 
 // statCache keeps a file's bytes until its size or modification time changes, so a
@@ -915,7 +980,16 @@ type statCache struct {
 	b    []byte
 }
 
-var magpieProviders statCache
+var (
+	magpieProviders       statCache
+	magpiePluginProviders statCache
+)
+
+func (c *statCache) invalidate() {
+	c.mu.Lock()
+	c.b, c.size, c.mod = nil, 0, time.Time{}
+	c.mu.Unlock()
+}
 
 func (c *statCache) read(path string) ([]byte, error) {
 	fi, err := os.Stat(path)
@@ -996,16 +1070,20 @@ func magpieExe() string {
 // probeAccess checks each way in. The checks do not depend on one another (the tailnet
 // probe, the Magpie gateway CLI, the local MCP port), so they run together and a probe
 // takes as long as the slowest rather than their sum.
-func probeAccess(tsURL, mcpURL string) Access {
+func probeAccess(model, mcpURL, local, ts string) Access {
 	a := Access{At: time.Now()}
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); a.Llama = probeLlama(tsURL) }()
+	go func() { defer wg.Done(); a.Llama = probeLlama(model) }()
+	if ts != "" && ts != model && ts != local {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.Tail = probeLlama(ts) }()
+	}
 	go func() {
 		defer wg.Done()
 		a.MCPUp, a.MCPName, a.MCPErr = probeMCP(mcpURL)
 	}()
-	a.Magpie = findMagpie(tsURL)
+	a.Magpie = findMagpie(local, ts)
 	if !a.Magpie.Installed {
 		a.Magpie.Installed = magpieExe() != ""
 	}
@@ -1014,7 +1092,7 @@ func probeAccess(tsURL, mcpURL string) Access {
 	}
 	wg.Wait()
 	if a.Magpie.ProviderID != "" {
-		a.Magpie.Listed = a.Magpie.lists(a.Llama.Alias)
+		a.Magpie.Listed = a.Magpie.lists(a.Llama.Alias) || (!a.Magpie.Plugin && a.Magpie.lists(localModel))
 	}
 	return a
 }

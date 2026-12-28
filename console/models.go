@@ -8,6 +8,7 @@ package main
 // one original are shown together. The console knows no model of its own.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,6 +28,21 @@ type Model struct {
 	Note            string
 	Base            string // the original model's repository; "" when nobody knows
 	Added           bool   // from a link: removing it forgets it, where another can be put back
+	Context         int    // optional runner context tokens (for Magpie specs)
+	MaxOutput       int    // optional runner max output tokens (for Magpie specs)
+	Vision          *bool  // optional explicit vision flag; nil falls back to MMProj
+	MMProj          bool   // derived from files[].role == "mmproj"
+	Reasoning       *string // optional Magpie reasoning levels ("" means none/auto)
+}
+
+func (m Model) engineLabel() string {
+	switch m.Engine {
+	case "llamacpp":
+		return "llama.cpp"
+	case "strata":
+		return "Strata"
+	}
+	return m.Engine
 }
 
 // Runner is what the console reads from one runners entry. The entry's script (`code`,
@@ -39,6 +55,11 @@ type Runner struct {
 	SizeBytes        float64
 	FQDN             string
 	Added            bool
+	Context          int
+	MaxOutput        int
+	Vision           *bool
+	MMProj           bool
+	Reasoning        *string
 }
 
 var (
@@ -61,12 +82,15 @@ func fqdnIn(code string) string {
 // readRunners parses the runners file in file order. An entry that is not an object is
 // skipped; a file that is not a JSON object is an error.
 func readRunners(path string) ([]Runner, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
+	return parseRunners(data)
+}
+
+func parseRunners(data []byte) ([]Runner, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, fmt.Errorf("runners file is not a JSON object")
 	}
@@ -74,36 +98,39 @@ func readRunners(path string) ([]Runner, error) {
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		key, _ := keyTok.(string)
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			if err == io.EOF {
-				break
-			}
-			return out, err
+			return nil, err
 		}
 		var e struct {
-			Slug   string   `json:"slug"`
-			Engine string   `json:"engine"`
-			Alias  string   `json:"alias"`
-			Title  string   `json:"title"`
-			Name   string   `json:"name"`
-			Note   string   `json:"note"`
-			Tags   []string `json:"tags"`
-			Code   string   `json:"code"`
-			Base   string   `json:"base"`
-			Added  bool     `json:"added"`
-			Files  []struct {
+			Slug      string   `json:"slug"`
+			Engine    string   `json:"engine"`
+			Alias     string   `json:"alias"`
+			Title     string   `json:"title"`
+			Name      string   `json:"name"`
+			Note      string   `json:"note"`
+			Tags      []string `json:"tags"`
+			Code      string   `json:"code"`
+			Base      string   `json:"base"`
+			Added     bool     `json:"added"`
+			Context   int      `json:"context"`
+			MaxOutput int      `json:"max_output"`
+			Vision    *bool    `json:"vision"`
+			Reasoning *string  `json:"reasoning"`
+			Files     []struct {
 				Size float64 `json:"size"`
+				Role string  `json:"role"`
 			} `json:"files"`
 		}
 		if json.Unmarshal(raw, &e) != nil {
 			continue
 		}
 		r := Runner{ID: strings.TrimSpace(e.Slug), Engine: strings.TrimSpace(e.Engine), Alias: strings.TrimSpace(e.Alias), Title: e.Title,
-			Name: strings.TrimSpace(e.Name), Note: e.Note, Base: strings.TrimSpace(e.Base), Tags: e.Tags, FQDN: fqdnIn(e.Code), Added: e.Added}
+			Name: strings.TrimSpace(e.Name), Note: e.Note, Base: strings.TrimSpace(e.Base), Tags: e.Tags, FQDN: fqdnIn(e.Code), Added: e.Added,
+			Context: e.Context, MaxOutput: e.MaxOutput, Vision: e.Vision, Reasoning: e.Reasoning}
 		if r.ID == "" {
 			r.ID = strings.TrimSpace(key)
 		}
@@ -112,8 +139,17 @@ func readRunners(path string) ([]Runner, error) {
 		}
 		for _, file := range e.Files {
 			r.SizeBytes += file.Size
+			if file.Role == "mmproj" {
+				r.MMProj = true
+			}
 		}
 		out = append(out, r)
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return nil, fmt.Errorf("incomplete runners file")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("trailing data in runners file")
 	}
 	return out, nil
 }
@@ -124,7 +160,8 @@ func readRunners(path string) ([]Runner, error) {
 func catalogFrom(runners []Runner) []Model {
 	var out []Model
 	for _, r := range runners {
-		m := Model{ID: r.ID, Engine: r.Engine, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Base: r.Base, Added: r.Added}
+		m := Model{ID: r.ID, Engine: r.Engine, Name: r.Name, Alias: r.Alias, SizeGB: r.SizeBytes / 1e9, Tags: r.Tags, Note: r.Note, Base: r.Base, Added: r.Added,
+			Context: r.Context, MaxOutput: r.MaxOutput, Vision: r.Vision, MMProj: r.MMProj, Reasoning: r.Reasoning}
 		if m.Name == "" {
 			m.Name = r.Alias
 		}
@@ -219,34 +256,67 @@ func defaultTailscaleURL(p Paths) string {
 	return tailnetURLFrom(runners)
 }
 
-// loadCatalog reads the runners file when it changed since `last` (same path, size and
-// modification time means unchanged). found is false when there is no file or it holds no
-// model, which the views turn into the "export the runners" hint.
-func loadCatalog(p Paths, last runnersSig) (models []Model, tsURL string, sig runnersSig, changed bool) {
-	path := p.runnersFile()
-	if path == "" {
-		return nil, "", runnersSig{}, last != runnersSig{}
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return nil, "", runnersSig{}, last != runnersSig{}
-	}
-	sig = runnersSig{path, fi.Size(), fi.ModTime().UnixNano()}
-	if sig == last {
-		return nil, "", sig, false
-	}
-	runners, _ := readRunners(path)
-	return catalogFrom(runners), tailnetURLFrom(runners), sig, true
+// makeList has the bridge make the model list on a first start, and again after an update of the
+// models an install carries.
+func (a *App) makeList() {
+	a.apply(func() { a.listMaking, a.listErr = true, "" })
+	m, err := a.bridge.RunJSON(pushTimeout, "model_init")
+	a.apply(func() {
+		a.listMaking = false
+		if ok, _ := m["ok"].(bool); err != nil || !ok {
+			a.listErr = str(m, "error", "没能生成模型清单。")
+			if err != nil {
+				a.listErr = "没能生成模型清单：" + shortErr(err)
+			}
+			a.logf("%s", a.listErr)
+		}
+		a.reloadCatalog()
+		if a.catalogSig.path == "" && a.listErr == "" {
+			switch str(m, "state", "") {
+			case "absent":
+				a.listErr = "安装里缺少模型工具。请重新解压完整安装包，再点重试。"
+			case "own":
+				a.listErr = "请在自己的 colab-gpu-llm-service 目录运行 python scripts/colab_kernel.py --runners-only，清单会自动出现。"
+			}
+		}
+	})
 }
 
-// fileSHA names a file by its content, as the server does with its copy of the list.
-func fileSHA(path string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
+type catalogRead struct {
+	sig              runnersSig
+	models           []Model
+	ts, sha, problem string
+}
+
+// Never hash a second read. An export may replace the file between the two.
+func loadCatalog(p Paths, last runnersSig) *catalogRead {
+	for _, path := range p.Runners {
+		fi, err := os.Stat(path)
+		if os.IsNotExist(err) || err == nil && fi.IsDir() {
+			continue
+		}
+		if err != nil {
+			return &catalogRead{problem: "无法读取模型清单，请检查文件权限。"}
+		}
+		sig := runnersSig{path, fi.Size(), fi.ModTime().UnixNano()}
+		if sig == last {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return &catalogRead{problem: "无法读取模型清单，请检查文件权限。"}
+		}
+		runners, err := parseRunners(data)
+		if err != nil {
+			return &catalogRead{sig: sig, problem: "模型清单不完整，已暂停同步和加载。重新导出后会自动恢复。"}
+		}
+		sum := sha256.Sum256(data)
+		return &catalogRead{sig: sig, models: catalogFrom(runners), ts: tailnetURLFrom(runners), sha: hex.EncodeToString(sum[:8])}
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])[:16]
+	if last.path != "" {
+		return &catalogRead{}
+	}
+	return nil
 }
 
 type runnersSig struct {
@@ -285,13 +355,41 @@ func (a *App) modelName(id string) string {
 // reloadCatalog refreshes the list from the runners file if it changed. An access address
 // found there fills an empty one (never replaces what the user typed).
 func (a *App) reloadCatalog() {
-	models, ts, sig, changed := loadCatalog(a.paths, a.catalogSig)
-	if !changed {
-		return
+	a.acceptCatalog(loadCatalog(a.paths, a.catalogSig))
+}
+
+// The tray skips access probes. Check the file independently, off the UI thread,
+// also when an agent asks for the list immediately after exporting it.
+func (a *App) refreshCatalog() {
+	var last runnersSig
+	a.onMain(func() { last = a.catalogSig })
+	if read := loadCatalog(a.paths, last); read != nil {
+		a.applyIf(func() bool { return last == a.catalogSig && a.acceptCatalog(read) })
 	}
-	a.listChanged = a.catalogSHA != ""
-	a.catalog, a.catalogSig, a.catalogSHA = models, sig, fileSHA(sig.path)
-	if a.tsURL.Peek() == "" && ts != "" {
-		a.tsURL.Set(ts)
+}
+
+func (a *App) acceptCatalog(read *catalogRead) bool {
+	if read == nil {
+		return false
 	}
+	a.catalogSig = read.sig
+	if read.problem != "" {
+		if a.catalogErr == read.problem {
+			return false
+		}
+		a.catalogErr = read.problem
+		a.logf("%s", read.problem)
+		return true
+	}
+	a.catalogErr = ""
+	if read.sig.path != "" {
+		a.listErr = ""
+	}
+	a.listChanged = a.catalogSHA != "" || a.connected
+	a.catalog, a.catalogSHA, a.rail = read.models, read.sha, nil
+	if a.tsURL.Peek() == "" && read.ts != "" {
+		a.tsURL.Set(read.ts)
+	}
+	a.syncList()
+	return true
 }

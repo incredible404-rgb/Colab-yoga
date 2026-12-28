@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"time"
@@ -18,9 +19,47 @@ import (
 //go:embed resources/tray.png
 var trayIcon []byte
 
+//go:embed resources/tray-warm.png
+var warmTrayIcon []byte
+
+//go:embed resources/icon-warm.png
+var warmIcon []byte
+
+//go:embed resources/icon-black.png
+var blackIcon []byte
+
+// icons are the tray's and the window's in the style worn.
+func (a *App) icons() (tray, window []byte) {
+	if a.dressed.Style == "warm" {
+		return warmTrayIcon, warmIcon
+	}
+	return trayIcon, blackIcon
+}
+
+// wearIcon has the window show the icon of its style, on the taskbar too.
+func (a *App) wearIcon() {
+	a.updateTray()
+	if a.win == nil || a.iconWorn == a.dressed.Style {
+		return
+	}
+	_, icon := a.icons()
+	if err := a.win.SetIcon(icon); err != nil {
+		a.logf("窗口图标没换成：%s", err)
+		return
+	}
+	a.iconWorn = a.dressed.Style
+}
+
 func userHome() (string, error) { return os.UserHomeDir() }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == localFlag { // the local address, without a window (localaddress.go)
+		p := findPaths()
+		if err := serveLocalAddress(pathsFor(filepath.Dir(p.ConfigDir), os.Args[2])); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	// A second launch (desktop shortcut, Start menu) shows the running window instead.
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -34,8 +73,7 @@ func main() {
 	writeInstallAnchor(app.paths) // only the real start: tests build Paths of their own
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		if slices.Contains(args, hotswapFlag) {
-			app.writeHotswap()
-			app.leave()
+			app.handoff()
 			return
 		}
 		if slices.Contains(args, backgroundFlag) { // the keeper has a reminder, and here is who shows it
@@ -48,8 +86,10 @@ func main() {
 	// Registering a listener keeps the app running in the tray when the window closes.
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.WhenReady(func() {
+		app.joinGrab(readGrab(app.paths.Grab))
+		app.openLocalAddress()
 		app.makeTray()
-		if !slices.Contains(os.Args, backgroundFlag) {
+		if !app.startHidden && !slices.Contains(os.Args, backgroundFlag) {
 			app.showWindow()
 		}
 		go app.run()
@@ -62,7 +102,9 @@ func main() {
 func (a *App) makeTray() {
 	state := a.trayState()
 	a.menu = a.newTrayMenu(state)
-	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: trayIcon, ToolTip: a.trayTip(state.text), Menu: a.menu.snapshot()})
+	icon, _ := a.icons()
+	a.trayStyle = a.dressed.Style
+	t, err := mygo.NewTray(mygo.TrayOptions{ID: "colab-yoga", Icon: icon, ToolTip: a.trayTip(state.text), Menu: a.menu.snapshot()})
 	if err != nil {
 		log.Printf("tray: %v", err)
 		return
@@ -85,10 +127,7 @@ func (a *App) showWindow() {
 		a.win.Focus()
 		return
 	}
-	bg := "#1F1E1D"
-	if a.themeName == "light" {
-		bg = "#FAF9F5"
-	}
+	bg := hexOf(a.dressed.palette(a.themeName).Bg)
 	// A fixed 1440x900 overflowed a 1440x900 laptop screen (the taskbar takes part of
 	// it): fit the restored size to the work area, open maximized the first time, and
 	// let StateKey bring back whatever the user left it at on later launches.
@@ -108,6 +147,9 @@ func (a *App) showWindow() {
 		Content:         ui.View(a.view),
 	})
 	a.win = win
+	ownTaskbarIcon(win.NativeHandle(), a.paths)
+	a.iconWorn = ""
+	a.wearIcon()
 	// Closing destroys the window, which gives its renderer's memory back; App and the
 	// background loop stay, slowed down, and the tray brings the window back.
 	win.OnClosed(func() {

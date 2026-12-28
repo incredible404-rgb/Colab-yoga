@@ -72,3 +72,36 @@ func TestHotswapIgnoresStaleOrMismatchedServer(t *testing.T) {
 		t.Errorf("page should still carry across fresh hotswap: %q", c.page)
 	}
 }
+
+func TestHotswapLeavesTheTrayInTheBackground(t *testing.T) {
+	a := fakeApp(t)
+	a.paths.Hotswap = filepath.Join(a.paths.ConfigDir, "hotswap.json")
+	a.writeHotswap()
+	if !newApp(a.paths).startHidden || newApp(a.paths).startHidden {
+		t.Fatal("only the replacement must stay in the tray")
+	}
+}
+
+func TestHotswapWaitsForPendingUserActions(t *testing.T) {
+	a := fakeApp(t)
+	stateWaking(a)
+	a.handoff()
+	if !a.left {
+		t.Fatal("a detached wake can be rejoined")
+	}
+	for name, pending := range map[string]func(*App){
+		"release after deployment": func(a *App) { stateWaking(a); a.release() },
+		"stop before worker id":    func(a *App) { stateGrabbing(a); a.grab.id = ""; a.stopGrab() },
+		"load not accepted":        func(a *App) { a.switchTo(a.catalog[0].ID) },
+		"write keep policy":        func(a *App) { a.keepBusy = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := fakeApp(t)
+			pending(a)
+			a.handoff()
+			if a.left || fileExists(a.paths.Hotswap) {
+				t.Error("handoff would lose an action that only this console knows about")
+			}
+		})
+	}
+}

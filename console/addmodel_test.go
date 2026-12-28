@@ -120,10 +120,7 @@ func TestTheOthersOwnModelsAreRemovedAndPutBack(t *testing.T) {
 		t.Errorf("with the dialog closed a failure is said in the window: %q", a.toast)
 	}
 	writeRunners(t, a.paths.ConfigDir, shippedRunners[:3])
-	a.finishRemove(m, map[string]any{"ok": true, "slug": m.ID, "magpie": "failed"}, nil)
-	if last := a.logs[len(a.logs)-1]; !strings.Contains(last, m.Alias) {
-		t.Errorf("what is left in Magpie is said: %q", last)
-	}
+	a.finishRemove(m, map[string]any{"ok": true, "slug": m.ID}, nil)
 	if a.modelByID(m.ID) != nil || len(a.add.removed) != 1 {
 		t.Fatalf("gone from the list, kept to put back: %+v", a.add.removed)
 	}

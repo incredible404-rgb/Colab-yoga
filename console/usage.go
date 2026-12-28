@@ -64,7 +64,7 @@ func (a *App) usageBlock() {
 			ui.Show(a.follow(showUse), a.usageBar)
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 				ui.Show(a.follow(showUse), func() {
-					words(a.timed(a.usageText), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true), s.Grow(1), s.Shrink(1)).Tooltip(usageTip).ContentTransition(numeric)
+					words(a.timed(a.usageText), 13, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true), s.Grow(1), s.Shrink(1)).Tooltip(usageTip).ContentTransition(crossfade)
 				}, func() {
 					ui.Show(a.follow(func() bool { return !a.billing() }), func() {
 						words(a.follow(a.previousUsage), 12, pal.Text2, s.FontFeatures("tnum"), s.Pretty(true), s.Basis(0), s.Grow(1), s.Shrink(1)).ContentTransition(crossfade)
@@ -73,7 +73,7 @@ func (a *App) usageBlock() {
 				ui.Show(a.follow(hasPast), func() {
 					open := ui.NewSignal(false)
 					past := a.button("往次", button{look: is(ghost), do: func() { open.Set(!open.Peek()) }}, s.Padding(4, 12), s.FontSize(12), s.NoShrink(true))
-					ui.Popover(past, open, func(panel ui.Element) {
+					popover(past, open, func(panel ui.Element) {
 						panel.Style(s.Padding(0))
 						a.historyPanel()
 					}, ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8, EdgeMargin: 12})
@@ -98,7 +98,7 @@ func (a *App) usageBar() {
 	}
 	busy, loaded := boundary(false), boundary(true)
 	ui.Effect(func() { busy.Get(); loaded.Get(); track.Repaint() })
-	colors := [3]func() s.Color{steady(track, pal.Info), steady(track, pal.Warning), steady(track, pal.BorderStrong)}
+	colors := [3]func() s.Color{steady(track, pal.Text2), steady(track, pal.Muted), steady(track, pal.Raised)}
 	track.Draw(func(pt *ui.Painter, r ui.Rect) {
 		pt.Clip(r, r.H/2, func() {
 			left := r.X

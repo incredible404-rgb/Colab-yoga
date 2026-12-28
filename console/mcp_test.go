@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReadMCPStartReadsTheBridgeAnswer(t *testing.T) {
@@ -25,16 +26,18 @@ func TestReadMCPStartReadsTheBridgeAnswer(t *testing.T) {
 	}
 }
 
-// With the GPU off and the local MCP down, the MCP card is a quiet optional part that still
-// offers the start; a click starts it in the background and does not wake a GPU.
+// The bridge to this PC's files is an extra: with it off the dashboard says nothing of it, and
+// the connection page offers the start, which wakes no GPU.
 func TestMCPCardStartsWithTheGPUOff(t *testing.T) {
 	a := fakeApp(t)
 	stateIdle(a)
 	a.access.MCPUp = false
-	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "可选：配置 local_tailscale_ip") || hasTextPart(tt, "没在运行") {
-		t.Fatalf("the MCP card should say it is optional, not a fault; texts %q", tt.Texts())
+	tt := show(t, a, 1440, 1700)
+	if hasTextPart(tt, "模型用这台电脑") {
+		t.Fatalf("nobody asked for it; texts %q", tt.Texts())
 	}
+	a.page = "connection"
+	tt.Frame()
 	if err := tt.Click("启动"); err != nil {
 		t.Fatalf("the start button is missing with the GPU off: %v", err)
 	}
@@ -45,7 +48,8 @@ func TestMCPCardStartsWithTheGPUOff(t *testing.T) {
 		t.Error("starting the local MCP must not wake a GPU")
 	}
 	tt.Frame()
-	if !hasTextPart(tt, "正在启动本机 MCP 桥") {
+	tt.Advance(busyWait + 50*time.Millisecond)
+	if !hasTextPart(tt, "正在处理…") {
 		t.Errorf("the card does not show the start in progress; texts %q", tt.Texts())
 	}
 }
@@ -64,7 +68,7 @@ func TestMCPStartCannotBeDoubled(t *testing.T) {
 	if !a.mcpStarting {
 		t.Error("a second start while one runs must not end the first")
 	}
-	if m := a.mcpManual(); !m.busy || m.label != "启动中" {
+	if m := a.mcpManual(); !m.busy || m.label != "启动" {
 		t.Errorf("the card's button while starting: %+v", m)
 	}
 }
@@ -83,7 +87,7 @@ func TestMCPStartFailureShowsItsReasonAndOffersRetry(t *testing.T) {
 		t.Errorf("the log lacks the reason: %q", last)
 	}
 	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "手动启动没成功：端口 3426 被其他程序占用") {
+	if !hasTextPart(tt, "没能启动：端口 3426 被其他程序占用") {
 		t.Errorf("the card lacks the failure reason; texts %q", tt.Texts())
 	}
 	if _, ok := tt.Find("重试"); !ok {

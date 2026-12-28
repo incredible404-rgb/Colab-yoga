@@ -39,7 +39,7 @@ func TestAGrabThatWaitsCountsDown(t *testing.T) {
 	if lit("5") == 0 {
 		t.Fatal("the ring shows nothing of a request under way")
 	}
-	a.noteGrab(`WAKE_GRAB: {"attempt": 5, "next_s": 60, "reason": "请求太频繁，放慢一些"}`)
+	a.noteGrab(a.now(), `WAKE_GRAB: {"attempt": 5, "next_s": 60, "reason": "请求太频繁，放慢一些"}`)
 	tt.Frame()
 	pass(time.Second)
 	if n := lit("5"); !hasTextPart(tt, "00:59 后再申请") || n != 0 {
@@ -68,12 +68,15 @@ func TestGrabbingIsNoFault(t *testing.T) {
 	}
 }
 
-func TestWithNoModelListTheCardPointsToTheSteps(t *testing.T) {
+func TestWithNoModelListTheCardPointsToTheLibrary(t *testing.T) {
 	a := fakeApp(t)
 	stateNoModel(a)
 	a.catalog = nil
 	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "点「怎么导出」") || hasTextPart(tt, "默认选中上次用的那个") {
+	if !hasTextPart(tt, "添加一个就能加载") || hasTextPart(tt, "默认选中上次用的那个") {
 		t.Errorf("the card must not point to a button that cannot be used; texts %q", tt.Texts())
+	}
+	if err := tt.Click("添加模型"); err != nil || !a.add.open.Peek() {
+		t.Errorf("the way to the library: %v", err)
 	}
 }

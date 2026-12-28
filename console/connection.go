@@ -21,40 +21,38 @@ var idleChoices = []int{15, 30, 60}
 // it is released, and the addresses of the ways in. The steps of a session (wake, load,
 // chat, release) are in the top bar and the account at the foot of the left rail.
 func (a *App) connectionPage() {
-	a.pageHeader("连接", is("云端实例、GPU 留多久、服务地址和接入地址。"))
+	a.pageHeader("连接", is("申请哪种机器、留多久，以及可选的接法。"))
+	a.releaseBar()
 	a.runtimeCard()
 	a.keepCard()
-	a.serverCard()
-	a.urlsCard()
+	// Without a machine there is no server either, and nothing to say of it.
+	ui.Show(a.follow(func() bool { return a.connected || a.waking || a.acct.Active > 0 || a.serverURL != "" && !a.gone() }), func() { a.serverCard() })
+	a.devicesCard()
+	a.bridgeCard()
 }
 
 // option is one of a choice: its name, and what there is to know of it, if anything.
 type option struct{ name, note string }
 
-// choiceGlide is the identity of a choice's highlight, which slides from the option left to
-// the one chosen, as the left rail's does.
-type choiceGlide struct{ of string }
-
-var (
-	choiceRow  = s.Of(s.AlignSelf(s.Start), s.Padding(3), s.Gap(2), s.Radius(12), s.Background(pal.Panel), themeMotion)
-	choiceItem = s.Of(s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(1), s.Padding(7, 18), s.MinWidth(76),
-		s.Radius(9), s.Cursor(s.CursorPointer), s.TextColor(pal.Text2), s.Hover(s.TextColor(pal.Text)), s.Checked(s.TextColor(pal.Text)), colorMotion)
-)
-
 // choice is a labeled row of options of which one is chosen: at reads which from the state,
-// and choose hears of the user choosing another.
+// and choose hears of the user choosing another. The one chosen lights up in its place: a highlight
+// that moves there would also be seen to fly when the page scrolls or is laid out anew.
 func (a *App) choice(label string, options []option, at func() int, choose func(int)) {
 	sel := ui.NewSignal(ui.Untrack(at))
 	ui.Watch(a.follow(at), func(i, _ int) { sel.Set(i) })
-	glide := ui.Animate(&ui.Transition{Match: choiceGlide{label}, Animation: springPop, Position: true, Size: true, Colors: true})
 	parts := ui.SegmentedBase(sel)
-	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() { choose(sel.Peek()) })).Children(func() {
+	item := s.Of(choiceItem, colorMotion)
+	if label == "明暗" || label == "标题" {
+		item = choiceItem
+	}
+	parts.Group.Style(choiceRow).Label(label).OnChange(a.on(func() {
+		a.from(parts.Group)
+		choose(sel.Peek())
+		sel.Set(ui.Untrack(at)) // what it says is what is so
+	})).Children(func() {
 		for i, o := range options {
 			chosen := func() bool { return sel.Get() == i }
-			parts.Segment().Style(choiceItem).Label(o.name).Children(func() {
-				ui.Show(chosen, func() {
-					ui.Box().Style(s.Position(s.Absolute), s.Size(s.Fill), s.ZIndex(-1), s.Radius(9), s.Background(pal.Hover), glide).IgnoreInput(true)
-				})
+			parts.Segment().Style(item).Label(o.name).Children(func() {
 				ui.Text(o.name).Style(s.FontSize(13), s.FontWeight(600), s.NoWrap(true))
 				if o.note != "" {
 					words(o.note, 11, pal.Text3, s.When(chosen, s.TextColor(pal.Accent)), s.MaxWidth(300), s.SingleLine(true), colorMotion).Tooltip(o.note)
@@ -71,14 +69,14 @@ func (a *App) runtimeCard() {
 	card(1, "云端实例", "机房由 Google 按空闲分配，不能指定", nil, func() {
 		ui.Row().Style(s.Wrap(true), s.GapX(32), s.GapY(12), s.Align(s.Start)).Children(func() {
 			a.metric("运行中的实例", 20, func() reading { return reading{value: fmt.Sprintf("%d 台", a.acct.Active), col: pal.Text} })
-			a.metric("机房", 20, func() reading {
-				if code, region := regionOf(a.acct.Endpoint); code != "" {
+			a.fact("机房", 20, func() reading {
+				if code, region := regionOf(a.acct.Endpoint); code != "" && a.acct.Active > 0 {
 					return reading{value: strings.TrimSpace(region + " " + code), col: pal.Text}
 				}
 				return reading{value: "—", col: pal.Text}
 			})
-			a.metric("GPU", 20, func() reading {
-				if a.acct.Accel == "" {
+			a.fact("GPU", 20, func() reading {
+				if a.acct.Accel == "" || a.acct.Active == 0 {
 					return reading{value: "—", col: pal.Text}
 				}
 				return reading{value: a.acct.Accel, col: pal.Text}
@@ -99,12 +97,12 @@ func (a *App) runtimeCard() {
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 			a.button(a.follow(func() string {
 				switch {
-				case a.waking && a.grab == nil:
-					return "唤醒部署中…"
+				case a.waking && a.grab == nil && !a.redeploying:
+					// as it was: the bar and the card say how it goes, and nothing here moves
 				case a.acct.Active > 0:
-					return "重新部署服务端"
+					return "重新部署后端"
 				}
-				return "唤醒实例并部署"
+				return "唤醒 " + a.gpu
 			}), button{off: func() string {
 				switch {
 				case a.grab != nil:
@@ -113,70 +111,109 @@ func (a *App) runtimeCard() {
 					return "正在唤醒并部署"
 				}
 				return a.redeployOff()
-			}, tip: is("已有实例时复用同一台机器，只重启服务端；:8081 上的模型不受影响"), do: a.wake})
+			}, tip: is("已有实例时复用同一台机器，只重启后端；:8081 上的模型不受影响"), do: a.wake})
 			ui.Show(a.follow(func() bool { return a.grab != nil }), func() { a.stopGrabButton() }, func() {
-				a.grabButton(func() string { return "抢 " + a.gpu })
+				a.grabButton(func() string { return "一直抢 " + a.gpu })
 			})
 		})
 	})
 }
 
 func (a *App) serverCard() {
-	card(3, "服务地址", "云端服务端的公网地址；丢了会自动从云端找回", nil, func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
-			ui.TextInput(a.urlDraft).Placeholder("https://xxxx.gradio.live（留空点「找回」）").
-				OnSubmit(a.on(func() { a.setServerURL(a.urlDraft.Peek(), true) })).
-				Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(120)).Label("服务地址")
-			a.button("连接", button{do: func() {
-				if url := a.urlDraft.Peek(); strings.TrimSpace(url) == "" {
-					a.discover(true)
-				} else {
-					a.setServerURL(url, true)
-				}
-			}})
-			a.button("从云端找回", button{off: func() string {
-				if a.discovering {
-					return "正在从云端找回…"
-				}
-				return ""
-			}, do: func() { a.discover(true) }})
-		})
+	card(3, "Colab 上的后端", "跑在那台机器上的程序，管加载模型和到点释放。平时不用管，断了会自己连回来。", nil, func() {
+		discovering := a.lasting(func() bool { return a.discovering })
 		state := func() (s.Color, string) {
 			switch {
 			case a.connected:
 				return pal.Success, "已连接"
-			case a.discovering:
-				return pal.Warning, "正在从云端找回…"
-			case a.serverURL == "":
-				return pal.Muted, "没有地址"
+			case discovering():
+				return pal.Warning, "正在连接…"
+			case a.serverURL == "" || a.gone():
+				return pal.Muted, "没有实例"
 			}
-			return pal.Danger, fmt.Sprintf("连不上（已失败 %d 次）", a.failures)
+			return pal.Danger, "连不上，正在自动重试"
 		}
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			a.statusDot(func() s.Color { col, _ := state(); return col }, 7, func() bool { return a.discovering })
-			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2).ContentTransition(crossfade)
+			a.statusDot(func() s.Color { col, _ := state(); return col }, 7, discovering)
+			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2, s.Grow(1)).ContentTransition(crossfade)
+			a.button("重新连接", button{off: func() string {
+				switch {
+				case a.discovering:
+					return "正在连接…"
+				case a.acct.Active == 0 && !a.connected:
+					return "没有实例"
+				}
+				return ""
+			}, do: func() { a.discover(true) }}, s.Padding(4, 12), s.FontSize(12))
 		})
 		a.serverVersionRow()
 	})
 }
 
-func (a *App) urlsCard() {
-	card(4, "接入地址", "网页对话与 API 走 Tailscale Service；MCP 桥在本机", nil, func() {
-		input := func(label, hint string, v *ui.Signal[string]) {
-			ui.Column().Style(s.Gap(6)).Children(func() {
-				words(label, 12, pal.Text3)
-				ui.TextInput(v).Placeholder(hint).Style(field).Label(label)
-			})
-		}
-		input("Tailscale Service 地址", "http://qwen.<tailnet>.ts.net:443", a.tsURL)
-		input("本机 MCP 桥", "http://127.0.0.1:3426", a.mcpURL)
-		input("工作目录", `C:\Users\…\Documents`, a.mcpRoot)
+// devicesCard is for a phone or another PC. This PC needs none of it.
+func (a *App) devicesCard() {
+	card(4, "从其他设备访问", "可选。这台电脑不用配置，手机和别的电脑要经过 Tailscale 私有网络。", nil, func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			a.button("保存", button{do: func() {
-				a.saveAccessURLs()
-				a.flash("已保存接入地址")
+			ui.TextInput(a.tsURL).Placeholder("http://qwen.<你的网络>.ts.net:443").OnSubmit(a.on(a.saveAccessURLs)).
+				Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(120)).Label("Tailscale 地址")
+			a.button("保存", button{do: a.saveAccessURLs})
+			a.button("怎么配置", button{look: is(ghost), do: func() { a.openURL(tailscaleGuide) }})
+		})
+		a.failure(func() bool { return a.tsErr != "" }, func() string { return "没有保存，重启后会丢：" + a.tsErr }, "再试一次", a.saveAccessURLs)
+	})
+}
+
+const tailscaleGuide = llmServicePage + "/blob/main/references/tailscale-serve.md"
+
+// bridgeCard is the other direction: the model in the cloud working on this PC.
+func (a *App) bridgeCard() {
+	card(5, "让云端的模型用这台电脑", "可选。网页对话里的模型可以读写文件、运行命令，权限和你自己一样，只在信得过模型时打开。", nil, func() {
+		ui.Column().Style(s.Gap(6)).Children(func() {
+			words("默认文件夹", 12, pal.Text3)
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.TextInput(a.mcpRoot).Placeholder(`C:\Users\…\Documents`).OnSubmit(a.on(a.saveMCPRoot)).
+					Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(120)).Label("默认文件夹")
+				a.button("保存", button{off: func() string {
+					if a.mcpStarting {
+						return "正在启动，稍等"
+					}
+					return ""
+				}, do: a.saveMCPRoot})
+				a.button("打开", button{look: is(ghost), do: func() { a.openFolder(a.mcpRoot.Peek()) }})
+			})
+		})
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			working := a.lasting(func() bool { return a.mcpStarting })
+			state := func() (s.Color, string) {
+				switch {
+				case working():
+					return pal.Warning, "正在处理…"
+				case a.mcpStartErr != "":
+					return pal.Danger, a.mcpStartErr
+				case a.access.MCPUp:
+					return pal.Success, "本机这一头在运行"
+				}
+				return pal.Muted, "没有打开"
+			}
+			a.dot(func() s.Color { col, _ := state(); return col }, 7)
+			words(a.follow(func() string { _, text := state(); return text }), 13, pal.Text2, s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Pretty(true)).ContentTransition(crossfade)
+			a.button(a.follow(func() string {
+				if a.access.MCPUp {
+					return "停止"
+				}
+				return "启动"
+			}), button{off: func() string {
+				if a.mcpStarting {
+					return "稍等"
+				}
+				return ""
+			}, do: func() {
+				if a.access.MCPUp {
+					a.stopMCP()
+				} else {
+					a.startMCP()
+				}
 			}})
-			a.button("打开工作目录", button{do: func() { a.openFolder(a.mcpRoot.Peek()) }})
 		})
 	})
 }

@@ -172,9 +172,6 @@ func (a *App) listed(m map[string]any, said string) {
 	a.add.removed = slices.DeleteFunc(slices.Clone(a.add.removed), func(g gone) bool { return g.ID == id })
 	a.reloadCatalog()
 	a.flash(fmt.Sprintf(said, str(m, "name", "新模型")))
-	if str(m, "magpie", "") == "failed" {
-		a.logf("它没能写进 Magpie 的模型列表，在 Magpie 里手动加上 %s", str(m, "alias", ""))
-	}
 }
 
 // openManage opens the dialog and asks what can be put back.
@@ -216,10 +213,10 @@ func (a *App) finishList(m map[string]any, err error) {
 // cannotRemove says why m has to stay on the list for now, or "".
 func (a *App) cannotRemove(m Model) string {
 	switch {
-	case a.running(m), a.switching == m.ID:
-		return "它正在 G4 上，先卸载或切换到别的模型"
-	case a.switching == "" && a.loadingModel(): // asked for elsewhere, or before a restart: which one is not known
-		return "G4 正在装载模型，装好再移除"
+	case a.running(m), a.loadingID() == m.ID:
+		return "它正在实例上，先卸载或切换到别的模型"
+	case a.loadingID() == "" && a.loadingModel():
+		return "正在装载模型，装好再移除"
 	case !m.Added && a.add.refuses != "":
 		return a.add.refuses
 	case a.add.busy != "":
@@ -262,9 +259,6 @@ func (a *App) finishRemove(m Model, out map[string]any, err error) {
 	}
 	a.reloadCatalog()
 	a.flash("已移除 " + m.Name)
-	if str(out, "magpie", "") == "failed" {
-		a.logf("它没能从 Magpie 的模型列表里去掉，在 Magpie 里手动删掉 %s", m.Alias)
-	}
 }
 
 func (a *App) restoreModel(id string) {
@@ -290,11 +284,11 @@ func (a *App) finishRestore(m map[string]any, err error) {
 // listDiffers reports whether the running instance loads from another list than this PC's. A
 // server from before 0.8 does not say which it has: then what counts is a change seen here.
 func (a *App) listDiffers() bool {
-	if !a.connected || a.status == nil || a.waking || a.catalogSHA == "" {
+	if !a.connected || a.status == nil || a.waking || a.releasing || a.catalogSHA == "" || a.catalogErr != "" {
 		return false
 	}
 	if a.status.RunnersSHA == "" {
-		return a.listChanged && a.sentSHA != a.catalogSHA
+		return a.status.ServerVersion != "" && !newerThan("0.8.0", a.status.ServerVersion) || a.listChanged && a.sentSHA != a.catalogSHA
 	}
 	return a.status.RunnersSHA != a.catalogSHA
 }
@@ -307,34 +301,59 @@ func (a *App) listBehind() bool { return a.listDiffers() && a.sentSHA != a.catal
 // syncList sends the list in the background when the instance is behind, at most once a
 // minute while that fails.
 func (a *App) syncList() {
-	if !a.listBehind() || a.now().Sub(a.pushedAt) < pushRetry {
+	if !a.listBehind() || a.asking || a.now().Sub(a.pushedAt) < pushRetry {
 		return
 	}
-	a.pushedAt = a.now()
-	a.once("push", a.pushList)
+	a.pushList()
 }
 
-// pushList runs off the main thread.
-func (a *App) pushList() {
-	var sha string
-	a.onMain(func() { sha = a.catalogSHA })
-	m, err := a.bridge.RunJSON(pushTimeout, "push_runners")
-	a.apply(func() { a.finishPush(sha, m, err) })
+type catalogPush struct {
+	sha  string
+	done chan struct{}
+	err  error
 }
 
-func (a *App) finishPush(sha string, m map[string]any, err error) {
-	if ok, _ := m["ok"].(bool); err != nil || !ok {
-		why := str(m, "error", "")
-		if err != nil {
-			why = shortErr(err)
+// A click during an automatic upload waits for its result. Two concurrent uploads
+// could arrive in reverse order and roll the instance back to the previous list.
+func (a *App) pushList() *catalogPush {
+	if a.sending != nil || a.disableBackground {
+		return a.sending
+	}
+	p := &catalogPush{sha: a.catalogSHA, done: make(chan struct{})}
+	a.sending, a.pushedAt = p, a.now()
+	url := a.serverURL
+	go func() {
+		defer close(p.done)
+		m, err := a.bridge.RunJSON(pushTimeout, "push_runners")
+		a.apply(func() {
+			a.sending = nil
+			if url != a.serverURL || p.sha != a.catalogSHA || a.catalogErr != "" {
+				p.err = fmt.Errorf("实例或清单已变化，请重试")
+				a.pushedAt = time.Time{}
+				return
+			}
+			p.err = a.finishPush(p.sha, m, err)
+		})
+	}()
+	return p
+}
+
+func (a *App) finishPush(sha string, m map[string]any, err error) error {
+	if err == nil {
+		switch {
+		case m["ok"] != true || str(m, "state", "") != "sent":
+			err = fmt.Errorf("%s", str(m, "error", "未找到可同步的实例，请重新连接"))
+		case str(m, "runners_sha", sha) != sha:
+			err = fmt.Errorf("上传期间模型清单发生变化，请重试")
 		}
-		a.logf("新的模型清单没传到 G4，一分钟后再试：%s", why)
-		return
 	}
-	if str(m, "state", "") == "sent" {
-		a.sentSHA = sha
-		a.logf("已把新的模型清单传到 G4")
+	if err != nil {
+		a.logf("模型清单未同步，一分钟后重试：%s", shortErr(err))
+		return err
 	}
+	a.sentSHA, a.pushedAt = sha, time.Time{}
+	a.logf("已将模型清单同步到实例")
+	return nil
 }
 
 // ─── The dialog ──────────────────────────────────────────────────────────────
@@ -360,17 +379,12 @@ func (a *App) manageDialog() {
 		panel.Style(s.Width(560), s.Padding(22), s.Gap(16))
 		ui.Column().Style(s.Gap(6)).Children(func() {
 			title("管理模型", 22)
-			words("贴一个 Hugging Face 模型的链接来添加。这一步只登记，加载时才下载到 G4。", 13, pal.Text2, s.Pretty(true))
+			words("贴一个 Hugging Face 模型的链接来添加。", 13, pal.Text2, s.Pretty(true))
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.TextInput(add.link).Placeholder("huggingface.co/作者/模型").OnSubmit(a.on(a.inspectLink)).
 				Style(field, s.Grow(1), s.Shrink(1), s.MinWidth(0)).Label("模型链接").Focus()
-			a.button(a.follow(func() string {
-				if add.busy == "inspect" {
-					return "检查中"
-				}
-				return "检查"
-			}), button{look: func() look {
+			a.button("检查", button{look: func() look {
 				if len(add.variants) > 0 && add.checked == strings.TrimSpace(add.link.Get()) {
 					return outline
 				}
@@ -385,11 +399,20 @@ func (a *App) manageDialog() {
 				return ""
 			}, do: a.inspectLink})
 		})
-		ui.Show(a.follow(func() bool { return add.busy != "" }), func() {
-			ui.Column().Style(s.Gap(8), rowMotion).Children(func() {
-				band(1, s.Height(2), s.Width(s.Fill))
-				words(a.follow(func() string {
-					switch add.busy {
+		doing := ""
+		working := a.lasting(func() bool { return add.busy != "" })
+		// What it does, why it failed and otherwise a hint share one place, with room for two
+		// lines, so that nothing below moves under the pointer.
+		ui.Column().Style(s.Gap(7), s.Margin(-8, 0, 0, 0), s.MinHeight(45)).Children(func() {
+			ui.Box().Style(s.Height(2), s.Width(s.Fill)).Children(func() {
+				ui.Show(working, func() { band(1, s.Height(2), s.Width(s.Fill)) })
+			})
+			words(a.follow(func() string {
+				if add.busy != "" {
+					doing = add.busy // the line outlasts a short job
+				}
+				if working() {
+					switch doing {
 					case "add":
 						return "正在登记并更新模型清单…"
 					case "remove":
@@ -398,10 +421,19 @@ func (a *App) manageDialog() {
 						return "正在放回…"
 					}
 					return "正在读取每个版本的大小和显存需求…"
-				}), 12, pal.Text3)
-			})
+				}
+				if add.err != "" {
+					return add.err
+				}
+				return "这一步只登记，加载时才下载到 G4。"
+			}), 13, a.follow(func() s.Color {
+				if add.err != "" && !working() {
+					return pal.Warning
+				}
+				return pal.Text3
+			}), s.Pretty(true), s.FixedLineHeight(18)).ContentTransition(crossfade)
 		})
-		ui.Show(a.follow(func() bool { return add.err != "" }), a.addTrouble)
+		ui.Show(a.follow(func() bool { return add.noHelper || len(add.offers) > 0 }), a.addTrouble)
 		ui.Show(a.follow(func() bool { return len(add.variants) > 0 }), a.variantList)
 		looking := a.follow(func() bool { return len(add.variants) > 0 || len(add.offers) > 0 })
 		ui.Show(a.follow(func() bool { return len(add.variants) == 0 && len(add.offers) == 0 }), a.libraryList)
@@ -424,11 +456,10 @@ func (a *App) manageDialog() {
 	})
 }
 
-// addTrouble says why it did not work and, where there is one, the way on.
+// addTrouble is the way on from what did not work, where there is one.
 func (a *App) addTrouble() {
 	add := a.add
 	ui.Column().Style(s.Gap(8), s.Align(s.Start), rowMotion).Children(func() {
-		words(a.follow(func() string { return add.err }), 13, pal.Warning, s.Pretty(true))
 		ui.Show(a.follow(func() bool { return add.noHelper }), func() {
 			a.button("打开项目页", button{do: func() { a.openURL(llmServicePage) }}, s.Padding(4, 12), s.FontSize(12))
 		})
@@ -436,24 +467,25 @@ func (a *App) addTrouble() {
 			ui.Row().Style(rowShape, s.Width(s.Fill), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised))).
 				Role(ui.RoleButton).Label("检查 " + o.Repo).
 				OnClick(a.on(func() { add.link.Set(o.Repo); a.inspectLink() })).Children(func() {
-				words(o.Repo, 13, pal.Text, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(o.Repo)
+				// What tells two uploads of one model apart is at the end of the name.
+				words(o.Repo, 13, pal.Text, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle().TooltipTruncated()
 				words(count(o.Downloads)+"次下载", 12, pal.Text3, s.NoWrap(true))
 			})
 		})
 	})
 }
 
-var rowShape = s.Of(s.Padding(8, 10), s.Radius(8), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer), colorMotion)
+var rowShape = s.Of(s.Padding(8, 10), s.Radius(radiusRow), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer), colorMotion)
 
 func (a *App) variantList() {
 	add := a.add
 	ui.Column().Style(s.Gap(8), rowMotion).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			words(a.follow(func() string { return add.repo }), 13, pal.Text, s.FontWeight(600), s.SingleLine(true),
-				s.Grow(1), s.Shrink(1), s.MinWidth(40))
+				s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle().TooltipTruncated()
 			words("按 G4 的 96 GB 显存算", 12, pal.Text3, s.NoWrap(true))
 		})
-		ui.ScrollView().Style(s.MaxHeight(260), s.Padding(4), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
+		ui.ScrollView().Style(s.MaxHeight(260), s.Padding(4, 14, 4, 4), s.Radius(radiusControl), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 			ui.For(a.follow(func() []variant { return add.variants }), func(v variant) string { return v.ID }, a.variantRow)
 		})
 	})
@@ -466,7 +498,7 @@ func (a *App) variantRow(v variant) {
 		ui.Row().Style(rowShape, s.Cursor(s.CursorDefault)).Children(func() {
 			words(v.Quant, 13, pal.Off, s.SingleLine(true), s.Margin(0, 0, 0, 24), s.Grow(1), s.Shrink(1), s.MinWidth(40))
 			words("放不下", 12, pal.Off, s.NoWrap(true))
-			words(gigabytes(v.SizeGB), 12, pal.Off, digits, s.NoWrap(true))
+			words(gigabytes(v.SizeGB), 12, pal.Off, digits(), s.NoWrap(true))
 		}).Tooltip(v.Why)
 		return
 	}
@@ -474,17 +506,17 @@ func (a *App) variantRow(v variant) {
 	ui.Row().Style(rowShape, s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
 		s.When(on, s.Background(pal.Raised), s.Hover(s.Background(pal.Raised)))).
 		Role(ui.RoleButton).Label("选择 " + v.Quant).OnClick(a.on(func() { add.pick = v.ID })).Children(func() {
-		ui.Box().Style(s.Size(14), s.Radius(7), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
+		ui.Box().Style(s.Size(14), s.Radius(round), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
 			s.When(on, s.BorderColor(pal.Accent)), s.Justify(s.Center), s.Align(s.Center), colorMotion).Children(func() {
-			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(3), s.Background(pal.Accent), popIn) })
+			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(round), s.Background(pal.Accent), popIn) })
 		})
 		words(v.Quant, 13, pal.Text, s.FontWeight(500), s.When(on, s.FontWeight(650)), s.SingleLine(true),
 			s.Grow(1), s.Shrink(1), s.MinWidth(40))
 		if v.ID == add.best {
 			words("推荐", 12, pal.Accent, s.NoWrap(true))
 		}
-		words(fmt.Sprintf("上下文 %dK", v.Context/1024), 12, pal.Text3, digits, s.NoWrap(true))
-		words(gigabytes(v.SizeGB), 12, pal.Text2, digits, s.NoWrap(true))
+		words(fmt.Sprintf("上下文 %dK", v.Context/1024), 12, pal.Text3, digits(), s.NoWrap(true))
+		words(gigabytes(v.SizeGB), 12, pal.Text2, digits(), s.NoWrap(true))
 	}).Tooltip(fmt.Sprintf("约占 %.0f GB 显存", v.NeedGB))
 }
 
@@ -499,9 +531,17 @@ func (a *App) working() string {
 // libraryList is the models as the rail groups them, each with its way off the list, and
 // below them the removed ones that can be put back.
 func (a *App) libraryList() {
-	ui.ScrollView().Style(s.MaxHeight(300), s.Padding(4, 12), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
+	ui.ScrollView().Style(s.MaxHeight(300), s.Padding(4, 14, 4, 12), s.Radius(radiusControl), s.BorderWidth(1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
-			words("清单是空的。", 13, pal.Text3, s.Margin(8, 0))
+			ui.Column().Style(s.Gap(4), s.Margin(10, 0)).Children(func() {
+				words("还没有模型", 14, pal.Text, s.FontWeight(600))
+				words(a.follow(func() string {
+					if len(a.add.removed) > 0 {
+						return "在上面贴一个链接来添加，或把下面移除过的放回来。"
+					}
+					return "在上面贴一个 Hugging Face 链接，点「检查」就能添加。"
+				}), 12, pal.Text3, s.Pretty(true))
+			})
 		})
 		ui.For(a.follow(a.groups), groupKey, func(g modelGroup) {
 			key := g.Key
@@ -633,7 +673,7 @@ func (a *App) libraryRow(g modelGroup, m Model, name string, hidden func() bool,
 			words("自己添加", 12, pal.Text3, s.NoWrap(true))
 		}
 		if m.SizeGB > 0 {
-			words(gigabytes(m.SizeGB), 12, pal.Text3, digits, s.NoWrap(true))
+			words(gigabytes(m.SizeGB), 12, pal.Text3, digits(), s.NoWrap(true))
 		}
 		if solo {
 			a.pinButton(

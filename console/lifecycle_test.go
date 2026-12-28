@@ -61,6 +61,23 @@ func TestControlReplySupersedesPendingStatus(t *testing.T) {
 	}
 }
 
+func TestSwitchStopsBeforeTouchingTheRuntimeIfTheListDidNotArrive(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request used the wrong model list: %s", r.URL.Path)
+		fmt.Fprint(w, `{"llm_server":{"state":"starting"}}`)
+	}))
+	defer server.Close()
+	a := fakeApp(t)
+	a.serverURL, a.disableBackground, a.serial = server.URL, false, &sync.Mutex{}
+	a.status.RunnersSHA = "other"
+	a.bridge.p.Python = "missing-bridge-in-test"
+	a.onMain(func() { a.switchTo(a.catalog[0].ID) })
+	awaitConsole(t, a, func() bool { return !a.asking })
+	if a.switching != "" || a.lastModel != "" || !strings.Contains(a.notice, "清单") {
+		t.Errorf("the failed sync must end this switch: %q %q %q", a.switching, a.lastModel, a.notice)
+	}
+}
+
 func TestLocalStartingModelKeepsItsNameAndTime(t *testing.T) {
 	a := fakeApp(t)
 	stateLoading(a)
@@ -202,7 +219,7 @@ func TestWakeLoadLast(t *testing.T) {
 	for _, grab := range []bool{false, true} {
 		want := []string{"wake", "--gpu", "G4"}
 		if grab {
-			want = append(want, "--grab", "--stdin-cancel")
+			want[0] = "grab_start"
 		}
 		if got := a.wakeArgs("G4", grab); !slices.Equal(got, append(want, "--load", a.lastModel)) {
 			t.Errorf("wake: %q", got)

@@ -1,13 +1,13 @@
 ---
 name: colab-yoga
-description: Run and manage a paid Google Colab GPU that serves your own LLMs with Colab-yoga on Windows or macOS - install it, bind the Google account, wake or release the runtime, check balance, burn rate and which model runs, switch models, extend the idle timer. Use when the user wants a Colab GPU up or down, asks what it costs or why chat is unreachable, or wants Colab-yoga installed. 中文关键词：托盘、管理台、唤醒、释放、余额、CU、续时、切换模型、Colab 实例。Also adds a GGUF model from a Hugging Face link and removes models (添加、移除模型). Starting a fresh instance goes to colab-gpu-llm-service (its `start`); the tray wakes the runtime and deploys its management server, switches between models already exported (`load_model`), extends the idle timer, views and releases.
+description: Manage Colab-yoga on Windows or macOS. Install and connect agents, check Google Colab GPU status and compute units, wake or release a runtime, manage GGUF models, switch models, set idle time or recover an unreachable chat. 中文关键词包括托盘、接入、唤醒、抢机、释放、余额、CU、续时、添加或切换模型。
 ---
 
 # Colab-yoga
 
-Colab-yoga is a tray / menu-bar console (`Colab-yoga.exe` on Windows, `Colab-yoga.app` on macOS) plus a command-line bridge that manage one Colab GPU runtime: what it costs, which model runs on `:8081` (`llama-server` or `Strata`), whether each way in works, and releasing it when idle. Conversations never pass through it.
+Colab-yoga is a tray / menu-bar console (`Colab-yoga.exe` on Windows, `Colab-yoga.app` on macOS) plus a command-line bridge that manage one Colab GPU runtime: what it costs, which model runs on `:8081` (`llama-server` or `Strata`), whether each way in works, and releasing it when idle. While it runs, the model is at one address on this PC, `http://127.0.0.1:3427`.
 
-Division of labour with **colab-gpu-llm-service**: that project owns the kernel and the models (first boot, adding or archiving a model, its `start`, exporting `colab_kernel_runners.json`). Colab-yoga (tray and bridge) owns waking the runtime and deploying its management server (`wake`), switching between the models already exported (`load_model`), extending the idle timer (续时), viewing, and releasing. To start a fresh instance for a new model, or to register one with settings of its own in code, use colab-gpu-llm-service; a GGUF model from a Hugging Face link is added here with `model_add`, which has that project do it. The tray's model list is read from `colab_kernel_runners.json`, so colab-gpu-llm-service must first export it: `python -X utf8 scripts/colab_kernel.py --all` writes it, together with `local_mcp_bridge.json`, into `%LOCALAPPDATA%\Colab-yoga\` (Windows) or `~/Library/Application Support/Colab-yoga/` (macOS), where the tray finds it wherever it was unpacked (a copy next to `Colab-yoga.exe` / `Colab-yoga.app` takes precedence). Without it the tray lists no models, but still binds, wakes, keeps alive and releases.
+The package includes the model tools it needs from **colab-gpu-llm-service**. Use Colab-yoga to start a fresh machine, add a GGUF from a link, or load an exported model. Use the separate project for custom runner code or a notebook managed by that project.
 
 `<app>` below is the folder holding `Colab-yoga.exe` / `Colab-yoga.app`, `runtime/` and `bridge/` (the release zip also holds this skill under `skills/colab-yoga/`): `%LOCALAPPDATA%\Programs\Colab-yoga` (Windows) or `~/Library/Application Support/Programs/Colab-yoga` (macOS) for an install, or wherever the release zip was unpacked. Settings and state live in `%LOCALAPPDATA%\Colab-yoga\` (Windows) or `~/Library/Application Support/Colab-yoga/` (macOS).
 
@@ -15,8 +15,19 @@ Division of labour with **colab-gpu-llm-service**: that project owns the kernel 
 
 1. Prefer the release: download `Colab-yoga-<version>-mygo-windows-amd64.zip` (Windows) or `Colab-yoga-<version>-mygo-darwin-arm64.zip` (macOS Apple Silicon) and its `.sha256` from https://github.com/incredible404-rgb/Colab-yoga/releases, check the hash, unpack anywhere, and run `Colab-yoga.exe` or open `Colab-yoga.app` (on macOS, run `xattr -cr Colab-yoga` first if Gatekeeper blocks it). Done when the tray / menu-bar icon shows. No Python install is needed; keep the folder whole. If the Releases page has no zip yet, install from source (step 2).
 2. From source: `git clone` the repo, then `py -3 tools/install.py` on Windows (needs Go 1.27+, PowerShell 7, Python 3.10+ with pip) or `python3 tools/install.py` on macOS arm64 (needs Go 1.27+). Done when it prints `bridge verified OK`.
-3. Loading models needs `colab_kernel_runners.json` (exported by colab-gpu-llm-service's `colab_kernel.py --all` into `%LOCALAPPDATA%\Colab-yoga\` on Windows or `~/Library/Application Support/Colab-yoga/` on macOS; it holds API keys). No file needs copying by hand. Without it the console still binds, wakes and releases, but lists no models and cannot start one.
-4. The local MCP (needs Node.js and Pi) and Magpie are optional; when absent their cards stay quiet, which is not a fault. The local MCP listens only on `127.0.0.1` and the configured `local_tailscale_ip`; `mcp_bridge.configured` false in `GET /api/status` means forwarding is off by choice.
+3. The model list comes with the release: the console makes `colab_kernel_runners.json` in `%LOCALAPPDATA%\Colab-yoga\` (Windows) or `~/Library/Application Support/Colab-yoga/` (macOS) on its first start; without the console, `<py> <bridge> model_init` does. A clone of colab-gpu-llm-service exports its own list there, which is then left alone.
+4. To let an agent manage the machine, keep the console running in the tray. Connect via Streamable HTTP at `http://127.0.0.1:3427/mcp` with no token. In **接入…**, use **重新检测** to check the route and **添加** to register it. For manual setup run just the corresponding command in the user's environment.
+
+   ```sh
+   claude mcp add --scope user --transport http colab-yoga http://127.0.0.1:3427/mcp
+   codex mcp add colab-yoga --url http://127.0.0.1:3427/mcp
+   opencode mcp add colab-yoga --url http://127.0.0.1:3427/mcp
+   ```
+
+   Reopen the client. Verify with `status` and `list_models` without renting a GPU. Model clients use `http://127.0.0.1:3427/v1` for OpenAI or `http://127.0.0.1:3427` for Anthropic, model `colab` and a placeholder key. On Windows, a separate process can keep serving the model during a console restart.
+5. Tailscale (other devices), the local MCP that lets the cloud's model work on this PC (needs Node.js, Pi and Tailscale) and Magpie are optional. `mcp_bridge.configured` false in `GET /api/status` means that forwarding is off by choice.
+
+For the tray and Windows taskbar icon, use `set_appearance` with `style` set to `black` (blue ring) or `warm` (terracotta ring). Both light and dark modes share the style's icon. Choosing a style resets custom colors and title settings, so use `mode` alone to switch between light and dark.
 
 ## Bind the Google account (needs the human)
 
@@ -27,7 +38,16 @@ Run `auth_status` first. If it already says `"logged_in": true`, do not bind aga
 
 The console does the same with a button: its sign-in page when no account is bound, and afterwards the account menu at the foot of the left rail (换号 / switch account).
 
-## Operate
+## Operate through MCP
+
+- Start with `status`. Read `account.active_assignments`, `account.burning_cu_per_hour`, `machine.keep_mode` and `model.state`. When `account.stale` is true, billing is unconfirmed. A machine in `unreachable` can still be billed. Recover its address before considering another allocation.
+- Only the user can enable **允许 agent 唤醒和释放**. Respect their instructions for spending and interruptions. `wake` rents a GPU. `release` stops **all** assignments, including other notebooks. Follow a wake, a pending grab or its cancellation with `status`. Confirm a release only on a fresh account reading with zero assignments.
+- Pick the exact `id` from `list_models` for `load_model`. Switching cuts off current chats. Follow the requested ID with `status` and `wait_seconds` (0–50). Use the returned `api` once that model is ready. Retry a pending `checking_api`, and report `api_unavailable` or `last_notice` if the route fails. A load in progress survives reopening the console.
+- `keep` accepts `idle_minutes` of 15, 30 or 60 for an idle policy. Preserve the user's fixed deadline or hold. While `machine.keep_pending` is true the previous timer can still apply. Check `status` again before relying on the new countdown.
+
+## Operate through the bridge
+
+Use the CLI when MCP is unavailable and the action is authorized.
 
 `<py>` is `<app>\runtime\python.exe -X utf8` on Windows or `<app>/runtime/bin/python3 -X utf8` on macOS; `<bridge>` is `<app>/bridge/colab_yoga_bridge.py`. Every bridge command prints one JSON object as its last line (read `ok` first, then the fields), with two exceptions: `wake` prints text lines (below), and `keeper` is a long-running daemon that prints JSON only when one is already running.
 
@@ -37,6 +57,7 @@ The console does the same with a button: its sign-in page when no account is bou
 | Say when the units on the account arrived, when `credits[]` has a lot with `after` 0 | `credits --lot 2026-01-31=500`, one `--lot` for every arrival since the oldest named (plan renewals, purchases) | `ok`, `credits[]`. Local record only |
 | Start a GPU and deploy the server | `wake --gpu G4` (or `H100`, `A100`, `L4`, `T4`) | streams `WAKE_LOG:` lines; match by prefix: success is a line starting `WAKE_URL:` (the URL follows it, no space) and exit code 0, failure one starting `WAKE_ERROR:` and a non-zero exit code |
 | The same when Colab has no free machine: keep asking until it has | `wake --gpu G4 --grab` | as `wake`, plus one `WAKE_GRAB: {…}` line per refusal; runs up to 6 hours |
+| The same in the background, shown in the console and surviving its restarts | `grab_start --gpu G4`; `grab_status`; `grab_stop` | JSON; starting returns at once. Prefer this: the user sees it and can stop it. BILLING STARTS when a machine comes: ask the user first |
 | The same, with a model loaded as soon as the machine is there | `wake --gpu G4 --load=<slug>` | as `wake`; a machine that is reused ignores it. Progress is in `GET /api/status` |
 | Add a model from a Hugging Face link | `model_inspect <link>`, then `model_add <link> --choice=<id>` | `choices[]` with `fits` and `context`, `recommended`; then `slug`, `name`. Starts and downloads nothing |
 | Take a model off the list | `model_remove <slug>` | `ok`. One that came with colab-gpu-llm-service can be put back: `model_list` (`removed[]`), `model_restore <slug>` |
@@ -45,11 +66,11 @@ The console does the same with a button: its sign-in page when no account is bou
 | Find a lost server URL and token | `discover_url` | `url`, `app_alive`, `token_saved` |
 | Release every runtime | `stop_all` | `active_assignments` back to 0, `burn_rate_hourly` 0 |
 
-Every current model needs a G4 (about 96 GB of VRAM); T4 and L4 are for testing only. `wake` keeps an instance of the requested type and reuses it, but if the account already holds an instance of a different type it first releases that one (ending its chats) and then allocates the requested type. If `wake` allocated a new instance and the deployment then fails, it releases that instance again before printing `WAKE_ERROR:`; a reused instance is never released on failure.
+Choose a GPU that fits the selected model and context. Plain `wake` can give back a machine of a different type before requesting another. To avoid replacing a machine, use `wake_start --gpu <type> --expect-endpoint=<endpoint>` to redeploy on that exact assignment, or `--expect-endpoint=` for a fresh allocation only. A mismatch stops before renting or releasing. Use `grab_status` to see the worker's `id`, `kind` (`wake`, `redeploy`, `grab`), `alive` and final `exit`. Only `grab` accepts `grab_stop`. Check the account again after stopping. On deployment failure the bridge tries to release a machine it just rented and leaves a reused one running.
 
-A wake takes minutes; run it in the background and watch for the `WAKE_URL:` prefix. By the time that line shows, `wake` has also started a detached keeper if none was alive, so the runtime stays up without the console.
+A foreground `wake` takes minutes. Watch for the `WAKE_URL:` prefix. On success the independent keeper should be running. Check its heartbeat before relying on it.
 
-With the server URL, `GET /health` returns only minimal liveness and idle fields. `GET /api/status` returns GPU, VRAM, model, idle timer, load progress and logs. Full status and every POST need `Authorization: Bearer <token>`; the token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`, written by `wake` and refreshed by `discover_url`. The console attaches it automatically. A 401 means that file is missing or stale: run `discover_url`, then retry once. Never print or log the token. Methods, bodies, answers and the status fields are in [references/api.md](references/api.md) in this skill folder; read it before calling anything but `status` and `touch`.
+With the server URL, `GET /health` returns only minimal liveness and idle fields. `GET /api/status` returns GPU, VRAM, model, idle timer, load progress and logs. Every call takes the pass that `gateway` gives and, for full status and every POST, the server's token as `X-Colab-Yoga-Token` (how: references/api.md); the token is the `token` field of `%LOCALAPPDATA%\Colab-yoga\server_token.json`, written by `wake` and refreshed by `discover_url`. The console attaches it automatically. A 401 means that file is missing or stale: run `discover_url`, then retry once. Never print or log the token. Methods, bodies, answers and the status fields are in [references/api.md](references/api.md) in this skill folder; read it before calling anything but `status` and `touch`.
 
 ## Liveness
 
@@ -63,4 +84,4 @@ Past sessions are in `history.json` beside it: `sessions[]` with `start`, `end`,
 
 ## Verify
 
-After any action, re-read: `auth_status` for billing, `GET /api/status` for the model and idle timer. Report the numbers you read, not the command's success.
+After any action, verify the result through MCP `status`, or read `auth_status` for billing and `GET /api/status` for the model and idle timer. Quote any unconfirmed state explicitly.

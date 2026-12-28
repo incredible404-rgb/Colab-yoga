@@ -196,7 +196,6 @@ def vm(cfg):
     m.subprocess = Spawns(on_kill=lambda: tell("mode=down"))
     m._NVML._loader = fake_nvml
     m._unassign_runtime = lambda: None
-    m._publish_tunnel = lambda: print(m.URL_MARKER + "https://bench.invalid", flush=True)
     os.environ["COLAB_YOGA_TOKEN"] = TOKEN
 
     if os.name == "nt":

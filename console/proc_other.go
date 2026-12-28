@@ -34,5 +34,7 @@ func pidAlive(pid int) bool {
 
 func trimWorkingSet() {}
 
+func ownTaskbarIcon(uintptr, Paths) {}
+
 // pidStarted is not looked up here: the zero time says so.
 func pidStarted(int) time.Time { return time.Time{} }

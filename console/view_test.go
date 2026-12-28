@@ -669,8 +669,8 @@ func TestMotionKeepsControlsUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(300 * time.Millisecond)
-	if !a.logsOpen || a.themeName != "light" {
-		t.Fatalf("logs %v theme %q", a.logsOpen, a.themeName)
+	if !a.logsOpen || a.themeName != "light" || len(a.panes.leaving) != 0 {
+		t.Fatalf("logs %v theme %q waves %d", a.logsOpen, a.themeName, len(a.panes.leaving))
 	}
 	if err := tt.Click("收起"); err != nil {
 		t.Fatalf("drawer controls must work while it opens: %v", err)
@@ -709,7 +709,7 @@ func TestLessMotionIsStill(t *testing.T) {
 	}
 }
 
-// The hardware card is three figures that change in place: a reading costs a frame, not an
+// The machine's memory and disk are figures that change in place: a reading costs a frame, not an
 // animation.
 func TestHardwareReadingsDoNotAnimate(t *testing.T) {
 	a := fakeApp(t)
@@ -720,7 +720,7 @@ func TestHardwareReadingsDoNotAnimate(t *testing.T) {
 	if tt.FrameRequested() || tt.moving() {
 		t.Error("a new reading must not keep the window drawing")
 	}
-	for _, want := range []string{"52.4 / 96 GB", "71.2 / 177 GB", "50.3 / 236 GB"} {
+	for _, want := range []string{"52.4 / 95.6 GB", "71.2 / 177 GB", "50.3 / 236 GB"} {
 		if !slices.Contains(tt.Texts(), want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
@@ -732,18 +732,6 @@ func TestFullnessColors(t *testing.T) {
 		if got := fullness(share); got != want {
 			t.Errorf("%.2f used: %+v", share, got)
 		}
-	}
-}
-
-func TestColorsBlendBetweenTheThemes(t *testing.T) {
-	if between(pal.Bg, 0) != darkPalette.Bg || between(pal.Bg, 1) != lightPalette.Bg {
-		t.Error("the blend must land exactly on each theme")
-	}
-	if mid := between(pal.Bg, 0.5); mid == darkPalette.Bg || mid == lightPalette.Bg {
-		t.Error("halfway should be between the two")
-	}
-	if half := between(pal.Danger.Alpha(0.5), 0); half != darkPalette.Danger.Alpha(0.5) {
-		t.Errorf("a tint keeps its strength: %+v", half)
 	}
 }
 
@@ -825,16 +813,34 @@ func wayInNamed(t *testing.T, a *App, title string) wayIn {
 	return wayIn{}
 }
 
-func TestMagpieNotInstalledIsQuietAndAMissingProviderWarns(t *testing.T) {
-	a := fakeApp(t)
-	a.access.At = time.Now()
-	a.access.Magpie = MagpieProbe{}
-	if w := wayInNamed(t, a, "Magpie"); w.state != "idle" || !strings.Contains(w.note, "未安装 Magpie") {
-		t.Errorf("no Magpie at all is optional, not a warning: %q %q", w.state, w.note)
-	}
-	a.access.Magpie = MagpieProbe{Installed: true}
-	if w := wayInNamed(t, a, "Magpie"); w.state != "warn" || !strings.Contains(w.note, "没有指向这个 Tailscale") {
-		t.Errorf("Magpie without the provider still warns: %q %q", w.state, w.note)
+func TestAgentsRowSpeaksOfMagpieOnlyWhereItIsInTheWay(t *testing.T) {
+	yes, no := true, false
+	set := MagpieProbe{Installed: true, ProviderID: "colab-yoga", ProviderName: "Colab", Listed: true, GatewayUp: &yes}
+	with := func(change func(*MagpieProbe)) MagpieProbe { m := set; change(&m); return m }
+	for _, tc := range []struct {
+		name   string
+		mg     MagpieProbe
+		online bool
+		state  string
+		note   string
+	}{
+		{"not installed", MagpieProbe{}, true, "ok", ""},
+		{"installed, not set up", MagpieProbe{Installed: true}, true, "ok", ""},
+		{"set up", set, true, "ok", ""},
+		{"no answer about the gateway", with(func(m *MagpieProbe) { m.GatewayUp = nil }), true, "ok", ""},
+		{"off, as the user set it", with(func(m *MagpieProbe) { m.Off = true }), true, "ok", ""},
+		{"not running", with(func(m *MagpieProbe) { m.GatewayUp = &no }), true, "warn", "没有在运行"},
+		{"another model", with(func(m *MagpieProbe) { m.Listed = false }), true, "warn", "没有正在运行的模型"},
+		{"off, but no model either", with(func(m *MagpieProbe) { m.Off = true }), false, "idle", ""},
+	} {
+		a := fakeApp(t)
+		if !tc.online {
+			stateIdle(a)
+		}
+		a.access.Magpie = tc.mg
+		if w := wayInNamed(t, a, "Agent"); w.state != tc.state || (w.note == "") != (tc.note == "") || !strings.Contains(w.note, tc.note) {
+			t.Errorf("%s: %q %q", tc.name, w.state, w.note)
+		}
 	}
 }
 
@@ -847,17 +853,16 @@ func TestOptionalMCPStaysQuietUntilATunnelOrAManualStartAsksForIt(t *testing.T) 
 	if text, col := a.mcpSummary(darkPalette); text != "未启用（可选）" || col != darkPalette.Text3 {
 		t.Errorf("no tunnel: summary %q in %v", text, col)
 	}
-	w := wayInNamed(t, a, "MCP 桥")
-	if w.state != "idle" || strings.Contains(w.note, "connectex") || !strings.Contains(w.note, "local_tailscale_ip") || w.manual == nil {
-		t.Errorf("no tunnel: card %q %q manual=%v", w.state, w.note, w.manual != nil)
+	if a.mcpShown() {
+		t.Error("no tunnel, nothing started: it has no place on the dashboard")
 	}
 	a.mcpStartErr = "端口 3426 被其他程序占用"
-	if w := wayInNamed(t, a, "MCP 桥"); w.state != "down" || !strings.Contains(w.note, "手动启动没成功") {
+	if w := wayInNamed(t, a, "模型用这台电脑"); w.state != "down" || !strings.Contains(w.note, "没能启动") {
 		t.Errorf("a failed manual start is shown: %q %q", w.state, w.note)
 	}
 	a.mcpStartErr = ""
 	a.status.LLM.MCP = &MCPBridge{Configured: &yes}
-	if text, col := a.mcpSummary(darkPalette); col != darkPalette.Danger || wayInNamed(t, a, "MCP 桥").state != "down" {
+	if text, col := a.mcpSummary(darkPalette); col != darkPalette.Danger || wayInNamed(t, a, "模型用这台电脑").state != "down" {
 		t.Errorf("a configured tunnel with the local MCP down is a fault: %q", text)
 	}
 	a.access.MCPUp = true
@@ -865,7 +870,7 @@ func TestOptionalMCPStaysQuietUntilATunnelOrAManualStartAsksForIt(t *testing.T) 
 	if text, col := a.mcpSummary(darkPalette); text != mcpLocalOnly || col == darkPalette.Danger {
 		t.Errorf("local MCP up without a tunnel: summary %q", text)
 	}
-	if w := wayInNamed(t, a, "MCP 桥"); w.state != "idle" || !strings.Contains(w.note, "未配 local_tailscale_ip") {
+	if w := wayInNamed(t, a, "模型用这台电脑"); w.state != "idle" || !strings.Contains(w.note, "Tailscale") {
 		t.Errorf("local MCP up without a tunnel: card %q %q", w.state, w.note)
 	}
 	if !(&MCPBridge{Listening: true}).forwards() || (&MCPBridge{}).forwards() {
@@ -903,5 +908,48 @@ func TestInstallAnchorRecordsTheAppDir(t *testing.T) {
 	}
 	if err := json.Unmarshal(b, &got); err != nil || got.AppDir != app || !strings.HasSuffix(string(b), "}\n") {
 		t.Errorf("install.json: %q (%v)", b, err)
+	}
+}
+
+func TestAWakeSaysWhatItCostsBeforeItIsClicked(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	a.gpu = "G4"
+	tt := show(t, a, 1440, 900)
+	if !hasTextPart(tt, "G4 每小时约 10 CU，余额大约够用 280 小时") || !hasTextPart(tt, "闲置 30 分钟自动释放") {
+		t.Errorf("texts %q", tt.Texts())
+	}
+	a.gpu = "H100"
+	tt.Frame()
+	if !hasTextPart(tt, "唤醒后开始计费。") || hasTextPart(tt, "每小时约") {
+		t.Error("no rate may be invented for a type never seen")
+	}
+	a.acct.Balance = 0
+	tt.Frame()
+	if err := tt.Click("去 Colab 购买"); err != nil || len(a.opened) != 1 || a.opened[0] != buyPage {
+		t.Errorf("%v, opened %q", err, a.opened)
+	}
+}
+
+// From the moment Colab gives a machine it bills, whatever the account's figures say yet.
+func TestTheBillRunsFromTheMachineOn(t *testing.T) {
+	a := fakeApp(t)
+	stateWaking(a)
+	tt := show(t, a, 1440, 900)
+	if !hasTextPart(tt, "未计费") {
+		t.Error("no machine yet, nothing bills")
+	}
+	a.gotMachine(`{"endpoint":"gpu-g4-x","accel":"G4"}`)
+	tt.Frame()
+	tt.Advance(time.Second)
+	for _, want := range []string{"计费中", "≈ 10 CU/h", "已经开始计费", "机器已分到"} {
+		if !hasTextPart(tt, want) {
+			t.Errorf("no %q; texts %q", want, tt.Texts())
+		}
+	}
+	for _, w := range a.waysIn() {
+		if w.state == "down" {
+			t.Errorf("a wake is no fault: %+v", w)
+		}
 	}
 }

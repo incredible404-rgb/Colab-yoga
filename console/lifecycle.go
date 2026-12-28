@@ -14,8 +14,14 @@ type statusRequest struct {
 	done chan struct{}
 }
 
+// gone: the address is of a machine the account no longer has.
+func (a *App) gone() bool {
+	return a.acct.Known && a.acct.Active == 0 && !a.connected && !a.waking
+}
+
 func (a *App) requestStatus() <-chan struct{} {
-	if a.serverURL == "" || a.disableBackground {
+	// Asking after a machine that is gone would start the bridge every few seconds for nothing.
+	if a.serverURL == "" || a.gone() && isRuntime(a.serverURL) || a.disableBackground {
 		return nil
 	}
 	if p := a.statusJob; p != nil && p.url == a.serverURL {
@@ -94,6 +100,32 @@ func (a *App) modelIs(state modelState) bool {
 	return a.reporting() && a.status.LLM != nil && a.status.LLM.State == state
 }
 
+// A load that started before this console did has no local request to name it.
+// Until a new request is accepted, a poll may still describe the last one.
+func (a *App) loadingID() string {
+	if !a.asking && a.reporting() && a.status.loading() && a.status.LoadingID != "" {
+		return a.status.LoadingID
+	}
+	return a.switching
+}
+
+func (a *App) loadOff() string {
+	switch {
+	case a.releasing:
+		return "正在释放实例"
+	case a.waking:
+		return "唤醒完成后可用"
+	case !a.connected || a.serverURL == "":
+		return "先唤醒实例或重新连接后端"
+	case a.loadingModel():
+		if id := a.loadingID(); id != "" {
+			return "正在装载 " + a.modelName(id) + "（" + id + "），请等它完成"
+		}
+		return "另一个模型正在装载"
+	}
+	return a.catalogErr
+}
+
 func (a *App) wakeLoadChoice() {
 	ui.Column().Style(s.Gap(8)).Children(func() {
 		words("服务就绪后", 12, pal.Text3)
@@ -124,9 +156,9 @@ func (a *App) wakeLoadChoice() {
 func (a *App) wakeArgs(gpu string, grab bool) []string {
 	args := []string{"wake", "--gpu", gpu}
 	if grab {
-		args = append(args, "--grab", "--stdin-cancel")
+		args[0] = "grab_start"
 	}
-	if a.wakeLoadLast && a.acct.Active == 0 && !a.connected && !a.redeploying {
+	if a.wakeLoadLast && a.catalogErr == "" && a.acct.Active == 0 && !a.connected && !a.redeploying {
 		if m := a.modelByID(a.lastModel); m != nil {
 			args = append(args, "--load", m.ID)
 		} else if a.lastModel != "" {

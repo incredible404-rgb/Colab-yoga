@@ -23,8 +23,8 @@ var (
 // log lines, so its stage is read from their wording (wakeStageOf): a line this does not
 // recognise leaves the stage where it was and still shows as the latest line.
 var (
-	wakeStages = []string{"申请 GPU", "启动内核", "部署服务端", "服务就绪"}
-	wakeDoing  = []string{"正在申请 GPU…", "正在启动内核…", "正在部署服务端…", "服务已就绪，正在连接…"}
+	wakeStages = []string{"申请 GPU", "启动机器", "装上服务", "服务就绪"}
+	wakeDoing  = []string{"正在申请 GPU…", "正在启动机器…", "正在装上服务…", "服务已就绪，正在连接…"}
 	loadStages = []string{"下载权重", "装入显存", "模型就绪"}
 )
 
@@ -84,9 +84,9 @@ func (a *App) wakeTitle() string {
 		return a.grab.grabTitle()
 	}
 	if a.redeploying {
-		return "正在重新部署服务端"
+		return "正在重新部署后端"
 	}
-	return "正在唤醒 " + a.gpu
+	return "正在唤醒 " + a.wakeGPU
 }
 
 // wakeElapsed is how long the wake in flight has run.
@@ -171,16 +171,9 @@ func tickMark(col s.Color, size float32) {
 	})
 }
 
-var stageLooks = [...]s.Attr{
-	stageAhead:   s.Of(s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Background(pal.Success.Alpha(0))),
-	stageRunning: s.Of(s.BorderWidth(2), s.BorderColor(pal.Warning), s.Background(pal.Success.Alpha(0))),
-	stageDone:    s.Of(s.BorderWidth(1), s.BorderColor(s.Transparent), s.Background(pal.Success.Alpha(0.18))),
-	stageFailed:  s.Of(s.BorderWidth(2), s.BorderColor(pal.Danger), s.Background(pal.Success.Alpha(0))),
-}
-
 func (a *App) stageNode(n int, at func() stage) {
 	const d = 22
-	ui.Box().Style(s.Size(d), s.Radius(d/2), s.Justify(s.Center), s.Align(s.Center),
+	ui.Box().Style(s.Size(d), s.Radius(round), s.Justify(s.Center), s.Align(s.Center),
 		s.Dynamic(a.follow(func() s.Attr { return stageLooks[at()] })), colorMotion).Children(func() {
 		ui.DynamicOn(a.follow(at), func(now stage) {
 			switch now {
@@ -241,7 +234,8 @@ func (a *App) signInPage() {
 
 func (a *App) signInStart() {
 	title("登录 Google 账号", 34)
-	words("用来申请 Colab GPU 和查官方账本的余额。只需要做一次，之后会一直保持登录。", 14, pal.Text2)
+	words("用来申请 Colab 的 GPU 和查余额。只需要做一次，之后会一直保持登录。", 14, pal.Text2)
+	words("跑大模型要用付费的 Colab 算力，单位是 CU，100 CU 约 10 美元。G4 每小时约 10 CU，也就是约 1 美元。还没有的话，登录后再买也行。", 13, pal.Text3, s.Pretty(true))
 	a.button(a.follow(func() string {
 		if a.authBusy {
 			return "正在打开授权页…"
@@ -252,19 +246,19 @@ func (a *App) signInStart() {
 			return "正在生成授权链接"
 		}
 		return ""
-	}, do: a.startBinding}, s.Margin(6, 0, 0, 0))
-	words("会在浏览器打开 Google 授权页，授权后把页面上的授权码粘贴回来。", 12, pal.Text3)
+	}, do: a.startBinding}, s.Margin(6, 0, 0, 0), s.MinWidth(170)) // room for either text
+	words("会在浏览器打开 Google 授权页。用的是 Google 官方 Colab 命令行工具的身份，页面上显示它的名字是正常的。", 12, pal.Text3)
 	// Signing in can be passed by: the log and the server address are worth reaching
 	// most when the authorization itself is what fails.
-	ui.Button("先不登录，进入控制台").Style(s.Padding(4, 0), s.Radius(4), s.Background(s.Transparent), s.Pressed(s.Background(s.Transparent)),
+	ui.Button("先不登录，进入控制台").Style(s.Padding(4, 0), s.Radius(radiusSmall), s.Background(s.Transparent), s.Pressed(s.Background(s.Transparent)),
 		s.BorderWidth(1), s.BorderColor(s.Transparent), s.FontSize(12), s.TextColor(pal.Text3),
 		s.Hover(s.Background(s.Transparent), s.TextColor(pal.Text)), colorMotion).
-		Tooltip("不登录也能看日志、手填服务地址；唤醒和查余额要先登录").OnClick(a.on(func() { a.skipSignIn = true }))
+		Tooltip("不登录也能看界面和日志；唤醒和查余额要先登录").OnClick(a.on(func() { a.skipSignIn = true }))
 }
 
 func (a *App) signInCode() {
 	title("粘贴授权码", 34)
-	words("在浏览器里完成授权，把页面上显示的授权码粘贴到这里。", 14, pal.Text2)
+	words("在浏览器里点允许，页面会显示一串授权码。复制它粘贴到这里，然后可以关掉那个页面。", 14, pal.Text2)
 	busy := func() string {
 		if a.authBusy {
 			return "正在处理…"

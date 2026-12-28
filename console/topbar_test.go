@@ -109,7 +109,7 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 		{"no instance", stateIdle, []string{"唤醒 G4", "选择 GPU 型号", "加载模型", "打开网页对话", "续时", "释放", "没有实例 · 不计费"},
 			[]string{"重新部署", "已唤醒", "已加载"}, 1, "唤醒 G4", func(a *App) bool { return a.waking },
 			[]string{"加载模型", "打开网页对话", "续时", "释放"}, false},
-		{"waking", stateWaking, []string{"唤醒中…", "正在部署服务端…", "01:18", "加载模型", "打开网页对话", "释放"},
+		{"waking", stateWaking, []string{"唤醒中…", "正在装上服务…", "01:18", "加载模型", "打开网页对话", "释放"},
 			[]string{"唤醒 G4", "选择 GPU 型号", "已唤醒", "已加载"}, 0, "", nil, []string{"加载模型", "打开网页对话", "续时"}, true},
 		{"billing without its server", stateLost, []string{"重新部署", "加载模型", "打开网页对话", "释放"},
 			[]string{"唤醒 G4", "已唤醒", "已加载"}, 0, "重新部署", func(a *App) bool { return a.waking },
@@ -120,13 +120,17 @@ func TestTopBarFollowsTheSession(t *testing.T) {
 			[]string{"唤醒 G4", "加载模型", "已加载"}, 0, "", nil, []string{"打开网页对话"}, true},
 		{"model online", nil, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
 			[]string{"唤醒 G4", "选择 GPU 型号", "加载模型", "重新部署"}, 1, "打开网页对话",
+			func(a *App) bool { return len(a.opened) == 1 && a.opened[0] == a.localURL() }, nil, true},
+		{"online with a server from before the address", func(a *App) { a.status.ServerVersion = "1.4.0" }, []string{"打开网页对话"}, nil, 1, "打开网页对话",
 			func(a *App) bool { return len(a.opened) == 1 && a.opened[0] == a.tsURL.Peek() }, nil, true},
-		{"online, no address to open", func(a *App) { a.tsURL.Set("") }, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
+		{"online, no address to open", func(a *App) { a.tsURL.Set(""); a.localErr = "端口被占" }, []string{"已唤醒", "已加载", "打开网页对话", "续时", "释放"},
 			[]string{"唤醒 G4", "加载模型"}, 0, "", nil, []string{"打开网页对话"}, true},
+		{"old server, no other address", func(a *App) { a.tsURL.Set(""); a.status.ServerVersion = "1.4.0" }, []string{"已加载", "打开网页对话"},
+			nil, 0, "", nil, []string{"打开网页对话"}, true},
 		{"account not read yet", func(a *App) { stateIdle(a); a.acct = Account{} }, []string{"唤醒 G4", "正在查询 Colab 账号…", "加载模型", "释放"},
 			[]string{"重新部署", "已唤醒", "已加载"}, 0, "", nil, []string{"唤醒 G4", "加载模型", "打开网页对话", "续时", "释放"}, false},
 		{"releasing", func(a *App) { a.releasing = true }, []string{"正在释放实例…", "已唤醒", "已加载", "打开网页对话", "释放"},
-			[]string{"唤醒 G4", "加载模型"}, 1, "", nil, []string{"释放"}, false},
+			[]string{"唤醒 G4", "加载模型"}, 0, "", nil, []string{"释放", "打开网页对话"}, false},
 	}
 	for _, s := range states {
 		for _, width := range []int{1440, 1024} {
@@ -334,7 +338,7 @@ func TestWakeStagesFollowTheBridge(t *testing.T) {
 	a.noteWake("已启动后台保活")
 	a.acct.Active, a.disableBackground = 1, true
 	a.wake()
-	if !a.redeploying || a.wakeTitle() != "正在重新部署服务端" || a.wakeStage != 0 || a.wakeLine != "" {
+	if !a.redeploying || a.wakeTitle() != "正在重新部署后端" || a.wakeStage != 0 || a.wakeLine != "" {
 		t.Errorf("a wake over a runtime that is assigned is a redeploy and starts its stages over: %v %q %d %q", a.redeploying, a.wakeTitle(), a.wakeStage, a.wakeLine)
 	}
 	a.waking = false
@@ -372,7 +376,7 @@ func TestWakeShowsItsStagesAndWhereItFailed(t *testing.T) {
 	a.waking, a.wakeErr = false, "Colab 暂时没有空闲的 G4"
 	tt.Frame()
 	tt.Advance(2 * time.Second)
-	for _, want := range []string{"唤醒失败", "Colab 暂时没有空闲的 G4", "部署服务端", "唤醒 G4", "查看日志"} {
+	for _, want := range []string{"唤醒失败", "Colab 暂时没有空闲的 G4", "装上服务", "唤醒 G4", "查看日志"} {
 		if !hasTextPart(tt, want) {
 			t.Errorf("failed wake lacks %q; texts %q", want, tt.Texts())
 		}
@@ -438,7 +442,7 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 		t.Errorf("no instance: MCP shows red %q", text)
 	}
 	tt := show(t, a, 1440, 900)
-	if hasTextPart(tt, "硬件") || hasTextPart(tt, "推理槽位") {
+	if hasTextPart(tt, "系统内存") || hasTextPart(tt, "正在回答") {
 		t.Errorf("no instance: empty charts and dashes still show; texts %q", tt.Texts())
 	}
 	stateLost(a)
@@ -455,15 +459,59 @@ func TestNothingIsRedWithoutARuntime(t *testing.T) {
 
 func TestWaysInSayLessWhenTheyWork(t *testing.T) {
 	a := fakeApp(t)
+	a.access.Magpie.Off, a.access.Magpie.Listed = false, false
 	tt := show(t, a, 1440, 900)
-	if hasTextPart(tt, "浏览器直接打开模型网页界面") {
+	if hasTextPart(tt, "加载模型后可用") {
 		t.Error("a way in that works should keep its note for the tooltip")
 	}
-	if !hasTextPart(tt, "供应商在 Magpie 里是关闭的") {
+	if !hasTextPart(tt, "没有正在运行的模型") {
 		t.Errorf("a way in that needs attention must say what; texts %q", tt.Texts())
 	}
-	if !hasTextPart(tt, "已运行 01:19:50") || hasTextPart(tt, "这里管算力和模型") {
-		t.Errorf("the subtitle should say the uptime and no more; texts %q", tt.Texts())
+	// Each says its piece once: the uptime is the bill card's, and a title that explains itself has no line under it.
+	if !hasTextPart(tt, "01:19:50") || hasTextPart(tt, "已运行") || hasTextPart(tt, "随时可以换") || hasTextPart(tt, "Gemma-4-31B-it-ARA-Heretic-Q8_0") {
+		t.Errorf("said twice; texts %q", tt.Texts())
+	}
+}
+
+func TestBillStaysInSightWhenTheCardsStack(t *testing.T) {
+	a := fakeApp(t)
+	tt := show(t, a, 1024, 640)
+	check := func(want string) {
+		t.Helper()
+		tt.Advance(time.Second)
+		for _, line := range tt.Texts() {
+			if !strings.Contains(line, "已运行") {
+				continue
+			}
+			r, ok := tt.Find(line)
+			if !ok || r.Y < 0 || r.Y+r.H > 180 || !strings.Contains(line, want) ||
+				want == "计费待确认" && strings.Contains(line, "CU/h") {
+				t.Fatalf("header %q at %+v, wanted %q", line, r, want)
+			}
+			return
+		}
+		t.Fatal("missing running time")
+	}
+	check(a.rateReading().value + " · 本次已花 " + a.spentReading().value)
+	a.account.failures, a.keeper.Alive = 1, false
+	tt.Frame()
+	check("计费待确认")
+	if a.spentReading().value != "—" {
+		t.Fatal("an unconfirmed rate cannot estimate this session's spending")
+	}
+	a.account.failures = 0
+	tt.Frame()
+	tt.Resize(1440, 900)
+	tt.Advance(time.Second)
+	if hasTextPart(tt, "已运行") || !hasTextPart(tt, "01:19:50") {
+		t.Fatalf("both cards are visible now: the bill card says it alone; texts %q", tt.Texts())
+	}
+	tt.Resize(1024, 640)
+	a.status.Uptime = 0 // the first progress report can arrive before the runtime clock
+	tt.Frame()
+	tt.Advance(time.Second)
+	if hasTextPart(tt, "本次已花 ≈") || a.spentReading().value != "—" {
+		t.Fatal("a missing clock is not a zero bill")
 	}
 }
 
@@ -502,7 +550,7 @@ func TestThemeButtonSwitchesBothWays(t *testing.T) {
 func TestNarrowWindowKeepsWhatMatters(t *testing.T) {
 	natural := func(text string) float32 {
 		tt := ui.NewTester(func() {
-			ui.Current().SetTheme(consoleTheme("dark"))
+			ui.Current().SetTheme((appearance{Style: defaultStyle}).theme("dark"))
 			ui.Row().Children(func() { words(text, 14, pal.Text2, s.NoWrap(true)) })
 		}, 1200, 80)
 		defer tt.Close()
@@ -575,7 +623,7 @@ func TestGrayedButtonsStayGrayUnderThePointer(t *testing.T) {
 		pad         float32 // from the left of what is found to the padding: a button is found whole, the wake button by its label
 		setup       func(a *App)
 	}{
-		{"the next step with no address to open (ink)", "打开网页对话", 8, func(a *App) { a.tsURL.Set("") }},
+		{"the next step with no address to open (ink)", "打开网页对话", 8, func(a *App) { a.tsURL.Set(""); a.localErr = "端口被占" }},
 		{"wake before the account is read (ink)", "唤醒 G4", -8, func(a *App) { stateIdle(a); a.acct = Account{} }},
 		{"release with nothing to release (danger)", "释放", 8, stateIdle},
 		{"keep alive with nothing connected (outline)", "续时", 8, stateIdle},
@@ -629,7 +677,8 @@ func TestWakeButtonIsOnePiece(t *testing.T) {
 		}
 		return top, bottom
 	}
-	top, bottom := face(int(label.X) - 6)
+	// Just before the label: further left, macOS still blends the last of the rounded corner.
+	top, bottom := face(int(label.X) - 3)
 	if at, ab := face(int(arrow.X) + 4); top < 0 || bottom-top < 28 || at != top || ab != bottom {
 		t.Errorf("the halves differ: the face spans y %d-%d under the label and %d-%d under the arrow", top, bottom, at, ab)
 	}

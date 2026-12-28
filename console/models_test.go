@@ -7,14 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 )
 
 // fixtureRunner is one entry of a runners file: slug, the alias llama-server reports,
@@ -700,6 +696,38 @@ func TestCatalogReloadsWhenTheFileChangesAndEmptiesWhenItGoes(t *testing.T) {
 	}
 }
 
+func TestAgentsSeeAnExportWithoutWaitingForAnAccessProbe(t *testing.T) {
+	a := fakeApp(t)
+	path, before := a.paths.Runners[0], a.catalogSHA
+	write := func(data string) {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"new":{"engine":"strata","alias":"New","code":"` + fakeSecret + `"}}`)
+	text, failed := call(t, a, "list_models", "{}")
+	if failed || !strings.Contains(text, `"engine":"strata"`) || !strings.Contains(text, `"id":"new"`) ||
+		strings.Contains(text, fakeSecret) || a.catalogSHA == before || len(a.catalog) != 1 {
+		t.Fatalf("the tray is still offering the old list: %s", text)
+	}
+	good := a.catalogSHA
+	a.status.RunnersSHA = "other"
+	for _, broken := range []string{`{"old":{"alias":"Old"}`, `{"part":{},"rest":`, `{}{}`} {
+		write(broken)
+		text, failed = call(t, a, "list_models", "{}")
+		if !failed || a.catalogSHA != good || a.listBehind() || a.modelByID("new") == nil || strings.Contains(text, fakeSecret) {
+			t.Fatalf("broken export was accepted or uploaded: %q, %q", broken, text)
+		}
+		if _, failed = call(t, a, "load_model", `{"id":"new"}`); !failed || a.switching != "" {
+			t.Fatal("started a switch with an unreadable list")
+		}
+	}
+	write(`{"fixed":{"engine":"llamacpp","alias":"Fixed"}}`)
+	if text, failed = call(t, a, "list_models", "{}"); failed || !strings.Contains(text, `"id":"fixed"`) || !a.listBehind() {
+		t.Errorf("the repaired export was not picked up: %q", text)
+	}
+}
+
 func TestServedModelTrustsTheAliasOverAnIdTheServerGuessed(t *testing.T) {
 	a := fakeApp(t)
 	// An older server reported the first known model for an alias it did not know.
@@ -761,41 +789,34 @@ func TestCustomModelAppearsInRailAndSwitchMenu(t *testing.T) {
 	}
 }
 
-func TestNoRunnersShowsTheExportHintAndNoModels(t *testing.T) {
+// The list comes with the install and is made on the first start. Until then, and where that
+// fails, its place says so.
+func TestTheListsPlaceSaysWhereItIs(t *testing.T) {
 	a := fakeApp(t)
 	a.catalog, a.catalogSig = nil, runnersSig{}
 	a.status.LLM.Online = false
 	tt := show(t, a, 1440, 900)
-	if !hasTextPart(tt, "还没有模型") || hasTextPart(tt, "colab_kernel.py") {
-		t.Errorf("the empty list says so in a line and keeps the steps a click away; texts %q", tt.Texts())
+	says := func(want string, retry bool) {
+		t.Helper()
+		tt.Frame()
+		tt.Advance(time.Second)
+		if _, ok := tt.Find("重试"); !hasTextPart(tt, want) || ok != retry {
+			t.Errorf("want %q (retry %v); texts %q", want, retry, tt.Texts())
+		}
 	}
+	says("还没有模型。贴一个 Hugging Face 链接就能添加。", false)
 	if hasTextPart(tt, "Gemma-4-31B (ARA Heretic Q8_0)") {
 		t.Error("no model names may be invented when there is no runners file")
 	}
-	if err := tt.Click("怎么导出"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Advance(time.Second)
-	for _, want := range []string{exportCommand(runtime.GOOS), a.paths.ConfigDir, ".secrets.json"} {
-		if !hasTextPart(tt, want) {
-			t.Errorf("the steps lack %q; texts %q", want, tt.Texts())
-		}
-	}
-	// The command is there to be read: it must not be cut short.
-	full := ui.NewTester(func() {
-		ui.Current().SetTheme(consoleTheme("dark"))
-		ui.Row().Children(func() { words(exportCommand("darwin"), 12, pal.Text, s.Font(fontMono), s.NoWrap(true)) })
-	}, 1200, 80)
-	defer full.Close()
-	need, _ := full.Find(exportCommand("darwin"))
-	if r, ok := tt.Find(exportCommand(runtime.GOOS)); !ok || r.W < need.W-8 {
-		t.Errorf("the command has %.0f of the %.0f DIPs it needs", r.W, need.W)
-	}
-	if err := tt.Click("打开项目页"); err != nil || len(a.opened) != 1 || a.opened[0] != llmServicePage {
-		t.Errorf("the project page: %v, opened %q", err, a.opened)
-	}
-	if err := tt.Click("重新检查"); err != nil || len(a.catalog) == 0 {
-		t.Errorf("a list that is there must be found at once: %v", err)
+	a.listMaking = true
+	says("正在准备模型清单…", false)
+	a.listMaking, a.listErr = false, "没能生成模型清单：磁盘满了"
+	says("磁盘满了", true)
+	a.listErr = ""
+	a.reloadCatalog()
+	tt.Frame()
+	if len(a.catalog) == 0 || hasTextPart(tt, "还没有模型。") {
+		t.Error("a list that is there must show at once")
 	}
 	fresh := newApp(Paths{ConfigDir: t.TempDir(), Settings: filepath.Join(t.TempDir(), "s.json")})
 	if len(fresh.catalog) != 0 || fresh.tsURL.Peek() != "" {

@@ -32,7 +32,6 @@ import os
 import platform
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tarfile
@@ -41,6 +40,9 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import model_kit  # noqa: E402
 
 # Bundled CPython 3.12.10 runtimes (pinned by URL and SHA-256):
 # - Windows x64: python.org embeddable zip (MD5 fe8ef205f2e9c3ba44d0cf9954e1abd3)
@@ -933,6 +935,7 @@ def run_all_checks(
                         spy, "-X", "utf8", "-c", _TEST_PART_CODE, str(server_test), str(part), str(_SERVER_TEST_PARTS)]),
                     range(_SERVER_TEST_PARTS)))
             stage_ms["server_tests"] = (time.perf_counter() - tt0) * 1000.0
+            ran.append(_run_py_test("server/test_llm_pass.py", [spy, "-X", "utf8", str(server_test.with_name("test_llm_pass.py"))]))
             test_out = "".join(out for _, passed, _, out in ran if not passed)
             return "server/test_server.py", all(r[1] for r in ran), time.perf_counter() - st0, setup_out + test_out
 
@@ -985,6 +988,21 @@ def run_all_checks(
                 check_futs[pool.submit(_go_vet_job)] = "console (go vet)"
             else:
                 print("console check: skipped (Go not found)")
+
+        plugin_test = paths.repo / "plugins" / "magpie-colab-yoga" / "plugin.test.mjs"
+        if plugin_test.is_file():
+            node_exe = shutil.which("node")
+            bun_exe = shutil.which("bun")
+            if node_exe or bun_exe:
+                def _plugin_test_job() -> tuple[str, bool, float, str]:
+                    pt0 = time.perf_counter()
+                    cmd = [node_exe, "--test", str(plugin_test)] if node_exe else [bun_exe, "test", str(plugin_test)]
+                    r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, **_quiet_kwargs())
+                    dt = time.perf_counter() - pt0
+                    stage_ms["magpie_plugin_test"] = dt * 1000.0
+                    return "magpie plugin tests", r.returncode == 0, dt, (r.stdout or "") + (r.stderr or "")
+
+                check_futs[pool.submit(_plugin_test_job)] = "magpie plugin tests"
 
         if has_server and host_venv_ok:
             _submit_server(pool)
@@ -1164,19 +1182,10 @@ def verify_bridge(install_dir: Path, local_appdata: Path | None, write_bytecode:
     return "bridge verified OK"
 
 
-def bridge_needs_update(paths: InstallPaths) -> bool:
-    """True when any non-test bridge/*.py differs from what is installed."""
-    src_dir = paths.repo / "bridge"
-    dst_dir = paths.target_install / "bridge"
-    if not src_dir.is_dir():
-        return False
-    for py in src_dir.glob("*.py"):
-        if py.name.startswith("test_"):
-            continue
-        dst = dst_dir / py.name
-        if not dst.is_file():
-            return True
-        if py.stat().st_size != dst.stat().st_size or py.read_bytes() != dst.read_bytes():
+def scripts_changed(paths: InstallPaths, sub: str) -> bool:
+    for py in (paths.repo / sub).glob("*.py"):
+        dst = paths.target_install / sub / py.name
+        if not py.name.startswith("test_") and (not dst.is_file() or py.read_bytes() != dst.read_bytes()):
             return True
     return False
 
@@ -1222,7 +1231,26 @@ def layout_install_dir(
                 continue
             copy_file_if_changed(py, paths.target_install / sub / py.name, dry_run)
 
-    # 4. The bundled runtime must run the bridge.
+    # 4. models/: what lists the models, from colab-gpu-llm-service.
+    if not dry_run:
+        model_kit.ensure(paths.target_install / "models", paths.cache_dir)
+
+    # 4b. plugins/magpie-colab-yoga/: native Magpie provider plugin (zero external deps).
+    plugin_src = paths.repo / "plugins" / "magpie-colab-yoga"
+    if plugin_src.is_dir():
+        plugin_dst = paths.target_install / "plugins" / "magpie-colab-yoga"
+        for src_file in sorted(plugin_src.rglob("*")):
+            if not src_file.is_file():
+                continue
+            rel = src_file.relative_to(plugin_src)
+            if rel.name.endswith(".test.mjs") or rel.name.endswith(".test.js") or "node_modules" in rel.parts:
+                continue
+            dst_file = plugin_dst / rel
+            if not dry_run:
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+            copy_file_if_changed(src_file, dst_file, dry_run)
+
+    # 5. The bundled runtime must run the bridge.
     if not dry_run:
         msg = verify_bridge(paths.target_install, paths.local_appdata if paths.is_sandbox else None, write_bytecode)
         print(f"install: {msg}")
@@ -1320,33 +1348,39 @@ foreach ($LnkPath in $LnkPaths) {
 
 
 
-# ─── Step (e): Restart console & keeper ──────────────────────────────────────────
+# ─── Step (e): Hand off the console without stopping its workers ───────────────
 
-def stop_keeper(paths: InstallPaths, dry_run: bool):
-    keeper_json = paths.target_config / "keeper.json"
-    if not keeper_json.is_file():
-        return
+def require_idle_backend(paths: InstallPaths) -> None:
+    """Never cancel a pending allocation or kill a keeper to replace the files it runs."""
+    for task in ("grab", "wake", "keeper"):
+        path = paths.target_config / (task + ".json")
+        try:
+            st = json.loads(path.read_text(encoding="utf-8"))
+            pid = int(st.get("pid") or 0)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, TypeError, AttributeError) as err:
+            raise SystemExit(f"Cannot check {path}: {err}. Backend left in place.") from err
+        if not st.get("ended") and not st.get("exit_reason") and pid > 0 and _pid_runs(pid):
+            raise SystemExit(f"{task} is running. Backend left in place. Retry after it finishes. "
+                             "For UI-only changes use --console-only.")
+
+
+def _pid_runs(pid: int) -> bool:
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
     try:
-        st = json.loads(keeper_json.read_text(encoding="utf-8"))
-    except Exception:
-        return
-    pid = int(st.get("pid") or 0)
-    if pid and not st.get("exit_reason"):
-        if dry_run:
-            print(f"[dry-run] keeper: would stop PID {pid}")
-            return
-        if sys.platform == "win32":
-            # Its guard would start it again in the middle of the copy; the next keeper sets a new one.
-            subprocess.run(["schtasks", "/Delete", "/TN", "Colab-yoga keeper", "/F"], capture_output=True)
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
-        else:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        st.update(exit_reason="install_restart", ended=time.time())
-        keeper_json.write_text(json.dumps(st), encoding="utf-8")
-        print(f"keeper: stopped PID {pid} (bridge updated; console will respawn)")
+        return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: not ended
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
 
 
 def _win32_pids_by_name(exe_names: list[str]) -> list[int] | None:
@@ -1455,9 +1489,8 @@ def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool, trigger
     t0 = time.perf_counter()
     print(f"console: closing running instances (PIDs: {running_pids})...")
 
-    # Ask the running console to flush its one-shot warm UI state, remove its tray icon,
-    # and exit cleanly (~50 ms). Older binaries that do not understand --hotswap fall
-    # through to forced termination right after the short wait.
+    # A pending stop or release can still belong to the first console. It
+    # declines the handoff until that request is safe to leave behind.
     signaler = _hotswap_binary(paths, trigger_exe)
     if signaler is not None:
         try:
@@ -1466,32 +1499,15 @@ def close_consoles(paths: InstallPaths, no_restart: bool, dry_run: bool, trigger
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=3,
             )
-            if _wait_pids_gone(0.8):
+            if _wait_pids_gone(3.0):
                 print(f"console: handed off cleanly via --hotswap ({(time.perf_counter() - t0) * 1000:.0f} ms)")
                 return True
-        except Exception:
-            pass
+        except (OSError, subprocess.TimeoutExpired) as err:
+            print(f"console: handoff request failed: {err}")
 
-    remaining = get_gui_pids(CONSOLE_EXES)
-    if not remaining:
-        return True
-    if sys.platform == "win32":
-        for pid in remaining:
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, stdin=subprocess.DEVNULL)
-        _wait_pids_gone(5.0)
-    else:
-        for pid in remaining:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        if not _wait_pids_gone(1.5):
-            for pid in get_gui_pids(CONSOLE_EXES):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-            _wait_pids_gone(3.0)
+    if get_gui_pids(CONSOLE_EXES):
+        raise SystemExit("Console handoff did not finish. Let pending actions complete and retry. "
+                         "For an older console, exit from the tray first.")
     return True
 
 
@@ -1543,7 +1559,7 @@ def main(argv=None) -> int:
     mode = "console-only" if args.console_only else ("check" if args.check else "full")
     print(f"Colab-yoga installer ({mode}): target={paths.target_install}, sandbox={paths.is_sandbox}")
 
-    state = {"closed": False, "was_running": False, "keeper_stopped": False}
+    state = {"closed": False, "was_running": False}
 
     def close_app(trigger_exe: Path | None = None):
         if state["closed"] or args.check:
@@ -1551,11 +1567,10 @@ def main(argv=None) -> int:
         state["closed"] = True
         state["was_running"] = close_consoles(paths, args.no_restart, args.dry_run, trigger_exe=trigger_exe)
 
-    def stop_keeper_once():
-        if state["keeper_stopped"] or args.check or args.console_only:
-            return
-        state["keeper_stopped"] = True
-        stop_keeper(paths, args.dry_run)
+    def before_backend_change():
+        if not args.dry_run:
+            require_idle_backend(paths)
+        close_app()
 
     if args.console_only:
         if not (paths.target_install / "bridge" / "colab_yoga_bridge.py").is_file() and not args.dry_run:
@@ -1587,7 +1602,7 @@ def main(argv=None) -> int:
                 prepare=True,
                 dry_run=False,
                 embed_zip=args.embed_zip,
-                before_replace=lambda: (close_app(), stop_keeper_once()),
+                before_replace=before_backend_change,
             )
         if not ok:
             print("Check phase FAILED")
@@ -1599,12 +1614,10 @@ def main(argv=None) -> int:
         # (b) Build console (while the running window stays open)
         built_exe = build_console(paths, args.dry_run)
 
-        # (c) Lay out install directory; stop keeper only when bridge/site-packages actually changed.
+        # (c) Check before closing the console. Workers also read the server scripts at deployment.
+        if not args.dry_run and any(scripts_changed(paths, sub) for sub in ("bridge", "server")):
+            require_idle_backend(paths)
         close_app(trigger_exe=built_exe)
-        if bridge_needs_update(paths):
-            stop_keeper_once()
-        elif not state["keeper_stopped"]:
-            print("keeper: untouched (bridge unchanged)")
         layout_install_dir(paths, built_exe, args.dry_run)
 
         # (d) Shortcuts

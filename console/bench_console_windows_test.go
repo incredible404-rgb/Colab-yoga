@@ -109,6 +109,12 @@ type localOnly struct {
 }
 
 func (t localOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	// When connected, the model probe goes to the console's fixed port.
+	// Send it to the fixture too, never to the installed console.
+	if r.URL.Host == "127.0.0.1:"+strconv.Itoa(gatewayPort) {
+		r = r.Clone(r.Context())
+		r.URL.Host, r.Host = t.host, t.host
+	}
 	if r.URL.Host != t.host || r.URL.Scheme != "http" || r.Method != "GET" {
 		panic("unexpected request")
 	}
@@ -317,9 +323,10 @@ func interactions(a *App, n int) {
 	}
 	for i := range n {
 		run("page", 1100*time.Millisecond, func() {
-			a.win.Update(func() {
-				a.on(func() { a.page = []string{"connection", "dashboard"}[i%2] })()
-			})
+			ui.BenchClick([]string{"连接", "仪表盘"}[i%2])
+			if a.page != []string{"connection", "dashboard"}[i%2] {
+				panic("navigation did not reach its page")
+			}
 		})
 	}
 }
@@ -337,12 +344,15 @@ func main() {
 		panic("not isolated")
 	}
 	host := "127.0.0.1:" + os.Getenv("BENCH_PORT")
-	http.DefaultTransport = localOnly{host, &http.Transport{}}
-	tailnet.Transport = localOnly{host, tailnet.Transport}
 	p.Python = os.Getenv("BENCH_PYTHON")
 	t := now()
 	a := newApp(p)
 	startup["newApp"] = ms(now().Sub(t))
+	// newGateway clones the standard *http.Transport. Fence all three
+	// transports after construction, before any of them can issue a request.
+	http.DefaultTransport = localOnly{host, &http.Transport{}}
+	tailnet.Transport = localOnly{host, tailnet.Transport}
+	a.gate.proxy.Transport = localOnly{host, a.gate.proxy.Transport}
 	if len(a.catalog) != 12 || a.serverURL != "" && a.serverURL != "http://"+host {
 		panic("wrong fixtures")
 	}
@@ -364,11 +374,12 @@ func main() {
 		a.showWindow()
 		a.win.OnFocus(func() { keyboard = true })
 		a.win.OnBlur(func() { keyboard = false })
-		a.win.OnShow(func() {
-			if shown.IsZero() {
-				shown = now()
-			}
-		})
+		// A native window can already be visible when NewWindow returns.
+		if a.win.IsVisible() {
+			shown = now()
+		} else {
+			a.win.OnShow(func() { shown = now() })
+		}
 		go func() {
 			defer mygo.App.Quit()
 			switch mode {

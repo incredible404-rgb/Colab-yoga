@@ -48,6 +48,14 @@ type keepChoice struct {
 
 func (c keepChoice) known() bool { return c.Mode != "" }
 
+// The VM watches only idle time. The keeper handles deadlines and holds.
+func (c keepChoice) vmMinutes() int {
+	if c.Mode == keepIdle {
+		return c.Minutes
+	}
+	return 0
+}
+
 type keepBook struct {
 	Machines map[string]keepChoice
 	Next     keepChoice // for the machine to come
@@ -121,6 +129,14 @@ func (a *App) kept() keepChoice {
 	return idle
 }
 
+// A local save survives a dropped connection. Until the VM agrees, its
+// countdown belongs to the old choice. The keeper retries delivery.
+func (a *App) keepPending() bool {
+	endpoint := a.machine()
+	c := a.keep.Machines[endpoint]
+	return endpoint != "" && c.known() && (a.keepBusy || !a.reporting() || a.status.IdleTimeoutMin != float64(c.vmMinutes()))
+}
+
 // setKeep has the bridge write the choice down. The server is told at once as well: the
 // keeper would, within half a minute.
 func (a *App) setKeep(c keepChoice) {
@@ -130,10 +146,9 @@ func (a *App) setKeep(c keepChoice) {
 		return
 	}
 	args := []string{"keep", c.Mode, "--endpoint=" + endpoint}
-	minutes, said := 0, ""
+	minutes, said := c.vmMinutes(), ""
 	switch c.Mode {
 	case keepIdle:
-		minutes = c.Minutes
 		a.idleMin = c.Minutes
 		_ = a.set.Set(map[string]any{"idleTimeoutMinutes": c.Minutes})
 		args = append(args, "--minutes="+strconv.Itoa(c.Minutes))
@@ -213,6 +228,9 @@ func (a *App) keepDone(order keepOrder, st *Status, why string) {
 	a.keep = readKeep(a.paths.Keep)
 	if why != "" {
 		a.notify("没设成留多久", why)
+	} else if a.keepPending() {
+		a.flash("已在本机保存，释放设置待同步。云端可能仍按原设置释放。")
+		a.requestStatus()
 	} else {
 		a.flash(order.who + "：" + order.said)
 	}
@@ -271,7 +289,7 @@ func (a *App) keepCard() {
 			}, 7)
 			words(a.timed(func() string {
 				if a.machine() == "" {
-					return "下一台：" + a.keepText()
+					return "唤醒后：" + a.keepText()
 				}
 				return "这台：" + a.keepText()
 			}), 13, pal.Text, s.FontWeight(600), s.FontFeatures("tnum"), s.Pretty(true)).ContentTransition(crossfade)
@@ -285,6 +303,14 @@ func (a *App) keepCard() {
 
 // keepText is the choice in a sentence.
 func (a *App) keepText() string {
+	text := a.keepChoiceText()
+	if a.keepPending() {
+		return text + " · 待同步，云端可能仍按原设置释放"
+	}
+	return text
+}
+
+func (a *App) keepChoiceText() string {
 	c, now := a.kept(), a.now()
 	switch c.Mode {
 	case keepUntil:
@@ -301,17 +327,17 @@ func (a *App) keepText() string {
 var smallButton = s.Of(s.Padding(5, 14), s.FontSize(13))
 
 func (a *App) keepIdlePanel() {
-	words("网页、API、Magpie 和 MCP 的对话都算在用。", 13, pal.Text3, s.Pretty(true))
-	ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-		for _, minutes := range idleChoices {
-			a.button(fmt.Sprintf("闲置 %d 分钟", minutes), button{off: func() string {
-				if c := a.kept(); c.Mode == keepIdle && c.Minutes == minutes {
-					return "现在就是这样"
-				}
-				return ""
-			}, do: func() { a.setKeep(keepChoice{Mode: keepIdle, Minutes: minutes}) }}, smallButton)
+	words("从哪里来的对话都算在用。", 13, pal.Text3, s.Pretty(true))
+	options := make([]option, len(idleChoices))
+	for i, minutes := range idleChoices {
+		options[i].name = fmt.Sprintf("闲置 %d 分钟", minutes)
+	}
+	a.choice("闲置多久", options, func() int {
+		if c := a.kept(); c.Mode == keepIdle {
+			return slices.Index(idleChoices, c.Minutes)
 		}
-	})
+		return -1 // it is kept in another way, and one of these would change that
+	}, func(i int) { a.setKeep(keepChoice{Mode: keepIdle, Minutes: idleChoices[i]}) })
 }
 
 func (a *App) keepUntilPanel() {
@@ -349,7 +375,7 @@ func (a *App) keepHoldPanel() {
 		v, err := strconv.ParseFloat(text, 64)
 		return v, err == nil && v > 0 && v <= 100_000
 	}
-	words("没有模型、长时间没人用、云端服务出错，都不会释放它。Colab 自己仍会在约 12 小时（Pro+ 最长约 24 小时）后收回。", 13, pal.Text3, s.Pretty(true))
+	words("没有模型、长时间没人用、后端出错，都不会释放它。Colab 自己仍会在约 12 小时（Pro+ 最长约 24 小时）后收回。", 13, pal.Text3, s.Pretty(true))
 	ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 		words("再花满", 13, pal.Text2)
 		ui.TextInput(a.capText).Placeholder("不提醒").Style(field, s.Width(84)).Label("提醒线")
@@ -388,7 +414,10 @@ func (a *App) keepHoldPanel() {
 func (a *App) keepLine() (string, float64) {
 	c, now := a.kept(), a.now()
 	if a.machine() == "" {
-		return "下一台：" + a.keepText(), -1
+		return "唤醒后：" + a.keepText(), -1
+	}
+	if a.keepPending() {
+		return a.keepText(), -1
 	}
 	switch c.Mode {
 	case keepUntil:
@@ -406,7 +435,7 @@ func (a *App) keepLine() (string, float64) {
 		return a.keepText(), -1
 	}
 	rem := int(a.idleRemainingAt(now))
-	return fmt.Sprintf("闲置 %d 分 %02d 秒后自动释放（网页 / Magpie / MCP 的对话都算在用）", rem/60, rem%60),
+	return fmt.Sprintf("闲置 %d 分 %02d 秒后自动释放（有对话就重新计时）", rem/60, rem%60),
 		a.idleRemainingAt(now) / (a.status.IdleTimeoutMin * 60)
 }
 
@@ -467,7 +496,7 @@ func (a *App) passOn(all []reminder) {
 func (a *App) reminderBar() {
 	shown := func() bool { return a.reminder.ID != 0 && a.machine() != "" }
 	ui.Show(a.follow(shown), func() {
-		ui.Row().Style(s.Gap(14), s.Align(s.Center), s.Wrap(true), s.Padding(14, 18), s.Radius(12), s.BorderWidth(1),
+		ui.Row().Style(s.Gap(14), s.Align(s.Center), s.Wrap(true), s.Padding(14, 18), s.Radius(radiusControl), s.BorderWidth(1),
 			s.Background(pal.Warning.Alpha(0.10)), s.BorderColor(pal.Warning.Alpha(0.5)), rowMotion).Children(func() {
 			ui.Column().Style(s.Gap(3), s.Grow(1), s.Shrink(1), s.MinWidth(260)).Children(func() {
 				words(a.follow(func() string { return a.reminder.Title }), 14, pal.Text, s.FontWeight(650))
@@ -484,11 +513,31 @@ func (a *App) reminderBar() {
 
 // quit leaves the console, asking first when a machine goes on billing.
 func (a *App) quit() {
-	if a.acct.Active > 0 {
+	if a.releasing {
+		a.leaveAfterRelease = true
+		a.flash("确认释放成功后会退出")
+		return
+	}
+	if a.grab != nil {
+		if a.grab.stopping {
+			a.stopGrabAndLeave()
+			return
+		}
 		if a.live {
 			a.showWindow()
 		}
-		a.askQuit.Set(true)
+		a.askQuitGrab.Set(true)
+		return
+	}
+	if a.acct.Active > 0 || a.waking {
+		if a.live {
+			a.showWindow()
+		}
+		if a.acct.Active == 1 && a.connected && a.kept().Mode == keepIdle {
+			a.askQuit.Set(true)
+		} else {
+			a.askQuitAll.Set(true)
+		}
 		return
 	}
 	a.leave()
@@ -496,21 +545,52 @@ func (a *App) quit() {
 
 func (a *App) leave() {
 	a.left = true
+	if a.lookLater != nil && a.lookLater.Stop() {
+		_ = a.settleLook()
+	}
 	if a.live {
+		a.closeLocal()
 		mygo.App.Quit()
 	}
 }
 
 func (a *App) quitDialog() {
-	ui.AlertDialog(a.askQuit, "GPU 还在计费，确定退出？", a.follow(func() string {
+	ui.AlertDialog(a.askQuitGrab, a.follow(func() string {
+		if a.grab == nil {
+			return "正在抢机器，退出后还继续吗？"
+		}
+		return "正在抢 " + a.grab.gpu + "，退出后还继续吗？"
+	}), "继续抢的话，抢到就开始计费，到时会自动打开 Colab-yoga 告诉你。再打开时也能接着看进度。",
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "继续抢，只退出", OnClick: a.on(a.leave)},
+		ui.AlertButton{Label: "停止抢并退出", OnClick: a.on(a.stopGrabAndLeave)})
+	release := a.on(func() { a.leaveAfterRelease = true; a.release() })
+	stays := func() string {
 		cost := ""
 		if rate, _, _ := a.burnRate(a.now()); rate > 0 {
-			cost = fmt.Sprintf("每小时约 %.1f CU。", rate)
+			cost = fmt.Sprintf("，每小时继续扣约 %.1f CU", rate)
 		}
-		return cost + "退出只是关掉这个程序，GPU 照旧：" + a.keepText() + "。"
+		return "退出只关掉这个程序，GPU 不会停" + cost + "。它现在的设置是：" + a.keepText() + "。"
+	}
+	// The last button is the one Enter takes.
+	ui.AlertDialog(a.askQuit, "GPU 还在计费，确定退出？", a.follow(stays),
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "留着，只退出", OnClick: a.on(a.leave)},
+		ui.AlertButton{Label: "释放并退出", OnClick: release})
+	// Releasing takes every machine of the account: one kept on purpose, or a notebook in the browser.
+	ui.AlertDialog(a.askQuitAll, a.follow(func() string {
+		if a.waking && a.acct.Active == 0 {
+			return "正在申请 " + a.wakeGPU + "，确定退出？"
+		}
+		return "还有 Colab 实例在运行，确定退出？"
+	}), a.follow(func() string {
+		if a.waking && a.acct.Active == 0 {
+			return "退出后仍会继续申请，分到机器后就开始计费。选择全部释放会等申请结束，再释放账号下的全部实例。"
+		}
+		return stays() + fmt.Sprintf("释放会停掉账号下全部 %d 台实例，包括在浏览器里打开的。", a.acct.Active)
 	}),
 		ui.AlertButton{Label: "取消"},
-		ui.AlertButton{Label: "释放并退出", OnClick: a.on(func() { a.leaveAfterRelease = true; a.release() })},
+		ui.AlertButton{Label: "全部释放并退出", OnClick: release},
 		ui.AlertButton{Label: "留着，只退出", OnClick: a.on(a.leave)})
 }
 
@@ -568,7 +648,7 @@ func (a *App) serverOutdated() bool {
 // redeployOff: a server that goes down while it loads a model takes the load with it.
 func (a *App) redeployOff() string {
 	if a.acct.Active > 0 && a.loadingModel() {
-		return "模型正在加载，等它完成再重启云端服务"
+		return "模型正在加载，等它完成再更新后端"
 	}
 	return a.wakeOff()
 }
@@ -580,9 +660,9 @@ func (a *App) serverVersionRow() {
 				if a.status == nil {
 					return ""
 				}
-				return fmt.Sprintf("云端服务是 %s，这个版本带的是 %s。更新只重启管理服务，GPU 和正在跑的模型都不受影响。", a.status.ServerVersion, a.serverHere)
+				return fmt.Sprintf("后端是 %s，这个版本带的是 %s。更新只重启管理服务，GPU 和正在跑的模型都不受影响。", a.status.ServerVersion, a.serverHere)
 			}), 13, pal.Text2, s.Grow(1), s.Shrink(1), s.MinWidth(240), s.Pretty(true))
-			a.button("更新云端服务", button{off: a.redeployOff, do: a.wake}, smallButton)
+			a.button("更新后端", button{off: a.redeployOff, do: a.wake}, smallButton)
 		})
 	})
 }

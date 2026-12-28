@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -16,14 +17,8 @@ import (
 func (a *App) view() {
 	a.rail = nil // the catalog and running model can change while the tray alone shows
 	c := ui.Current()
-	// Switching themes crossfades every color of the palette rather than flashing: each
-	// element's Transition eases it (themeMotion, colorMotion), and tone what Draw paints.
-	ui.Watch(a.follow(func() string { return a.themeName }), func(name, _ string) { c.SetTheme(consoleTheme(name)) })
+	a.panes = a.newPanes(c)
 	ui.Watch(a.follow(func() int { return a.toasts }), func(int, int) { a.showToast(c) })
-	a.dialogs()
-	ui.Column().Style(s.Size(s.Fill), s.Background(pal.Bg), themeMotion).Children(func() {
-		ui.Show(a.follow(a.signingIn), a.signInPage, a.console)
-	})
 }
 
 // showToast shows the message waiting for a window, once.
@@ -41,8 +36,23 @@ func (a *App) showToast(c *ui.Context) {
 
 func (a *App) console() {
 	a.topBar()
-	ui.Row().Style(s.Grow(1), s.Align(s.Stretch)).Children(func() {
-		ui.Split(a.navWidth, a.nav, a.pages).Style(s.Grow(1))
+	size := ui.Current().Size()
+	// tucked is how far the rail is out of the way: where the log would leave the page too narrow
+	// for its cards, the rail slides out as the log slides in, and comes back as it goes.
+	tucked := ui.AnimateTo(a.follow(func() float32 {
+		if a.logsOpen && size.Get().Width-a.navWidth.Get()-logWidth < pageRoom {
+			return 1
+		}
+		return 0
+	}), springEnter)
+	gone := ui.NewMemo(func() bool { return tucked.Get() > 0.998 })
+	ui.Row().Style(s.Grow(1), s.Align(s.Stretch), s.Overflow(s.ClipX)).Children(func() {
+		ui.Split(a.navWidth, a.nav, a.pages).Collapsed(gone.Get).Style(s.Grow(1), s.Dynamic(func() s.Attr {
+			if gone.Get() {
+				return s.MarginLeft(0)
+			}
+			return s.MarginLeft(-a.navWidth.Get() * max(tucked.Get(), 0))
+		}))
 		// The drawer's width rides a spring and the split beside it takes the rest, so the
 		// page narrows in step as the log slides in from the right edge.
 		drawer := ui.AnimateTo(a.follow(func() float32 {
@@ -71,24 +81,20 @@ func (a *App) busy() bool {
 
 // ─── Top bar ──────────────────────────────────────────────────────────────────
 
-// barStyle is the bar across the top, of the console and of the sign-in page.
-var barStyle = s.Of(s.Height(60), s.PaddingX(22), s.Gap(14), s.Align(s.Center), s.Background(pal.Panel),
-	s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.Border), themeMotion)
-
 // The buttons follow a session from left to right: wake, load a model, chat, keep alive,
 // release. At any time the one filled button is the step that comes next; a step that is
 // done keeps its place, dimmed and ticked; what cannot be used now is gray and says why
 // under the pointer. Money is not here: the bill card and the tray's tooltip show it.
 func (a *App) topBar() {
 	ui.Row().Style(barStyle).Children(func() {
-		title("Colab-yoga", 22, s.NoWrap(true))
+		title("Colab-yoga", 23, s.NoWrap(true))
 		ui.Box().Style(s.Width(1), s.Height(22), s.Background(pal.BorderStrong), themeMotion)
 		a.statusDot(func() s.Color { col, _, _ := a.runtimeLine(pal); return col }, 9, a.busy)
 		words(a.follow(func() string { _, text, _ := a.runtimeLine(pal); return text }), 14, pal.Text2,
 			s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(60)).
 			Tooltip(a.follow(func() string { _, _, tip := a.runtimeLine(pal); return tip })).ContentTransition(morph)
 		ui.Show(a.follow(func() bool { return a.waking }), func() {
-			words(a.timed(a.wakeElapsed), 13, pal.Text3, digits, s.NoWrap(true))
+			words(a.timed(a.wakeElapsed), 13, pal.Text3, digits(), s.NoWrap(true))
 		})
 		a.wakeSlot()
 		a.loadSlot()
@@ -104,6 +110,7 @@ func (a *App) topBar() {
 			return ""
 		}})
 		a.button("日志", button{look: is(ghost), do: func() {
+			a.panes.reveal()
 			a.logsOpen = !a.logsOpen
 			a.logsAlert = false
 		}}).Children(func() {
@@ -121,9 +128,12 @@ func (a *App) runtimeLine(p Palette) (col s.Color, text, tip string) {
 	if code, name := regionOf(a.acct.Endpoint); code != "" {
 		region = " · " + strings.TrimSpace(name+" "+code)
 	}
-	gpu := a.acct.Accel
+	gpu, full := a.acct.Accel, a.acct.Accel
 	if st := a.status; st != nil && st.GPUName != "" && a.connected {
-		gpu = strings.TrimSpace(gpu + " · " + shortGPU(st.GPUName))
+		full = strings.TrimSpace(gpu + " · " + shortGPU(st.GPUName))
+		if gpu == "" {
+			gpu = shortGPU(st.GPUName)
+		}
 	}
 	switch {
 	case a.releasing:
@@ -140,14 +150,17 @@ func (a *App) runtimeLine(p Palette) (col s.Color, text, tip string) {
 	// The state comes first: in a narrow window the line is cut at its end, which then
 	// costs the region or the GPU's name rather than the word that matters.
 	case a.connected:
-		text = "在线" + sep(gpu) + region
-		return p.Success, text, text
+		return p.Success, "在线" + sep(gpu) + region, "在线" + sep(full) + region
+	case a.account.failures > 0 && a.billingUnconfirmed():
+		return p.Warning, "计费待确认", "暂时读不到账号。请检查网络，在左下角刷新余额和实例数。"
 	case a.acct.Active > 0:
 		text = "实例在计费，正在找回服务地址" + sep(gpu) + region
 		return p.Warning, text, text
 	case !a.acct.Known:
 		text = "正在查询 Colab 账号…"
 		return p.Muted, text, text
+	case !a.acct.LoggedIn:
+		return p.Muted, "未登录", "登录 Google 账号后可查实例和余额"
 	}
 	return p.Muted, "没有实例 · 不计费", "账号下没有运行中的 Colab 实例，不在计费"
 }
@@ -217,10 +230,10 @@ func (a *App) wakeSlot() {
 				a.stopGrabButton(s.Grow(1))
 			case done:
 				doneStep("已唤醒", s.Grow(1)).
-					Tooltip("实例在运行。要重启服务端，去「连接」页点「重新部署服务端」")
+					Tooltip("实例在运行。要重启后端，去「连接」页点「重新部署后端」")
 			case redeploy:
 				a.button("重新部署", button{look: is(warn), off: a.wakeOff, do: a.wake,
-					tip: is("实例在计费但服务端没连上：复用这台机器重启服务端，:8081 上的模型不受影响")}, s.Grow(1))
+					tip: is("实例在计费但服务端没连上：复用这台机器重启后端，:8081 上的模型不受影响")}, s.Grow(1))
 			case wake:
 				a.wakeButton()
 			}
@@ -250,7 +263,7 @@ func (a *App) loadSlot() {
 		switch step {
 		case loading:
 			a.busyButton(func() string {
-				if st := a.status; st != nil && a.connected && st.TaskProgress > 0 {
+				if st := a.status; !a.asking && st != nil && a.connected && st.TaskProgress > 0 {
 					return fmt.Sprintf("装载中 %.0f%%", clamp01(st.TaskProgress)*100)
 				}
 				return "装载中…"
@@ -277,7 +290,7 @@ func (a *App) loadSlot() {
 // canPick: a server is connected, nothing serves on it and there is a library to choose from.
 func (a *App) canPick() bool {
 	_, _, online := a.servedModel()
-	return a.connected && !online && !a.loadingModel() && len(a.catalog) > 0
+	return !online && len(a.catalog) > 0 && a.loadOff() == ""
 }
 
 // loadPicker is the load button with nothing loaded yet. A first model is chosen every
@@ -312,12 +325,16 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 			switch {
 			case a.canPick():
 				return ""
-			case a.connected:
-				return "还没有模型：左栏的「怎么导出」里有步骤"
+			case a.catalogErr != "":
+				return a.catalogErr
+			case a.releasing:
+				return "正在释放实例"
 			case a.waking:
 				return "唤醒完成后可用"
+			case a.connected:
+				return "还没有模型：点左栏的「管理」添加"
 			case a.acct.Active > 0:
-				return "云端服务端没连上：找回地址或重新部署后可用"
+				return "后端没连上：找回地址或重新部署后可用"
 			}
 			return "先唤醒实例"
 		},
@@ -337,10 +354,13 @@ func (a *App) loadPicker(attrs ...s.Attr) {
 			a.switchTo(a.pickID)
 		},
 	}, attrs...)
-	ui.Popover(b, a.pickOpen, func(ui.Element) {
+	popover(b, a.pickOpen, func(ui.Element) {
+		size := ui.Current().Size()
 		ui.Column().Style(s.Width(400), s.Padding(8), s.Gap(2)).Children(func() {
-			ui.For(a.follow(a.models), modelID, a.pickRow)
-			words("再点一次顶栏的按钮开始加载；下载并装载要几分钟。", 12, pal.Text3, s.Pretty(true), s.Margin(6, 10, 4, 10))
+			ui.ScrollView().Style(s.Width(s.Fill), s.Gap(2), s.MaxHeight(func() float32 { return size.Get().Height - 130 })).Children(func() {
+				ui.For(a.follow(a.models), modelID, a.pickRow)
+			})
+			words(a.follow(func() string { return "再点一次顶栏的按钮开始加载；" + a.loadTime(a.pickID) + "。" }), 12, pal.Text3, s.Pretty(true), s.Margin(6, 10, 4, 10))
 		})
 	})
 }
@@ -352,13 +372,13 @@ func modelID(m Model) string { return m.ID }
 // pickRow is a model in the load button's library: a radio row that chooses it.
 func (a *App) pickRow(m Model) {
 	on := a.follow(func() bool { return m.ID == a.pickID })
-	ui.Row().Style(s.Padding(8, 10), s.Radius(8), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	ui.Row().Style(s.Padding(8, 10), s.Radius(radiusControl), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
 		s.When(on, s.Background(pal.Raised), s.Hover(s.Background(pal.Raised))), colorMotion).
 		Role(ui.RoleButton).Label("选择 " + m.Name).OnClick(a.on(func() { a.pickID = m.ID })).Children(func() {
-		ui.Box().Style(s.Size(14), s.Radius(7), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
+		ui.Box().Style(s.Size(14), s.Radius(round), s.BorderWidth(1.5), s.BorderColor(pal.BorderStrong),
 			s.When(on, s.BorderColor(pal.Accent)), s.Justify(s.Center), s.Align(s.Center), colorMotion).Children(func() {
-			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(3), s.Background(pal.Accent), popIn) })
+			ui.Show(on, func() { ui.Box().Style(s.Size(6), s.Radius(round), s.Background(pal.Accent), popIn) })
 		})
 		words(m.Name, 13, pal.Text, s.FontWeight(500), s.When(on, s.FontWeight(650)), s.SingleLine(true),
 			s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
@@ -366,7 +386,7 @@ func (a *App) pickRow(m Model) {
 			words("上次使用", 12, pal.Accent, s.NoWrap(true))
 		})
 		if m.SizeGB > 0 {
-			words(fmt.Sprintf("%.0f GB", m.SizeGB), 12, pal.Text3, digits, s.NoWrap(true))
+			words(fmt.Sprintf("%.0f GB", m.SizeGB), 12, pal.Text3, digits(), s.NoWrap(true))
 		}
 	})
 }
@@ -395,8 +415,13 @@ func (a *App) chatSlot() {
 		},
 		off: func() string {
 			switch {
-			case online() && a.tsURL.Get() == "":
-				return "没配置 Tailscale 地址：去「连接」页填写"
+			case a.releasing:
+				return "正在释放实例"
+			case online() && a.webURL() == "":
+				if a.localErr == "" {
+					return errOldServer.Error()
+				}
+				return a.localErr
 			case online():
 				return ""
 			case a.loadingModel():
@@ -406,7 +431,7 @@ func (a *App) chatSlot() {
 			case a.waking:
 				return "唤醒完成并加载模型后可用"
 			case a.acct.Active > 0:
-				return "云端服务端没连上：找回地址或重新部署后可用"
+				return "后端没连上：找回地址或重新部署后可用"
 			}
 			return "先唤醒实例并加载模型"
 		},
@@ -451,7 +476,7 @@ func (a *App) keepButton() {
 		return "续时"
 	}), button{
 		look: func() look {
-			if left() >= 0 {
+			if left() >= 0 || a.touchFailed() {
 				return warn
 			}
 			return outline
@@ -460,19 +485,22 @@ func (a *App) keepButton() {
 			if !a.connected {
 				return "没有连上的实例，不需要续时"
 			}
-			if a.kept().Mode == keepHold {
+			if a.kept().Mode == keepHold && !a.keepPending() {
 				return "已设为一直留着，不需要续时"
 			}
 			return ""
 		},
 		tip: func() string {
+			if a.touchFailed() {
+				return "上次续时没成功，点一下再试：" + a.touchErr
+			}
 			if left() >= 0 {
 				return "快被自动释放了：点一下重置闲置倒计时"
 			}
 			if c := a.kept(); c.Mode == keepUntil {
 				return "从" + dayTime(c.Until, a.now()) + "再往后延 1 小时"
 			}
-			return "重置闲置自动释放倒计时"
+			return "闲置倒计时从头开始；机器留着就照常计费"
 		},
 		do: func() {
 			if c := a.kept(); c.Mode == keepUntil {
@@ -502,9 +530,10 @@ func (a *App) nav() {
 }
 
 func (a *App) navList() {
-	ui.ScrollView().Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
+	ui.ScrollView().TrackScroll(here().nav).Style(s.Grow(1), s.Padding(16, 14), s.Gap(4)).Children(func() {
 		a.navRow("dashboard", "仪表盘", "算力 · 模型 · 接入")
 		a.navRow("connection", "连接", "实例 · 留多久 · 服务地址")
+		a.navRow("look", "外观", "颜色 · 字体")
 
 		ui.Row().Style(s.Margin(18, 0, 6, 4), s.Gap(4), s.Align(s.Center)).Children(func() {
 			title("模型", 18, s.Grow(1))
@@ -513,23 +542,21 @@ func (a *App) navList() {
 					if a.status == nil {
 						return ""
 					}
-					return fmt.Sprintf("显存 %.0f GB", a.status.VRAMTotal)
+					return strings.TrimSpace(fmt.Sprintf("%s 显存 %.0f GB", a.acct.Accel, a.status.VRAMTotal))
 				}), 12, pal.Text3)
 			})
 			a.manageButton()
 		})
+		ui.Show(a.follow(func() bool { return a.catalogErr != "" }), func() {
+			words(a.follow(func() string { return a.catalogErr }), 12, pal.Warning, s.Pretty(true), s.Margin(0, 4, 6, 4))
+		})
 		ui.For(a.follow(func() []groupSlot { return a.lists().slots }), groupSlotKey, a.groupCard)
 		a.hiddenTray()
-		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 }), func() {
+		ui.Show(a.follow(func() bool { return len(a.catalog) == 0 && a.catalogErr == "" }), func() {
 			a.noModels()
 		})
 	})
 }
-
-// quietRow is a row at the foot of the rail: an outline that fills in under the pointer.
-var quietRow = s.Of(s.Padding(8, 10), s.Radius(10), s.Cursor(s.CursorPointer), s.BorderWidth(1),
-	s.Background(pal.Raised.Alpha(0)), s.BorderColor(pal.Border),
-	s.Hover(s.Background(pal.Raised.Alpha(0.55)), s.BorderColor(pal.BorderStrong)), colorMotion)
 
 // updateRow announces a release newer than this build, above the account: one quiet row
 // that opens the release page. It is not there at all when the build is current.
@@ -596,55 +623,46 @@ func (a *App) accountChip() {
 
 // themeButton switches between the dark and the light theme; it shows the one in use.
 func (a *App) themeButton() {
-	c := ui.Current()
-	ui.OnCleanup(func() { switchingTheme.Set(false) }) // a window that closes drops the timer below
-	isLight := func() bool { return a.themeName == "light" }
-	label := a.follow(func() string {
-		if isLight() {
+	var b ui.Element
+	in := here()
+	label := func() string {
+		if in.outfit().light() {
 			return "切换到深色"
 		}
 		return "切换到浅色"
-	})
-	b := ui.ButtonBase().Style(s.Size(34), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised)), colorMotion).
-		Label(label).Tooltip(label).OnClick(a.on(func() {
-		switchingTheme.Set(true)
-		ui.Flush() // the colors take the theme's curve before the theme changes
-		c.After(fadeTheme.Duration, func() { switchingTheme.Set(false) })
-		if isLight() {
+	}
+	b = ui.ButtonBase().Style(s.Size(34), s.Radius(round), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.TextColor(pal.Text2), s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised))).
+		Label(label).Tooltip(label).OnClick(func() { // no part of the state changes with it that a view shows
+		a.from(b)
+		if a.themeName == "light" {
 			a.setTheme("dark")
 		} else {
 			a.setTheme("light")
 		}
-	})).Children(func() {
-		ui.Icon(a.follow(func() *ui.SVG {
-			if isLight() {
+	}).Children(func() {
+		ui.Icon(func() *ui.SVG {
+			if in.outfit().light() {
 				return iconSun
 			}
 			return iconMoon
-		})).Style(s.Size(16))
+		}).Style(s.Size(16))
 	})
-	press(b, b, 0.92, nil)
 }
 
-// navHighlight is the identity of the active page's highlight: one element that, as the
-// page changes, flies from the row it left to the one chosen (a shared-element
-// transition, as motion.dev's layoutId), rather than one fading out as another fades in.
-type navHighlight struct{}
-
-var navGlide = ui.Animate(&ui.Transition{Match: navHighlight{}, Animation: springPop, Position: true, Size: true, Colors: true})
-
+// navRow leads to a page. The one shown lights up in its place.
 func (a *App) navRow(page, name, sub string) {
-	active := a.follow(func() bool { return a.page == page })
-	row := ui.Box().Style(s.Padding(10, 12), s.Radius(10), s.Gap(2), s.Cursor(s.CursorPointer),
+	in := here()
+	active := func() bool { return in.route.Get() == page }
+	row := ui.Box().Style(s.Padding(10, 14), s.Radius(radiusGroup), s.Gap(2), s.Cursor(s.CursorPointer),
 		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
-		s.When(active, s.Hover(s.Background(pal.Raised.Alpha(0)))), colorMotion).
-		Role(ui.RoleButton).Label(name).OnClick(a.on(func() { a.page = page })).Children(func() {
-		ui.Show(active, func() {
-			ui.Box().Style(s.Position(s.Absolute), s.Size(s.Fill), s.ZIndex(-1), s.Radius(10), s.Background(pal.Raised), navGlide).
-				IgnoreInput(true)
-		})
-		words(name, 14, pal.Text2, s.FontWeight(500), s.When(active, s.FontWeight(650), s.TextColor(pal.Text)), colorMotion)
+		s.When(active, s.Background(pal.Raised), s.Hover(s.Background(pal.Raised))), colorMotion).
+		Role(ui.RoleButton).Label(name).OnClick(func() {
+		// Only the selection and page change. Leave the model list and the rest of the window alone.
+		a.page = page
+		in.navigate(page)
+	}).Children(func() {
+		words(name, 14, pal.Text2, s.FontWeight(500), s.When(active, s.FontWeight(600), s.TextColor(pal.Text)), colorMotion)
 		words(sub, 12, pal.Text3, s.SingleLine(true))
 	})
 	press(row, row, 0.98, nil)
@@ -660,7 +678,7 @@ type dragModel struct{ GroupKey, ID string }
 
 // pinButton draws a compact 5-point star that toggles pin/favorite state in one click.
 func (a *App) pinButton(pinned func() bool, label, tip func() string, onClick func()) {
-	btn := ui.ButtonBase().Style(s.Size(20, 20), s.Radius(6), s.Cursor(s.CursorPointer),
+	btn := ui.ButtonBase().Style(s.Size(20, 20), s.Radius(radiusSmall), s.Cursor(s.CursorPointer),
 		s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true),
 		s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.7))),
 		s.Pressed(s.Background(pal.Raised)), colorMotion).
@@ -712,7 +730,7 @@ func (a *App) groupCard(slot groupSlot) {
 	}
 	running := func() bool { return slices.ContainsFunc(live().Models, a.running) }
 	loading := func() bool {
-		return slices.ContainsFunc(live().Models, func(m Model) bool { return a.switching == m.ID })
+		return slices.ContainsFunc(live().Models, func(m Model) bool { return a.loadingID() == m.ID })
 	}
 	lifted := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase == 1 })
 	onTop := a.follow(func() bool { return a.flyingGroup == key && a.flyPhase > 0 })
@@ -721,13 +739,13 @@ func (a *App) groupCard(slot groupSlot) {
 	})
 	dragging := ui.NewSignal(false)
 	dropOver := ui.NewSignal(false)
-	box := ui.Column().Style(s.Radius(10), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
-		s.BorderWidth(1.5), s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)),
+	box := ui.Column().Style(s.Radius(radiusGroup), s.Margin(0, 0, 6, 0), s.Background(pal.Card),
+		s.BorderWidth(1), s.BorderColor(pal.Border.Alpha(0)), s.Hover(s.BorderColor(pal.BorderStrong)),
+		s.When(a.follow(func() bool { return running() && (slot.Solo || a.groupFolded(key)) }), s.Background(pal.Raised)), // else its row is
 		s.When(hasFlyingRow, s.ZIndex(10)),
 		s.When(onTop, s.ZIndex(30)),
 		s.When(lifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyCardShadow),
 		s.When(a.follow(loading), s.BorderColor(pal.Warning.Alpha(0.7)), s.Hover(s.BorderColor(pal.Warning.Alpha(0.7)))),
-		s.When(a.follow(running), s.BorderColor(pal.BorderStrong)),
 		s.When(dragging.Get, s.Opacity(0.5)),
 		s.When(dropOver.Get, s.BorderColor(pal.Accent), s.Background(pal.Raised.Alpha(0.35))), reorderMotion).
 		OnDragOver(func(d dragGroup, over bool) { dropOver.Set(over && d.Key != key) }).
@@ -751,7 +769,7 @@ func (a *App) groupCard(slot groupSlot) {
 	active := func() (Model, bool) {
 		ms := live().Models
 		for _, m := range ms {
-			if a.switching == m.ID {
+			if a.loadingID() == m.ID {
 				return m, true
 			}
 		}
@@ -770,7 +788,7 @@ func (a *App) groupCard(slot groupSlot) {
 	}
 	box.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 0)).Children(func() {
-			ui.ButtonBase().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Padding(10, 4, 10, 12), s.Radius(9), s.Cursor(s.CursorPointer),
+			ui.ButtonBase().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Padding(10, 4, 10, 12), s.Radius(radiusGroup-1), s.Cursor(s.CursorPointer),
 				s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
 				s.Pressed(s.Background(pal.Raised.Alpha(0.75))), colorMotion).
 				Drag(dragGroup{Key: key}).DragAxis(s.Vertical).OnDragging(func(on bool) { dragging.Set(on) }).
@@ -799,7 +817,7 @@ func (a *App) groupCard(slot groupSlot) {
 				}).
 				OnClick(a.on(func() { a.toggleGroup(key) })).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-					words(slot.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40))
+					words(slot.Name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle()
 					words(a.follow(func() string { return fmt.Sprintf("%d 个版本", len(live().Models)) }), 12, pal.Text3, s.NoWrap(true))
 					a.foldMark(folded)
 				})
@@ -828,9 +846,10 @@ func (a *App) groupCard(slot groupSlot) {
 					mDropOver := ui.NewSignal(false)
 					mLifted := a.follow(func() bool { return a.flyingModel == m.ID && a.flyPhase == 1 })
 					mOnTop := a.follow(func() bool { return a.flyingModel == m.ID && a.flyPhase > 0 })
-					rowBox := ui.Column().Style(s.Padding(7, 8, 7, 8), s.Radius(8),
+					rowBox := ui.Column().Style(s.Padding(7, 8, 7, 8), s.Radius(radiusControl),
 						s.BorderWidth(1), s.BorderColor(pal.Border.Alpha(0)),
 						s.Background(pal.Card),
+						s.When(a.follow(func() bool { return a.running(m) }), s.Background(pal.Raised)),
 						s.When(mOnTop, s.ZIndex(30)),
 						s.When(mLifted, s.Background(flySurface), s.BorderColor(pal.BorderStrong), flyRowShadow),
 						s.When(mDragging.Get, s.Opacity(0.5)),
@@ -863,7 +882,7 @@ func (a *App) groupCard(slot groupSlot) {
 								return versionName(slot.Name, m.Name)
 							}
 							return ""
-						}), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).
+						}), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle().
 							Tooltip(a.follow(func() string {
 								if m, ok := active(); ok {
 									return m.Name
@@ -871,7 +890,7 @@ func (a *App) groupCard(slot groupSlot) {
 								return ""
 							}))
 						a.pill(func() (string, s.Color) {
-							if m, ok := active(); ok && a.switching == m.ID {
+							if m, ok := active(); ok && a.loadingID() == m.ID {
 								return "加载中", pal.Warning
 							}
 							return "运行中", pal.Success
@@ -906,7 +925,7 @@ func (a *App) foldMark(folded func() bool) {
 // individual versions are hidden from the rail, letting the user bring any back in a click.
 func (a *App) hiddenTray() {
 	ui.Show(a.follow(a.hasHiddenInRail), func() {
-		ui.Column().Style(s.Margin(4, 0, 6, 0), s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.Border),
+		ui.Column().Style(s.Margin(4, 0, 6, 0), s.Radius(radiusGroup), s.BorderWidth(1), s.BorderColor(pal.Border),
 			s.Background(pal.Raised.Alpha(0)), s.Overflow(s.Clip), foldMotion).Children(func() {
 			ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(8, 12), s.Cursor(s.CursorPointer),
 				s.Background(pal.Raised.Alpha(0)), s.Hover(s.Background(pal.Raised.Alpha(0.55))),
@@ -941,7 +960,7 @@ func (a *App) hiddenTray() {
 						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
 							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
 							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Gap(1)).Children(func() {
-								words(g.label(), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).Tooltip(g.label())
+								words(g.label(), 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).TruncateMiddle().Tooltip(g.label())
 								if len(g.Models) > 1 {
 									words(fmt.Sprintf("%d 个版本", len(g.Models)), 11, pal.Text3, s.NoWrap(true))
 								}
@@ -955,7 +974,7 @@ func (a *App) hiddenTray() {
 						ui.Row().Style(s.Padding(6, 2, 0, 2), s.Gap(6), s.Align(s.Center),
 							s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Border), themeMotion).Children(func() {
 							ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Gap(1)).Children(func() {
-								words(m.Name, 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).Tooltip(m.Name)
+								words(m.Name, 12, pal.Text2, s.FontWeight(500), s.SingleLine(true)).TruncateMiddle().Tooltip(m.Name)
 								if it.Group.Name != "" && len(it.Group.Models) > 1 {
 									words(it.Group.Name, 11, pal.Text3, s.SingleLine(true))
 								}
@@ -974,7 +993,7 @@ func (a *App) hiddenTray() {
 // loading this one is a switch.
 func (a *App) modelRow(gKey string, m Model, name string, solo bool) {
 	running := func() bool { return a.running(m) }
-	loading := func() bool { return a.switching == m.ID }
+	loading := func() bool { return a.loadingID() == m.ID }
 	ask := ui.NewSignal(false)
 	row := ui.Column().Style(s.Gap(3), s.Width(s.Fill)).ContextMenu(func(menu *ui.Menu) {
 		fg := a.fullGroup(gKey)
@@ -1009,7 +1028,8 @@ func (a *App) modelRow(gKey string, m Model, name string, solo bool) {
 	a.confirmHere(row, ask, a.removal(m))
 	row.Children(func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			words(name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).Tooltip(m.Name)
+			// The quantization ends the name and tells the versions apart: the cut goes in the middle.
+			words(name, 13, pal.Text, s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(40)).TruncateMiddle().Tooltip(m.Name)
 			if solo {
 				a.pinButton(
 					func() bool { return a.groupPinned(gKey) },
@@ -1084,31 +1104,31 @@ func (a *App) modelLoad(m Model) {
 		return "加载 " + m.Name
 	}
 	ask := ui.NewSignal(false)
-	b := a.button(a.follow(verb), button{off: func() string {
-		switch {
-		case !a.connected:
-			return "先唤醒实例"
-		case a.loadingModel():
-			return "另一个模型正在装载"
-		}
-		return ""
-	}, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(label))
-	a.confirmHere(b, ask, question{title: func() string { return label() + "？" }, cost: a.switchCost,
+	b := a.button(a.follow(verb), button{off: a.loadOff, do: func() { ask.Set(true) }}, s.Padding(3, 10), s.FontSize(12)).Label(a.follow(label))
+	a.confirmHere(b, ask, question{title: func() string { return label() + "？" }, cost: func() string { return a.switchCost(m.ID) },
 		yes: func() string { return "确认" + verb() }, do: func() { a.switchTo(m.ID) }})
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 func (a *App) pages() {
-	ui.ScrollView().Style(s.Size(s.Fill)).Children(func() {
-		// Made anew for each page: the page left lifts and fades out over the next, whose
-		// header and cards rise in one after another (arrive).
-		ui.DynamicOn(a.follow(func() string { return a.page }), func(page string) {
-			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(1240), s.Margin(0, s.AutoMargin), s.Padding(28, 32, 36, 32),
-				s.Gap(22), pageMotion).Children(func() {
-				if page == "connection" {
+	in := here()
+	ui.ScrollView().TrackScroll(in.page).Style(s.Size(s.Fill)).Children(func() {
+		// Keep the old page above the next, with its own backdrop. Otherwise
+		// the two headers show through one another before the fade starts.
+		var shown ui.Element
+		ui.DynamicOn(in.route.Get, func(page string) {
+			if shown.Valid() {
+				shown.Style(s.ZIndex(1))
+			}
+			shown = ui.Column().Style(s.Width(s.Fill), s.MaxWidth(1240), s.Margin(0, s.AutoMargin), s.Padding(28, 32, 36, 32),
+				s.Background(pal.Bg), s.Gap(22), pageMotion).Children(func() {
+				switch page {
+				case "connection":
 					a.connectionPage()
-				} else {
+				case "look":
+					a.lookPage()
+				default:
 					a.dashboard()
 				}
 			})
@@ -1130,8 +1150,13 @@ func (a *App) pageHeader(name string, sub func() string) {
 
 // ─── Log drawer ───────────────────────────────────────────────────────────────
 
+const (
+	logWidth = 400
+	pageRoom = 560 // what the page needs beside the log
+)
+
 func (a *App) logPanel(shown *ui.Animated) {
-	const w = 400
+	const w = logWidth
 	ui.Box().Style(s.Width(func() float32 { return w * max(shown.Get(), 0) }), s.Overflow(s.ClipX), s.NoShrink(true),
 		s.Background(pal.Panel), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.Border), themeMotion).Children(func() {
 		a.logBody().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Width(w),
@@ -1140,7 +1165,6 @@ func (a *App) logPanel(shown *ui.Animated) {
 }
 
 func (a *App) logBody() ui.Element {
-	line := func(l logLine) { words(l.text, 12, pal.Text2, s.Font(fontMono)) }
 	return ui.Column().Style(s.Padding(16), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			title("运行日志", 18, s.Grow(1))
@@ -1150,13 +1174,33 @@ func (a *App) logBody() ui.Element {
 			a.button("清空", button{look: is(ghost), do: a.clearLogs})
 			a.button("收起", button{look: is(ghost), do: func() { a.logsOpen = false }})
 		})
-		ui.ScrollView().Style(s.Grow(1), s.Padding(12), s.Radius(10), s.Background(pal.Card), s.BorderWidth(1),
-			s.BorderColor(pal.Border), s.Gap(3), themeMotion).Children(func() {
-			server := a.follow(func() []logLine { return logLines(a.serverLog[max(0, len(a.serverLog)-120):]) })
-			ui.Show(a.follow(func() bool { return len(a.serverLog) > 0 }), func() { words("云端服务端", 12, pal.Text3) })
-			ui.For(server, logLineKey, line)
-			words("本机", 12, pal.Text3, s.Margin(8, 0, 0, 0))
-			ui.For(a.follow(func() []logLine { return logLines(a.logs) }), logLineKey, line)
+		// Each has its own end to follow: in one list the latest of the first would be out of view.
+		ui.Show(a.follow(func() bool { return len(a.serverLog) > 0 }), func() {
+			a.logPart("后端", func() []string { return a.serverLog[max(0, len(a.serverLog)-120):] })
+		})
+		a.logPart("本机", func() []string { return a.logs })
+	})
+}
+
+// logPart is one of the two logs. It opens at its latest line and stays there as lines come,
+// until the reader scrolls up; then it holds still and offers the way back.
+func (a *App) logPart(name string, lines func() []string) {
+	at := ui.NewScrollState()
+	ui.Column().Style(s.Gap(6), s.Grow(1), s.Shrink(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+		words(name, 12, pal.Text3)
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().TrackScroll(at).FollowEnd().Style(s.Size(s.Fill), s.Padding(12), s.Radius(radiusGroup), s.Background(pal.Card), s.Gap(3), themeMotion).Children(func() {
+				ui.For(a.follow(func() []logLine { return logLines(lines()) }), logLineKey, func(l logLine) {
+					words(l.text, 12, pal.Text2, s.Font(fontMono))
+				})
+				ui.Show(a.follow(func() bool { return len(lines()) == 0 }), func() {
+					words("现在是空的。唤醒、加载和报错都会记在这里。", 12, pal.Text3, s.Pretty(true))
+				})
+			})
+			ui.Show(func() bool { return at.MaxY()-at.Y() > 24 }, func() {
+				a.button("回到最新", button{look: is(ink), do: func() { at.ScrollTo(0, math.MaxFloat32, springApple) }},
+					s.Padding(4, 12), s.FontSize(12), s.Position(s.Absolute), s.Right(14), s.Bottom(12)).Label("回到最新：" + name)
+			})
 		})
 	})
 }
@@ -1188,8 +1232,15 @@ func logLines(lines []string) []logLine {
 // with an Undo.
 func (a *App) dialogs() {
 	a.manageDialog()
+	a.agentsDialog()
+	ui.Watch(a.agentMay.Get, func(may, _ bool) {
+		if err := a.set.Set(map[string]any{"agentsMayWakeAndRelease": may}); err != nil {
+			a.agentMay.Set(false) // what cannot be written down would be another after a restart
+			a.flash("没能保存这个开关：" + shortErr(err))
+		}
+	})
 	a.quitDialog()
-	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会立即停止扣费；云端的模型、网页对话、Magpie 和 MCP 都会断开。",
+	ui.AlertDialog(a.askRelease, "释放全部 Colab 实例？", "会停止账号下的所有实例，包括浏览器里的其他笔记本。进行中的对话会断开。请等到确认实例数为零。",
 		ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "释放", OnClick: a.on(a.release)})
 	// With nothing serving there is nothing to switch from: it is a first load.
 	ui.DynamicOn(a.follow(func() bool { _, _, online := a.servedModel(); return online }), func(online bool) {
@@ -1197,21 +1248,21 @@ func (a *App) dialogs() {
 		if online {
 			title, yes = "切换到 ", "切换"
 		}
-		ui.AlertDialog(a.askSwitch, a.follow(func() string { return title + a.modelName(a.switchTarget) + "？" }), a.follow(a.switchCost),
+		ui.AlertDialog(a.askSwitch, a.follow(func() string { return title + a.modelName(a.switchTarget) + "？" }), a.follow(func() string { return a.switchCost(a.switchTarget) }),
 			ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: yes, OnClick: a.on(func() { a.switchTo(a.switchTarget) })})
 	})
 }
 
 // switchCost says what loading another model costs: what stops, and how long it takes.
-func (a *App) switchCost() string {
+func (a *App) switchCost(to string) string {
 	id, cur, _ := a.servedModel()
 	if m := a.modelByID(id); m != nil {
 		cur = m.Name
 	}
 	if cur == "" {
-		return "下载并装载要几分钟。"
+		return a.loadTime(to) + "。"
 	}
-	return "云端正在运行 " + cur + "，切换会先停掉它：网页、Magpie 和 MCP 里正在进行的对话会中断。新模型下载并装载要几分钟。"
+	return "云端正在运行 " + cur + "，切换会先停掉它，正在进行的对话会中断。新模型" + a.loadTime(to) + "。"
 }
 
 // question is what confirmHere asks: what is about to happen, what it costs, and the
@@ -1225,7 +1276,7 @@ type question struct {
 // confirmHere asks about one action in a small panel under the button that started it:
 // what it costs and the two answers. A click elsewhere or Escape is a no.
 func (a *App) confirmHere(anchor ui.Element, open *ui.Signal[bool], q question) {
-	ui.Popover(anchor, open, func(ui.Element) {
+	popover(anchor, open, func(ui.Element) {
 		ui.Column().Style(s.Width(300), s.Padding(14), s.Gap(10)).Children(func() {
 			words(a.follow(q.title), 14, pal.Text, s.FontWeight(650), s.Balance(true))
 			words(a.follow(q.cost), 13, pal.Text2, s.Pretty(true))
@@ -1258,25 +1309,22 @@ func (a *App) clearLogs() {
 
 // ─── Small pieces in the Anthropic look ───────────────────────────────────────
 
-// digits is for numbers that change in place: every digit as wide as the others.
-var digits = s.Of(s.Font(fontMono), s.FontFeatures("tnum"))
-
 // words is a text of the console: its size, its color (which goes with the theme) and
 // whatever else sets it apart.
 func words[V ui.StringValue, C s.ColorValue](v V, size float32, col C, attrs ...s.Attr) ui.Element {
 	return ui.Text(v).Style(s.FontSize(size), s.TextColor(col), themeMotion).Style(attrs...)
 }
 
-// title is a heading, in the serif face.
+// title is a heading, in the face the style has for them.
 func title(text string, size float32, attrs ...s.Attr) ui.Element {
-	return words(text, size, pal.Text, s.Font(fontSerif)).Style(attrs...)
+	return words(text, size, pal.Text, titleFace(is(size))).Style(attrs...)
 }
 
 // pill is a status badge. Its tint eases to a new state's color, its width springs to
 // fit the new word, and the word crossfades with a short blur.
 func (a *App) pill(state func() (string, s.Color)) {
 	col := a.follow(func() s.Color { _, c := state(); return c })
-	ui.Box().Style(s.Padding(3, 10), s.Radius(999), s.Background(func() s.Color { return col().Alpha(0.16) }),
+	ui.Box().Style(s.Padding(3, 10), s.Radius(round), s.Background(func() s.Color { return col().Alpha(0.16) }),
 		ui.Animate(&ui.Transition{Colors: true, Width: true, Animation: springSize})).Children(func() {
 		words(a.follow(func() string { text, _ := state(); return text }), 12, col, s.FontWeight(600), s.NoWrap(true), colorMotion).
 			ContentTransition(crossfade)
@@ -1299,15 +1347,7 @@ const (
 )
 
 var (
-	buttonShape = s.Of(s.Padding(7, 16), s.Radius(8), s.BorderWidth(1), s.FontSize(13), s.FontWeight(600), colorMotion)
-	looks       = [...]s.Attr{
-		outline: face(pal.Raised.Alpha(0), pal.Raised, pal.Text, pal.BorderStrong),
-		ink:     face(pal.Ink, pal.InkHover, pal.InkText, pal.Ink),
-		ghost:   face(pal.Raised.Alpha(0), pal.Raised, pal.Text2, s.Transparent),
-		danger:  face(pal.Danger.Alpha(0), pal.Danger.Alpha(0.14), pal.Danger, pal.Danger.Alpha(0.55)),
-		warn:    face(pal.Warning.Alpha(0.14), pal.Warning.Alpha(0.26), pal.Warning, pal.Warning.Alpha(0.55)),
-		gray:    s.Of(face(pal.Raised.Alpha(0), pal.Raised.Alpha(0), pal.Off, s.Transparent), s.Cursor(s.CursorDefault)),
-	}
+	buttonShape = s.Of(s.Padding(7, 16), s.Radius(radiusControl), s.BorderWidth(1), s.FontSize(13), s.FontWeight(550), colorMotion)
 )
 
 func face(bg, hover, fg, border s.Color) s.Attr {
@@ -1381,9 +1421,9 @@ func (a *App) wakeButton() {
 		}
 		return ink
 	}
-	fg := a.follow(func() s.Color { return splitColors[kind()].fg })
+	fg := a.follow(func() s.Color { return splitColors(kind()).fg })
 	usable := func() bool { return a.wakeOff() == "" }
-	half := s.Dynamic(a.follow(func() s.Attr { return splitColors[kind()].half }))
+	half := s.Dynamic(a.follow(func() s.Attr { return splitColors(kind()).half }))
 	tip := func(text string) func() string {
 		return a.follow(func() string {
 			if why := a.wakeOff(); why != "" {
@@ -1393,9 +1433,9 @@ func (a *App) wakeButton() {
 		})
 	}
 	var body ui.Element
-	row := ui.Row().Style(s.Grow(1), s.Align(s.Stretch), s.Radius(8), s.Overflow(s.Clip), s.BorderWidth(1),
-		s.Dynamic(a.follow(func() s.Attr { return splitColors[kind()].row })), colorMotion).Children(func() {
-		body = ui.ButtonBase().Style(half, s.Grow(1), s.Padding(7, 12, 7, 15), colorMotion).
+	row := ui.Row().Style(s.Grow(1), s.Align(s.Stretch), s.Radius(radiusControl), s.Overflow(s.Clip), s.BorderWidth(1),
+		s.Dynamic(a.follow(func() s.Attr { return splitColors(kind()).row })), colorMotion).Children(func() {
+		body = ui.ButtonBase().Style(half, s.Grow(1), s.Padding(7, 12, 7, 18), colorMotion).
 			AccessDisabled(a.follow(func() bool { return !usable() })).Tooltip(tip("")).
 			OnClick(a.on(func() {
 				if usable() {
@@ -1429,13 +1469,17 @@ func (a *App) wakeButton() {
 }
 
 // splitColors are the looks wakeButton takes: of its row, of a half, and of what is on it.
-var splitColors = map[look]struct {
+type splitLook struct {
 	row, half s.Attr
 	fg        s.Color
-}{
-	ink:     {splitFace(pal.Ink, pal.Ink), splitHalf(pal.InkHover), pal.InkText},
-	outline: {splitFace(pal.Raised.Alpha(0), pal.BorderStrong), splitHalf(pal.Raised), pal.Text},
-	gray:    {splitFace(pal.Raised.Alpha(0), s.Transparent), s.Cursor(s.CursorDefault), pal.Off},
+}
+
+func splitColors(l look) splitLook {
+	return map[look]splitLook{
+		ink:     {splitFace(pal.Ink, pal.Ink), splitHalf(pal.InkHover), pal.InkText},
+		outline: {splitFace(pal.Raised.Alpha(0), pal.BorderStrong), splitHalf(pal.Raised), pal.Text},
+		gray:    {splitFace(pal.Raised.Alpha(0), s.Transparent), s.Cursor(s.CursorDefault), pal.Off},
+	}[l]
 }
 
 func splitFace(bg, border s.Color) s.Attr { return s.Of(s.Background(bg), s.BorderColor(border)) }
@@ -1447,7 +1491,7 @@ func splitHalf(hover s.Color) s.Attr {
 // doneStep stands where a step's button was once the step is done: dimmed and ticked, it
 // keeps its place in the bar, so the session still reads from left to right.
 func doneStep(label string, attrs ...s.Attr) ui.Element {
-	return ui.Row().Style(s.Padding(7, 14), s.Radius(8), s.Gap(6), s.Justify(s.Center), s.Align(s.Center),
+	return ui.Row().Style(s.Padding(7, 14), s.Radius(radiusControl), s.Gap(6), s.Justify(s.Center), s.Align(s.Center),
 		s.BorderWidth(1), s.BorderColor(s.Transparent)).Style(attrs...).Label(label).Children(func() {
 		tickMark(pal.Text3, 12)
 		words(label, 13, pal.Text3, s.FontWeight(600), s.NoWrap(true))
@@ -1457,7 +1501,7 @@ func doneStep(label string, attrs ...s.Attr) ui.Element {
 // busyButton stands where a button will be while its job runs: nothing to click, and a
 // band of light travelling along its foot until the job is done.
 func (a *App) busyButton(label func() string, attrs ...s.Attr) ui.Element {
-	return ui.Row().Style(s.Padding(7, 16), s.Radius(8), s.Justify(s.Center), s.Align(s.Center), s.Overflow(s.Clip),
+	return ui.Row().Style(s.Padding(7, 16), s.Radius(radiusControl), s.Justify(s.Center), s.Align(s.Center), s.Overflow(s.Clip),
 		s.Background(pal.Raised), s.BorderWidth(1), s.BorderColor(pal.Raised), themeMotion).Style(attrs...).
 		Label(a.follow(label)).Children(func() {
 		words(a.follow(label), 13, pal.Text2, s.FontWeight(600), s.FontFeatures("tnum"), s.NoWrap(true)).ContentTransition(numeric)
@@ -1465,17 +1509,19 @@ func (a *App) busyButton(label func() string, attrs ...s.Attr) ui.Element {
 	})
 }
 
-// card is the page's unit: a serif title, a quiet subtitle, an optional badge. It rises
+// card is the page's unit: a title, a quiet subtitle where the title needs one, an optional badge. It rises
 // in order (nth) when its page shows, and its border brightens under the pointer.
 func card(nth int, name, sub string, badge func(), body func()) ui.Element {
-	box := ui.Column().Style(s.Padding(24), s.Gap(18), s.Radius(16), s.Background(pal.Card), s.BorderWidth(1),
+	box := ui.Column().Style(s.Padding(25, 27), s.Gap(18), s.Radius(radiusCard), s.Background(pal.Card), s.BorderWidth(1),
 		s.BorderColor(pal.Border), s.Hover(s.BorderColor(pal.BorderStrong)), colorMotion)
 	arrive(box, time.Duration(nth)*stagger, false)
 	return box.Children(func() {
 		ui.Row().Style(s.Gap(12), s.Align(s.Start)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(4)).Children(func() {
 				title(name, 22, s.Balance(true))
-				words(sub, 13, pal.Text3, s.Pretty(true))
+				if sub != "" {
+					words(sub, 13, pal.Text3, s.Pretty(true))
+				}
 			})
 			if badge != nil {
 				badge()
@@ -1496,25 +1542,31 @@ type reading struct {
 // metric is a labeled value whose digits roll to each new one, as an odometer: up for what
 // grows, down for what runs out.
 func (a *App) metric(label string, size float32, read func() reading) ui.Element {
-	return a.figure(label, size, read, true)
+	return a.figure(label, size, read, numeric)
+}
+
+// fact is a labeled value in words, or one whose unit changes with it ("59 分钟前", "1 小时前"):
+// digits that do not line up have no way to roll, so the new one takes the old one's place.
+func (a *App) fact(label string, size float32, read func() reading) ui.Element {
+	return a.figure(label, size, read, crossfade)
 }
 
 // clock is a metric that changes every second. Its digits do not roll: movement that never
 // ends says nothing, and kept the window drawing for as long as a server was connected.
 func (a *App) clock(label string, size float32, read func() reading) ui.Element {
-	return a.figure(label, size, a.timed(read), false)
+	return a.figure(label, size, a.timed(read))
 }
 
-func (a *App) figure(label string, size float32, read func() reading, roll bool) ui.Element {
+func (a *App) figure(label string, size float32, read func() reading, change ...ui.ContentTransition) ui.Element {
 	r := ui.NewMemo(a.follow(read))
 	return ui.Column().Style(s.Gap(3)).Tooltip(func() string { return r.Get().tip }).Children(func() {
 		// Lines of a set height: beside each other, one in Chinese and one in Latin letters
 		// would stand at different heights, their fonts asking for different ones.
 		words(label, 12, pal.Text3, s.NoWrap(true), s.FixedLineHeight(17))
-		value := words(func() string { return r.Get().value }, size, func() s.Color { return r.Get().col }, digits,
-			s.NoWrap(true), s.FixedLineHeight(size*1.4), colorMotion)
-		if roll {
-			value.ContentTransition(numeric)
+		value := words(func() string { return r.Get().value }, size, func() s.Color { return r.Get().col }, digits(),
+			s.NoWrap(true), s.FixedLineHeight(size*1.4), s.FontWeight(500), colorMotion)
+		if len(change) > 0 {
+			value.ContentTransition(change[0])
 		}
 		ui.Show(func() bool { return r.Get().sub != "" }, func() {
 			words(func() string { return r.Get().sub }, 12, pal.Text3)
@@ -1566,11 +1618,18 @@ func modelLabel(m *Model) string {
 	return fmt.Sprintf("%s  ·  %.0f GB", m.Name, m.SizeGB)
 }
 
+// gpuVRAM is the G4's, in GB, which the models here are made for.
+const gpuVRAM = 96
+
 // modelSummary is the small line under a model's name in the left rail.
 func modelSummary(tags []string, sizeGB float64) string {
 	parts := append([]string{}, tags...)
 	if sizeGB > 0 {
-		parts = append(parts, fmt.Sprintf("%.0f GB", sizeGB))
+		size := fmt.Sprintf("%.0f GB", sizeGB)
+		if sizeGB > gpuVRAM { // made to run with the rest in the machine's memory
+			size += "（显存+内存）"
+		}
+		parts = append(parts, size)
 	}
 	return strings.Join(parts, " · ")
 }

@@ -16,11 +16,11 @@ func TestMCPCardWaitsForConfirmedCloudReachability(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := fakeApp(t)
-			if w := wayInNamed(t, a, "MCP 桥"); w.state != "ok" {
+			if w := wayInNamed(t, a, "模型用这台电脑"); w.state != "ok" {
 				t.Fatalf("confirmed baseline must be green: %+v", w)
 			}
 			tc.change(a)
-			if w := wayInNamed(t, a, "MCP 桥"); w.state != "idle" {
+			if w := wayInNamed(t, a, "模型用这台电脑"); w.state != "idle" {
 				t.Errorf("local health alone must not claim a confirmed cloud path: %+v", w)
 			}
 		})
@@ -39,8 +39,24 @@ func TestReleaseInvalidatesCachedModelAndMCPHealth(t *testing.T) {
 	if a.acct.Active != 0 || a.connected || a.status != nil {
 		t.Errorf("confirmed release left runtime state: account=%+v connected=%v status=%+v", a.acct, a.connected, a.status)
 	}
-	if w := wayInNamed(t, a, "MCP 桥"); w.state == "ok" {
+	if a.mcpShown() {
 		t.Error("release must not claim that the cloud MCP is connected")
+	}
+}
+
+func TestExternalReleaseAlsoRetiresTheModelAndOldProbes(t *testing.T) {
+	a := fakeApp(t)
+	a.serverURL = "https://7860-test.colab.dev"
+	old, epoch := a.access, a.accessEpoch
+	a.applyAccountResult(map[string]any{"ok": false, "error": "offline"})
+	if !a.connected || a.acct.Active != 1 {
+		t.Fatal("an outage is not an idle release")
+	}
+	a.applyAccountResult(map[string]any{"ok": true, "logged_in": true, "active_assignments": 0.0, "sessions": []any{}, "email": a.acct.Email})
+	a.applyAccess(epoch, old)
+	s := a.agentStatus()
+	if s.Machine.State != "none" || s.Model.State != "none" || s.API != nil || a.serverURL != "" || a.connected || a.status != nil {
+		t.Fatalf("the tray says idle but agents still reach a retired runtime: %+v", s)
 	}
 }
 
@@ -79,7 +95,7 @@ func TestLateAccessProbeCannotResurrectAReleasedSession(t *testing.T) {
 	if !a.access.MCPUp || a.access.Llama.OK {
 		t.Error("a new probe must still update local health after release")
 	}
-	if w := wayInNamed(t, a, "MCP 桥"); w.state != "idle" {
+	if w := wayInNamed(t, a, "模型用这台电脑"); w.state != "idle" {
 		t.Errorf("a locally healthy MCP with no cloud must be identified separately: %+v", w)
 	}
 }

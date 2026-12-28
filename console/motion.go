@@ -24,7 +24,6 @@ var (
 	easeStandard = ui.CubicBezier(0.2, 0, 0, 1)
 
 	springGentle = ui.Animation{Spring: ui.SpringOptions{Duration: 520 * time.Millisecond}}               // bars and gauges
-	springPop    = ui.Animation{Spring: ui.SpringOptions{Duration: 440 * time.Millisecond, Bounce: 0.22}} // nav highlight, badges
 	springLift   = ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.2}}  // hover and press
 	springEnter  = ui.Animation{Spring: ui.SpringOptions{Duration: 620 * time.Millisecond, Bounce: 0.1}}  // cards arriving
 	springSize   = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond, Bounce: 0.08}} // widths that follow text
@@ -38,16 +37,12 @@ var (
 	fadeColor = ui.Animation{Duration: 220 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 	fadeTheme = ui.Animation{Duration: 360 * time.Millisecond, Ease: easeStandard, Oklab: true, NonMotion: true}
 
-	// themeMotion is for what changes color only with the theme: a switch crossfades every
-	// color rather than flashing. colorMotion is for what also answers the pointer or the
-	// state, and takes the theme's longer curve while the theme is switching, so that the
-	// whole window goes together.
+	// themeMotion is for what changes color only with the state behind it, colorMotion for what also
+	// answers the pointer. Changes of look reveal the same view through an image (panes.go).
 	themeMotion = ui.Animate(&ui.Transition{Colors: true, Animation: fadeTheme})
 	colorMotion = s.Of(
 		ui.Animate(&ui.Transition{Colors: true, Shadow: true, Animation: fadeColor}),
-		s.When(switchingTheme, themeMotion),
 	)
-	switchingTheme = ui.NewSignal(false)
 
 	// The page going away lifts and fades quickly while the next one's cards rise in.
 	pageMotion = s.Of(
@@ -57,19 +52,38 @@ var (
 			ExitDuration: 110 * time.Millisecond,
 			ExitEase:     ui.EaseOut, // out of the way at once: the next page is already rising
 		}),
-		s.Exit(s.Opacity(0), s.Y(-10), s.Blur(3)),
+		// Blur invalidates the whole outgoing layer on every frame. Opacity
+		// and translation alone let the GPU reuse the same picture.
+		s.Exit(s.Opacity(0), s.Y(-10)),
 	)
 	popIn = s.Of(
 		ui.Animate(&ui.Transition{Animation: ui.Bouncy}),
 		s.Enter(s.Opacity(0), s.Scale(0.2)),
 		s.Exit(s.Opacity(0), s.Scale(0.2)),
 	)
+	// A panel grows out of what opened it: MyGo scales it from the middle of the edge that faces
+	// its anchor, on whichever side it went. It does not fade in, for the reason at arrive.
+	panelMotion = s.Of(
+		ui.Animate(&ui.Transition{
+			Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond}},
+			ExitDuration: 120 * time.Millisecond,
+			ExitEase:     ui.EaseOut,
+		}),
+		s.Enter(s.Scale(0.88)),
+		s.Exit(s.Opacity(0), s.Scale(0.95)),
+	)
 	// Rows that come and go grow in and fold away (Collapse), and those below glide to their
 	// new place. Their own Size is left out: with MyGo 1.0.0-beta.14 a Size transition
 	// inside a wrapping row, whose children are measured at several widths in one frame,
 	// is sent to a new target by each measure and never comes to rest.
 	rowMotion = s.Of(
-		ui.Animate(&ui.Transition{Animation: springEnter, Position: true, Colors: true}),
+		// What goes makes room at once, quicker than what comes: with no time of its own it left
+		// on the spring it came on, and a choice between panels took 0.8 s to come to rest.
+		ui.Animate(&ui.Transition{
+			Animation: springSize, Position: true, Colors: true,
+			ExitDuration: 120 * time.Millisecond,
+			ExitEase:     ui.EaseOut,
+		}),
 		s.Enter(s.Opacity(0), s.Collapse(true), s.Y(-6)),
 		s.Exit(s.Opacity(0), s.Collapse(true), s.Y(-6)),
 	)
@@ -108,9 +122,7 @@ var (
 			Shadow:    true,
 			Opacity:   true,
 		}),
-		s.When(switchingTheme, themeMotion),
 	)
-	flySurface    = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#30302E"))
 	flyCardShadow = s.Shadow(
 		s.BoxShadow{Y: 14, Blur: 30, Spread: -6, Color: s.LightDark(s.RGBA(0, 0, 0, 0.18), s.RGBA(0, 0, 0, 0.58))},
 		s.BoxShadow{Y: 3, Blur: 10, Spread: -2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(0, 0, 0, 0.32))},
@@ -198,50 +210,80 @@ func press(pressed, shown ui.Element, scale float32, usable func() bool) {
 }
 
 // tone is a color that el's Draw paints with. A style's colors ease by the element's
-// Transition; what Draw paints has to ease by itself, from state to state and from theme to
-// theme alike. The function returned is for Draw, which el runs again as the color moves.
+// Transition; what Draw paints has to ease by itself, from state to state. The function
+// returned is for Draw, which el runs again as the color moves. The color eases as the view's
+// theme shows it: left to MyGo it would set out from what the window's own theme makes of it, the
+// one the window was opened in. Another look is no change of state, and the circle that brings it
+// (panes.go) shows it whole.
 func tone(el ui.Element, col func() s.Color) func() s.Color {
-	c := ui.AnimateColorTo(col, fadeColor)
-	return lit(el, c.Get, c.Peek)
-}
-
-// steady is the tone of a color that only the theme changes.
-func steady(el ui.Element, col s.Color) func() s.Color { return lit(el, is(col), is(col)) }
-
-// lit eases a color, followed by get and read by peek, from its one side to its other as the
-// theme switches.
-func lit(el ui.Element, get, peek func() s.Color) func() s.Color {
-	light := ui.AnimateTo(func() float32 {
-		if ui.Current().Theme().Dark {
-			return 0
+	theme := here().theme
+	type shade struct {
+		in *ui.Theme
+		of s.Color
+	}
+	now := func() shade { return shade{theme.Get(), col()} }
+	at := ui.Untrack(now)
+	c := ui.NewAnimatedColor(at.in.Resolve(at.of), fadeColor)
+	ui.Watch(now, func(to, was shade) {
+		if to.in != was.in {
+			c.Jump(to.in.Resolve(to.of))
+		} else {
+			c.Set(to.in.Resolve(to.of))
 		}
-		return 1
-	}, fadeTheme)
+	})
 	ui.Effect(func() {
-		get()
-		light.Get()
+		c.Get()
 		el.Repaint()
 	})
-	return func() s.Color { return between(peek(), light.Peek()) }
+	return c.Peek
 }
 
-// between is a color of pal t of the way from its dark side (0) to its light one (1), mixed
-// in Oklab so the ivory and slate ramps pass through clean mid-tones rather than a muddy
-// gray. A color with no sides stays as it is.
-func between(c s.Color, t float32) s.Color {
-	l, d, ok := c.Pair()
-	if !ok {
-		return c
-	}
-	k := float32(c.A) / 255
-	switch {
-	case t <= 0:
-		return d.Alpha(k)
-	case t >= 1:
-		return l.Alpha(k)
-	}
-	return d.MixOklab(l, t).Alpha(k)
+// popover is ui.Popover with panelMotion: every panel of the console opens and closes alike.
+func popover(anchor ui.Element, open *ui.Signal[bool], fn func(panel ui.Element), place ...ui.Placement) {
+	ui.Popover(anchor, open, func(panel ui.Element) {
+		panel.Style(panelMotion)
+		fn(panel)
+	}, place...)
 }
+
+const (
+	busyWait = 300 * time.Millisecond // a job over sooner shows no sign of itself
+	busyHold = 500 * time.Millisecond // a sign once shown stays this long
+)
+
+// lasting is busy as the view shows it: a job that is over at once would only flash its line or
+// its band of light. What a job blocks is blocked from its start, by busy itself.
+func (a *App) lasting(busy func() bool) func() bool {
+	c, shown, held, now := ui.Current(), ui.NewSignal(false), false, busy()
+	cancel := func() {}
+	show := func() {
+		shown.Set(true)
+		held = true
+		c.After(busyHold, func() {
+			held = false
+			shown.Set(now)
+		})
+	}
+	change := func(on bool) {
+		now = on
+		cancel()
+		switch {
+		case held: // its time is not up: the end of it looks again
+		case !on:
+			shown.Set(false)
+		case !shown.Peek():
+			cancel = c.After(busyWait, show)
+		}
+	}
+	ui.Watch(a.follow(busy), func(on, _ bool) { change(on) })
+	if now {
+		change(true)
+	}
+	return shown.Get
+}
+
+// steady is a color that does not change, where tone gives one that does.
+func steady(_ ui.Element, col s.Color) func() s.Color { return is(col) }
 
 // is a value that never changes, where one that may is asked for.
 func is[T any](v T) func() T { return func() T { return v } }

@@ -64,7 +64,7 @@ func TestPostAssets(t *testing.T) {
 		a.page = "connection"
 		r := newRecorder(t, a, 1440, 900, 2, 60, "")
 		hdr, ok1 := r.tt.Find("云端实例")
-		btn, ok2 := r.tt.Find("唤醒实例并部署")
+		btn, ok2 := r.tt.Find("唤醒 G4")
 		if !ok1 || !ok2 {
 			t.Fatalf("connection page anchors missing: %v %v", ok1, ok2)
 		}
@@ -106,7 +106,7 @@ func TestPostAssets(t *testing.T) {
 			a.changed()
 			r.play(step.d, 12, false)
 		}
-		a.wakeStage, a.wakeLine = len(wakeStages)-1, "云端服务已就绪"
+		a.wakeStage, a.wakeLine = len(wakeStages)-1, "后端已就绪"
 		a.changed()
 		r.play(650*time.Millisecond, 12, false)
 
@@ -160,7 +160,7 @@ func TestPostAssets(t *testing.T) {
 		r.click("一直抢 G4")
 		r.play(450*time.Millisecond, 1, false)
 		r.play(4900*time.Millisecond, 6, true) // ~29.4 s of turn 1 at x6
-		a.noteGrab(`WAKE_GRAB: {"attempt": 1, "next_s": 0, "reason": "Colab 暂时没有空闲机器"}`)
+		a.noteGrab(a.now(), `WAKE_GRAB: {"attempt": 1, "next_s": 0, "reason": "Colab 暂时没有空闲机器"}`)
 		a.changed()
 		r.play(1150*time.Millisecond, 1, false) // retraction + attempt rolls 1 -> 2 at 1x
 		r.play(2300*time.Millisecond, 6, true)  // ~14 s into turn 2 at x6

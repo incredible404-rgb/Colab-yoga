@@ -1,6 +1,8 @@
 """Offline unit tests for tools/install.py and tools/package.py."""
 import contextlib
 import io
+import json
+import os
 import shutil
 import sys
 import tempfile
@@ -16,20 +18,45 @@ import package  # noqa: E402
 
 
 class InstallerFastPathTests(unittest.TestCase):
+    def test_an_unfinished_handoff_never_forces_a_console_to_close(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = install.InstallPaths(root=tmp)
+            paths.is_sandbox = False
+            with mock.patch.object(install, "get_gui_pids", return_value=[os.getpid()]), \
+                    mock.patch.object(install.subprocess, "run") as run, mock.patch.object(install.os, "kill") as kill:
+                with self.assertRaisesRegex(SystemExit, "handoff"):
+                    install.close_consoles(paths, False, False)
+                run.assert_not_called()
+                kill.assert_not_called()
+
+    def test_backend_update_leaves_a_running_worker_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = install.InstallPaths(root=tmp)
+            paths.target_config.mkdir(parents=True)
+            for task in ("grab", "wake", "keeper"):
+                with self.subTest(task=task):
+                    marker = paths.target_config / (task + ".json")
+                    marker.write_text(json.dumps({"pid": os.getpid(), "id": "ours"}))
+                    with self.assertRaisesRegex(SystemExit, task):
+                        install.require_idle_backend(paths)
+                    self.assertFalse((paths.target_config / "grab.stop").exists())
+                    marker.write_text(json.dumps({"pid": os.getpid(), "ended": 1}))
+                    install.require_idle_backend(paths)
+
     def test_bridge_needs_update_only_when_bridge_files_differ(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = install.InstallPaths(root=tmp)
-            self.assertTrue(install.bridge_needs_update(paths))
+            self.assertTrue(install.scripts_changed(paths, "bridge"))
 
             dst_bridge = paths.target_install / "bridge"
             dst_bridge.mkdir(parents=True, exist_ok=True)
             for py in (paths.repo / "bridge").glob("*.py"):
                 if not py.name.startswith("test_"):
                     shutil.copy2(py, dst_bridge / py.name)
-            self.assertFalse(install.bridge_needs_update(paths))
+            self.assertFalse(install.scripts_changed(paths, "bridge"))
 
             (dst_bridge / "colab_yoga_bridge.py").write_text("# changed\n", encoding="utf-8")
-            self.assertTrue(install.bridge_needs_update(paths))
+            self.assertTrue(install.scripts_changed(paths, "bridge"))
 
     def test_shortcut_matches_even_and_odd_utf16le_offsets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

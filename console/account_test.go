@@ -201,6 +201,30 @@ func TestBalanceFreshnessAndAccountBoundaries(t *testing.T) {
 	}
 }
 
+func TestAnAccountOutageIsNotConfirmationOfZero(t *testing.T) {
+	a := fakeApp(t)
+	stateIdle(a)
+	a.agentMay.Set(true)
+	a.applyAccountResult(map[string]any{"ok": false, "error": "offline"})
+	tt := show(t, a, 1440, 900)
+	if !hasTextPart(tt, "计费待确认") || hasTextPart(tt, "未计费") || hasTextPart(tt, "没有实例 · 不计费") ||
+		!strings.Contains(a.trayState().text, "计费待确认") {
+		t.Errorf("window and tray claimed billing had stopped: %s", a.trayState().text)
+	}
+	if s := a.agentStatus(); !s.Account.Stale || s.Machine.State != "unknown" {
+		t.Errorf("unconfirmed account: %+v", s)
+	}
+	if text, failed := call(t, a, "release", `{}`); !failed || a.releasing {
+		t.Errorf("release reported success without a fresh zero: %s", text)
+	}
+	a.applyAccountResult(map[string]any{"ok": true, "logged_in": true, "active_assignments": 0.0, "paid_balance": 500.0})
+	tt.Frame()
+	if s := a.agentStatus(); s.Account.Stale || s.Machine.State != "none" || !hasTextPart(tt, "未计费") ||
+		!strings.Contains(a.trayState().text, "不在计费") {
+		t.Errorf("confirmed zero: %+v", s)
+	}
+}
+
 func TestKeeperReplacesOnlyBillingFieldsAndBacksOff(t *testing.T) {
 	a := fakeApp(t)
 	now := a.now()
@@ -281,12 +305,13 @@ func TestLoadPollsOnlyOnTheOneSecondClock(t *testing.T) {
 	a.serverURL = server.URL
 	a.account.last = a.now()
 	a.status.LLM.State = modelStarting
+	a.serial = new(sync.Mutex)
 	a.disableBackground = false
-	a.step(1, Ledger{})
+	a.onMain(func() { a.step(1, Ledger{}) })
 	if a.statusJob != nil {
 		t.Fatal("2.5 s poll overlapped load cadence")
 	}
-	a.second()
+	a.onMain(func() { a.second() })
 	p := a.statusJob
 	if p == nil {
 		t.Fatal("no poll during startup")
@@ -299,7 +324,7 @@ func TestLoadPollsOnlyOnTheOneSecondClock(t *testing.T) {
 	if a.statusJob != p {
 		t.Fatal("fast poll after load completed")
 	}
-	a.step(2, Ledger{})
+	a.onMain(func() { a.step(2, Ledger{}) })
 	if a.statusJob == p {
 		t.Fatal("normal status poll did not resume")
 	}

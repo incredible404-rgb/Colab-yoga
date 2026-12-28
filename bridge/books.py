@@ -247,8 +247,8 @@ def history(book: Book) -> dict:
 # ─── Files ───────────────────────────────────────────────────────────────────
 
 @contextlib.contextmanager
-def locked(folder: str, wait: float | None = None):
-    """Hold the lock on the books; yields whether it was to be had. The system drops it with the
+def locked(folder: str, wait: float | None = None, *, name: str = "books.lock"):
+    """Hold a file lock; yields whether it was to be had. The system drops it with the
     process that held it, so there is no such thing as a stale one. The file is never deleted."""
     global trouble
     if wait is None:
@@ -256,15 +256,17 @@ def locked(folder: str, wait: float | None = None):
     f, held = None, False
     try:
         os.makedirs(folder, exist_ok=True)
-        f = open(os.path.join(folder, "books.lock"), "a+b")
+        f = open(os.path.join(folder, name), "a+b")
         deadline = time.monotonic() + wait
         while not (held := _try_lock(f)):
             if time.monotonic() >= deadline:
-                trouble = _HELD
+                if name == "books.lock":
+                    trouble = _HELD
                 break
             time.sleep(0.05)
     except OSError as e:
-        trouble = f"books.lock: {type(e).__name__}"
+        if name == "books.lock":
+            trouble = f"books.lock: {type(e).__name__}"
     try:
         yield held
     finally:
