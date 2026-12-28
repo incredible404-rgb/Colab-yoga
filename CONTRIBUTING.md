@@ -38,7 +38,7 @@ How the parts fit together is in [docs/architecture.md](docs/architecture.md). S
 ### Pull requests
 
 - One topic per pull request, branched from `main`.
-- CI runs the check on Windows and macOS. A pull request is merged when it is green and reviewed.
+- CI runs the check on Windows. The maintainer runs it on a Mac (`tools/mac.py`), and the result shows on the commit as "mac". A pull request is merged when both pass and it is reviewed.
 - Add or update tests for behavior you change. Tests must not call Google, Colab or Tailscale.
 - When behavior changes, update what describes it in the same pull request: `docs/guide.md` and `docs/guide.en.md`, `CHANGELOG.md`, `docs/architecture.md`, `skills/colab-yoga/`, and both READMEs if a newcomer would notice.
 - Commit subjects follow `feat: ...`, `fix: ...`, `docs: ...`, `test: ...`.
@@ -92,7 +92,7 @@ python tools/install.py --root <临时目录> --check
 ### Pull request
 
 - 一个 PR 只做一件事，从 `main` 拉分支。
-- CI 会在 Windows 和 macOS 上跑检查，通过并审过之后合并。
+- CI 在 Windows 上跑检查。Mac 上的由维护者用 `tools/mac.py` 来跑，结果会以「mac」显示在提交上。两边都通过并审过之后合并。
 - 行为有变时补上或更新测试。测试不得访问 Google、Colab 或 Tailscale。
 - 行为有变时，在同一个 PR 里更新相关说明：`docs/guide.md` 和 `docs/guide.en.md`、`CHANGELOG.md`、`docs/architecture.md`、`skills/colab-yoga/`。新用户会注意到的，也改两份 README。
 - 提交标题用 `feat: ...`、`fix: ...`、`docs: ...`、`test: ...`。

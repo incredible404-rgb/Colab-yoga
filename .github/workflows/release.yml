@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a tag vX.Y.Z builds the portable zip on each platform and attaches it, with its
-# .sha256, to a draft release of that tag. Publishing the draft stays a manual step.
+# Pushing a tag vX.Y.Z builds the portable zip for Windows and attaches it, with its .sha256, to a
+# draft release of that tag. The one for macOS is added by `python tools/mac.py package vX.Y.Z`: GitHub
+# seldom has a Mac free. Publishing the draft stays a manual step.
 # Run it by hand with a tag to build that tag again.
 on:
   push:
@@ -22,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     defaults:
       run:
         shell: bash
