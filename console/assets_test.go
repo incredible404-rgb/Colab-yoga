@@ -113,7 +113,7 @@ func TestPostAssets(t *testing.T) {
 		llm.Online, llm.State = false, modelOff
 		st.LLM, st.Uptime, st.VRAMUsed, st.IdleRemaining, st.Use = &llm, 72, 0.6, 1800, nil
 		a.waking, a.serverURL = false, "https://demo.example.com"
-		a.acct.Active, a.acct.Burn, a.acct.Accel, a.acct.Endpoint = 1, 10.05, "G4", "gpu-g4-s-asso1c0-demo0001"
+		a.acct.Active, a.acct.Burn, a.acct.Accel, a.acct.Endpoint = 1, 12.35, "G4", "gpu-g4-s-asso1c0-demo0001"
 		a.keeper = Keeper{Alive: true, Beats: 1}
 		a.access.MCPUp = true
 		since := r.clock
@@ -210,7 +210,7 @@ func TestPostAssets(t *testing.T) {
 
 	t.Run("v4-live", func(t *testing.T) {
 		a := demoApp(t, true, false)
-		// Shift previous settlements back 3 min so a new 5-min step (-0.84 CU) keeps measured rate at ~10.05 CU/h.
+		// Shift previous settlements back 3 min so a new 5-min step (-1.03 CU) keeps measured rate at ~12.35 CU/h.
 		a.ledger.Session.StartAt = a.ledger.Session.StartAt.Add(-3 * time.Minute)
 		for i := range a.ledger.Session.Points {
 			a.ledger.Session.Points[i].At = a.ledger.Session.Points[i].At.Add(-3 * time.Minute)
@@ -224,7 +224,7 @@ func TestPostAssets(t *testing.T) {
 		a.applyStatus(&st)
 		a.changed()
 		r.play(1750*time.Millisecond, 1, false)
-		nextBal := a.ledger.Balance - 0.84
+		nextBal := a.ledger.Balance - 1.03
 		a.ledger.Balance, a.ledger.CheckedAt, a.acct.Balance = nextBal, r.clock, nextBal
 		a.ledger.Session.Points = append(a.ledger.Session.Points, LedgerPoint{At: r.clock, Balance: nextBal})
 		a.changed()

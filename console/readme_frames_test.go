@@ -132,7 +132,7 @@ func demoApp(t *testing.T, connected, withCredits bool) *App {
 		LoggedIn: true,
 		Email:    "alex@example.com",
 		Balance:  2795.70,
-		Burn:     10.05,
+		Burn:     12.35,
 		Active:   1,
 		Endpoint: "gpu-g4-s-asso1c0-demo0001",
 		Accel:    "G4",
@@ -152,9 +152,9 @@ func demoApp(t *testing.T, connected, withCredits bool) *App {
 	a.history = usageHistory{
 		since: now.AddDate(0, 0, -10),
 		sessions: []pastSession{
-			{start: now.AddDate(0, 0, -5), end: now.AddDate(0, 0, -5).Add(110 * time.Minute), gpu: "G4", spent: 18.42, exact: true, why: endedIdle, use: &usageSeconds{Busy: 3900, Loading: 720, Idle: 1980}},
-			{start: now.AddDate(0, 0, -3), end: now.AddDate(0, 0, -3).Add(85 * time.Minute), gpu: "G4", spent: 14.20, exact: true, why: endedManual, use: &usageSeconds{Busy: 3400, Loading: 560, Idle: 1140}},
-			{start: now.AddDate(0, 0, -1), end: now.AddDate(0, 0, -1).Add(143 * time.Minute), gpu: "G4", spent: 23.94, exact: false, why: endedIdle, use: &usageSeconds{Busy: 4200, Loading: 900, Idle: 3480}},
+			{start: now.AddDate(0, 0, -5), end: now.AddDate(0, 0, -5).Add(110 * time.Minute), gpu: "G4", spent: 22.64, exact: true, why: endedIdle, use: &usageSeconds{Busy: 3900, Loading: 720, Idle: 1980}},
+			{start: now.AddDate(0, 0, -3), end: now.AddDate(0, 0, -3).Add(85 * time.Minute), gpu: "G4", spent: 17.50, exact: true, why: endedManual, use: &usageSeconds{Busy: 3400, Loading: 560, Idle: 1140}},
+			{start: now.AddDate(0, 0, -1), end: now.AddDate(0, 0, -1).Add(143 * time.Minute), gpu: "G4", spent: 29.43, exact: false, why: endedIdle, use: &usageSeconds{Busy: 4200, Loading: 900, Idle: 3480}},
 		},
 	}
 	a.logs = []string{
@@ -171,9 +171,9 @@ func demoApp(t *testing.T, connected, withCredits bool) *App {
 		return a
 	}
 
-	// 16 five-minute settlements at 10.05 CU/h ending 2 minutes ago -> measured rate 10.05 CU/h.
+	// 16 five-minute settlements at 12.35 CU/h ending 2 minutes ago -> measured rate 12.35 CU/h.
 	startAt := now.Add(-82 * time.Minute)
-	pts := settlements(startAt, 2809.82, 16, 5*time.Minute, 10.05, 0.01)
+	pts := settlements(startAt, 2809.82, 16, 5*time.Minute, 12.35, 0.01)
 	bal := math.Round(pts[len(pts)-1].Balance*100) / 100
 	pts[len(pts)-1].Balance = bal
 	a.acct.Balance = bal
@@ -181,7 +181,7 @@ func demoApp(t *testing.T, connected, withCredits bool) *App {
 		Balance:      bal,
 		CheckedAt:    now.Add(-10 * time.Second),
 		Active:       1,
-		OfficialRate: 10.05,
+		OfficialRate: 12.35,
 		Session: &LedgerSession{
 			StartBalance: 2809.82,
 			StartAt:      startAt,
@@ -201,7 +201,7 @@ func demoApp(t *testing.T, connected, withCredits bool) *App {
 		DiskTotal:      236,
 		Uptime:         4920,
 		SessionCU:      math.Round((2809.82-bal)*100) / 100,
-		Burn:           10.05,
+		Burn:           12.35,
 		IdleTimeoutMin: 30,
 		IdleRemaining:  1560,
 		Use:            &usageSeconds{Busy: 2400, Loading: 680, Idle: 1840},
@@ -580,7 +580,7 @@ func TestReadmeFrames(t *testing.T) {
 	llm.Online, llm.State, llm.MCP = false, modelOff, nil // the bridge to this PC is an extra
 	st.LLM, st.Uptime, st.VRAMUsed, st.IdleRemaining, st.Use = &llm, 118, 0.6, 1800, nil
 	a.waking, a.serverURL = false, "https://demo.example.com"
-	a.acct.Active, a.acct.Burn, a.acct.Accel, a.acct.Endpoint = 1, 10.05, "G4", "gpu-g4-s-asso1c0-demo0001"
+	a.acct.Active, a.acct.Burn, a.acct.Accel, a.acct.Endpoint = 1, 12.35, "G4", "gpu-g4-s-asso1c0-demo0001"
 	a.keeper = Keeper{Alive: true, Beats: 1}
 	since := r.clock
 	report := func() {
