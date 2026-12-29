@@ -78,7 +78,7 @@ class ListTests(Case):
     def test_the_first_start_makes_the_list_and_the_next_does_not(self) -> None:
         self.assertEqual([self.init(), self.init()], ["made", "current"])
         made = json.loads(self.runners.read_text())
-        self.assertEqual(made["args"], ["--runners-only", "--no-sync-magpie"])
+        self.assertEqual(made["args"], ["--runners-only"])
         # An update replaces the install; what the user added has to be elsewhere.
         for path in (made["user"], made["secrets"]):
             self.assertEqual(Path(path).parent, self.local / "Colab-yoga" / "models")
