@@ -2654,7 +2654,7 @@ def cmd_model_init() -> dict:
         elif made_by in ("", version):
             return {"ok": True, "state": "current" if made_by else "own"}
     done = subprocess.run([_local_mcp_python(), "-X", "utf8", os.path.join(os.path.dirname(helper), "colab_kernel.py"),
-                           "--runners-only", "--no-sync-magpie"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           "--runners-only"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, timeout=ADD_MODEL_TIMEOUT_S, env=env, **_NO_WINDOW)
     if done.returncode != 0 or not os.path.isfile(resolve_runners_path()):
         tail = done.stdout.decode("utf-8", errors="replace").strip().splitlines()[-1:]
